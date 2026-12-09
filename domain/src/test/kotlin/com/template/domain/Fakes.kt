@@ -43,7 +43,6 @@ class FakeCameraPort : CameraPort {
     )
     var captureCalls = 0
     var lastConfig: CameraConfig? = null
-    var releaseCalls = 0
 
     override suspend fun updateConfig(config: CameraConfig): AppResult<Unit> {
         lastConfig = config
@@ -55,11 +54,6 @@ class FakeCameraPort : CameraPort {
         captureCalls++
         lastConfig = config
         return captureResult
-    }
-
-    override suspend fun release() {
-        releaseCalls++
-        _state.value = CameraState.Unbound
     }
 }
 
@@ -115,6 +109,7 @@ class FakeMediaRepositoryPort : MediaRepositoryPort {
     var registerThrowable: Throwable? = null
     var importResult: AppResult<MediaItem>? = null
     var pruneCalls = 0
+    var pruneResult: AppResult<Unit> = Result.Success(Unit)
 
     override suspend fun getById(id: String): AppResult<MediaItem> =
         items.firstOrNull { it.id == id }?.let { Result.Success(it) }
@@ -168,6 +163,6 @@ class FakeMediaRepositoryPort : MediaRepositoryPort {
 
     override suspend fun pruneLibrary(maxBytes: Long, maxCount: Int): AppResult<Unit> {
         pruneCalls++
-        return Result.Success(Unit)
+        return pruneResult
     }
 }

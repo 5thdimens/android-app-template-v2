@@ -40,6 +40,9 @@ class MediaHomeViewModel(
 
     private var observeJob: Job? = null
 
+    /** Synchronous in-flight guard (mirrors the other VMs): avoids relying on launch synchronicity. */
+    private var importInFlight = false
+
     init {
         startObserving()
     }
@@ -54,14 +57,19 @@ class MediaHomeViewModel(
      * repository while the picker URI grant is still valid.
      */
     fun importPicked(openStream: suspend () -> InputStream?, mimeType: String?) {
-        if (_state.value.isImporting) return
+        if (importInFlight || _state.value.isImporting) return
+        importInFlight = true
         viewModelScope.launch {
-            _state.update { it.copy(isImporting = true, errorKey = null) }
-            when (val result = importPickedImage(openStream, mimeType)) {
-                is Result.Success -> _state.update { it.copy(isImporting = false) }
-                is Result.Failure -> _state.update {
-                    it.copy(isImporting = false, errorKey = result.error.userFacingKeyOrGeneric())
+            try {
+                _state.update { it.copy(isImporting = true, errorKey = null) }
+                when (val result = importPickedImage(openStream, mimeType)) {
+                    is Result.Success -> _state.update { it.copy(isImporting = false) }
+                    is Result.Failure -> _state.update {
+                        it.copy(isImporting = false, errorKey = result.error.userFacingKeyOrGeneric())
+                    }
                 }
+            } finally {
+                importInFlight = false
             }
         }
     }

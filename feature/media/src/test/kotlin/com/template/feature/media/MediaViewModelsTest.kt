@@ -39,12 +39,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.time.Instant
 
 private class FakePermissionPort : PermissionPort {
     val state = MutableStateFlow<PermissionState>(PermissionState.NotDetermined)
-    override suspend fun check(permission: AppPermission) = state.value
+    var checkThrowable: Throwable? = null
+    override suspend fun check(permission: AppPermission): PermissionState {
+        checkThrowable?.let { throw it }
+        return state.value
+    }
     override fun observe(permission: AppPermission): Flow<PermissionState> = state
     override suspend fun recordRequestOutcome(permission: AppPermission, granted: Boolean) {
         state.value = if (granted) PermissionState.Granted else PermissionState.Denied(canAskAgain = true)
@@ -97,14 +102,17 @@ private class FakeCameraPort : CameraPort {
     val cameraState = MutableStateFlow<CameraState>(CameraState.Unbound)
     override val state: Flow<CameraState> = cameraState
     var captureResult: AppResult<StoredFile> = Result.Success(StoredFile("private://media/1.jpg", "image/jpeg", 10))
+    var capturedConfig: CameraConfig? = null
 
     override suspend fun updateConfig(config: CameraConfig): AppResult<Unit> {
         cameraState.value = CameraState.Bound(config)
         return Result.Success(Unit)
     }
 
-    override suspend fun capture(config: CameraConfig) = captureResult
-    override suspend fun release() { cameraState.value = CameraState.Unbound }
+    override suspend fun capture(config: CameraConfig): AppResult<StoredFile> {
+        capturedConfig = config
+        return captureResult
+    }
 }
 
 private class FakePrefs : CameraPreferencesPort {
@@ -112,10 +120,13 @@ private class FakePrefs : CameraPreferencesPort {
     override val config: Flow<CameraConfig> = configFlow
     val attempted = mutableListOf<CameraConfig>()
     var updateFailure: AppResult<Unit>? = null
+
+    /** When true, persisting succeeds but the flow emission is held (simulates DataStore lag). */
+    var holdEmission = false
     override suspend fun updateConfig(config: CameraConfig): AppResult<Unit> {
         attempted += config
         updateFailure?.let { return it }
-        configFlow.value = config
+        if (!holdEmission) configFlow.value = config
         return Result.Success(Unit)
     }
 }
@@ -323,6 +334,79 @@ class MediaViewModelsTest {
         advanceUntilIdle()
         assertEquals(CameraConfig().flippedLens(), vm.state.first().config)
         assertEquals(2, prefs.attempted.size)
+    }
+
+    @Test
+    fun camera_capture_uses_last_requested_config_before_prefs_emission() = runTest {
+        val permission = FakePermissionPort().apply {
+            state.value = PermissionState.Granted
+        }
+        val camera = FakeCameraPort()
+        val repo = FakeRepo()
+        // Persist succeeds but the DataStore emission lags behind (held):
+        // capture must still use the flipped config the user just requested,
+        // not the stale persisted one.
+        val prefs = FakePrefs().apply { holdEmission = true }
+        val vm = CameraViewModel(
+            ensurePermission = EnsureCameraPermissionUseCase(permission),
+            capturePhoto = CapturePhotoUseCase(camera, repo, prefs, FakeFileStore()),
+            updateCameraConfig = UpdateCameraConfigUseCase(camera, prefs),
+            cameraPreferences = prefs,
+            cameraPort = camera,
+            cameraControllerProvider = { error("must not be resolved in JVM tests") },
+        )
+        advanceUntilIdle()
+
+        vm.onFlipLensClicked()
+        advanceUntilIdle()
+        assertEquals(listOf(CameraConfig().flippedLens()), prefs.attempted)
+
+        vm.onCaptureClicked()
+        advanceUntilIdle()
+
+        assertEquals(CameraConfig().flippedLens(), camera.capturedConfig)
+        assertEquals("id-1", vm.state.first().capturedMediaId)
+    }
+
+    @Test
+    fun camera_permission_check_failure_surfaces_error_key() = runTest {
+        val permission = FakePermissionPort().apply {
+            checkThrowable = IOException("prefs locked")
+        }
+        val vm = cameraViewModel(permission, FakeCameraPort(), FakeRepo())
+        advanceUntilIdle()
+
+        assertEquals(PermissionState.NotDetermined, vm.state.first().permission)
+        assertEquals("media_error_generic", vm.state.first().errorKey)
+    }
+
+    @Test
+    fun detail_retry_recovers_after_observation_failure() = runTest {
+        val repo = FakeRepo()
+        repo.library.value = Result.Failure(
+            AppError.System(
+                code = "ERR_MEDIA_OBSERVE_FAILED",
+                message = "db down",
+                subsystem = AppError.Subsystem.MEDIA,
+            ),
+        )
+        val vm = MediaDetailViewModel("id-9", ObserveMediaLibraryUseCase(repo), DeleteMediaUseCase(repo))
+        advanceUntilIdle()
+
+        assertTrue(vm.state.first().loadFailed)
+        assertEquals(null, vm.state.first().item)
+
+        val item = MediaItem(
+            "id-9", "private://media/9.jpg", "image/jpeg",
+            sizeBytes = 10, createdAt = Instant.EPOCH, source = MediaSource.CAMERA,
+        )
+        repo.library.value = Result.Success(listOf(item))
+        vm.retry()
+        advanceUntilIdle()
+
+        assertTrue(!vm.state.first().loadFailed)
+        assertEquals("id-9", vm.state.first().item?.id)
+        assertEquals(null, vm.state.first().errorKey)
     }
 
     private fun cameraViewModel(

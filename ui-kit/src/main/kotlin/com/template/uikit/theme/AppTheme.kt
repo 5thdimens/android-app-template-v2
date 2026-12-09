@@ -29,7 +29,6 @@ object AppPalette {
     val Slate900 = Color(0xFF0F172A)
     val Slate500 = Color(0xFF64748B)
     val Red500 = Color(0xFFEF4444)
-    val Green600 = Color(0xFF16A34A)
 }
 
 /** Spacing scale — access via [LocalAppSpacing] instead of magic dp values in features. */
@@ -43,11 +42,6 @@ data class AppSpacing(
 )
 
 val LocalAppSpacing = staticCompositionLocalOf { AppSpacing() }
-
-/** Object-style accessor: `AppSpacingScope.md` is not needed; screens read the local. */
-object AppThemeTokens {
-    val spacing: AppSpacing @Composable get() = LocalAppSpacing.current
-}
 
 @Composable
 fun AppTheme(

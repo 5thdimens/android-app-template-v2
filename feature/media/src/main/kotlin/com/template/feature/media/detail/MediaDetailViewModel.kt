@@ -7,6 +7,7 @@ import com.template.domain.media.model.MediaItem
 import com.template.domain.media.usecase.DeleteMediaUseCase
 import com.template.domain.media.usecase.ObserveMediaLibraryUseCase
 import com.template.feature.media.common.userFacingKeyOrGeneric
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,6 +19,8 @@ data class MediaDetailUiState(
     val item: MediaItem? = null,
     val isDeleting: Boolean = false,
     val errorKey: String? = null,
+    /** True when the library observation failed (distinct from "item gone"): UI offers Retry. */
+    val loadFailed: Boolean = false,
     /** Set after a successful delete; the UI pops back to the library. */
     val deleted: Boolean = false,
 )
@@ -35,8 +38,22 @@ class MediaDetailViewModel(
     /** Synchronous in-flight guard (mirrors CameraViewModel): [MediaDetailUiState.isDeleting] lags the launch. */
     private var deleteInFlight = false
 
+    private var observeJob: Job? = null
+
     init {
-        viewModelScope.launch {
+        startObserving()
+    }
+
+    /** Re-subscribes to the library after an observation failure. */
+    fun retry() {
+        if (_state.value.deleted) return
+        _state.update { it.copy(isLoading = true, loadFailed = false, errorKey = null) }
+        startObserving()
+    }
+
+    private fun startObserving() {
+        observeJob?.cancel()
+        observeJob = viewModelScope.launch {
             observeLibrary().collect { result ->
                 when (result) {
                     is Result.Success -> _state.update {
@@ -45,11 +62,16 @@ class MediaDetailViewModel(
                         // "no longer available" state before it pops back.
                         if (it.deleted) it else it.copy(
                             isLoading = false,
+                            loadFailed = false,
                             item = result.value.firstOrNull { item -> item.id == mediaId },
                         )
                     }
                     is Result.Failure -> _state.update {
-                        it.copy(isLoading = false, errorKey = result.error.userFacingKeyOrGeneric())
+                        it.copy(
+                            isLoading = false,
+                            loadFailed = true,
+                            errorKey = result.error.userFacingKeyOrGeneric(),
+                        )
                     }
                 }
             }

@@ -1,6 +1,8 @@
 package com.template.domain.media.usecase
 
 import com.template.core.foundation.error.AppError
+import com.template.core.foundation.log.Logger
+import com.template.core.foundation.log.NoOpLogger
 import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
 import com.template.domain.media.model.MediaItem
@@ -17,6 +19,7 @@ import java.io.InputStream
  */
 class ImportPickedImageUseCase(
     private val mediaRepository: MediaRepositoryPort,
+    private val logger: Logger = NoOpLogger,
 ) {
     suspend operator fun invoke(
         openStream: suspend () -> InputStream?,
@@ -35,11 +38,20 @@ class ImportPickedImageUseCase(
 
         val imported = mediaRepository.importPicked(openStream, mimeType)
         if (imported is Result.Success) {
-            mediaRepository.pruneLibrary(
+            val pruned = mediaRepository.pruneLibrary(
                 maxBytes = MediaRepositoryPort.DEFAULT_MAX_LIBRARY_BYTES,
                 maxCount = MediaRepositoryPort.DEFAULT_MAX_LIBRARY_COUNT,
             )
+            if (pruned is Result.Failure) {
+                // The image is imported; a failed prune only delays cap
+                // enforcement to the next capture/import. Log, never fail here.
+                logger.warn(TAG, "Prune after import failed: ${pruned.error.code}")
+            }
         }
         return imported
+    }
+
+    private companion object {
+        const val TAG = "ImportPickedImageUseCase"
     }
 }

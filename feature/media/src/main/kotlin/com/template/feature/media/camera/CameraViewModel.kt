@@ -2,7 +2,7 @@ package com.template.feature.media.camera
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.template.core.camera.AndroidCameraController
+import com.template.core.camera.PreviewController
 import com.template.core.foundation.result.Result
 import com.template.domain.camera.model.CameraConfig
 import com.template.domain.camera.model.CameraState
@@ -54,14 +54,15 @@ class CameraViewModel(
     private val cameraPreferences: CameraPreferencesPort,
     private val cameraPort: CameraPort,
     /**
-     * Resolves the concrete CameraX controller for the preview widget.
-     * Lazy so the ViewModel stays unit-testable without an Android Context;
-     * the screen only touches this when the preview is actually composed.
+     * Resolves the CameraX preview controller (interface) for the preview
+     * widget. Lazy so the ViewModel stays unit-testable without an Android
+     * Context; the screen only touches this when the preview is composed.
+     * The feature never references the concrete controller class.
      */
-    private val cameraControllerProvider: () -> AndroidCameraController,
+    private val cameraControllerProvider: () -> PreviewController,
 ) : ViewModel() {
 
-    val cameraController: AndroidCameraController by lazy { cameraControllerProvider() }
+    val cameraController: PreviewController by lazy { cameraControllerProvider() }
 
     private val _state = MutableStateFlow(CameraUiState())
     val state: StateFlow<CameraUiState> = _state.asStateFlow()
@@ -83,16 +84,20 @@ class CameraViewModel(
 
     init {
         viewModelScope.launch {
-            ensurePermission().let { result ->
-                if (result is Result.Success) {
-                    _state.update { it.copy(permission = result.value) }
+            when (val result = ensurePermission()) {
+                is Result.Success -> _state.update { it.copy(permission = result.value) }
+                is Result.Failure -> _state.update {
+                    it.copy(errorKey = result.error.userFacingKeyOrGeneric())
                 }
             }
         }
         viewModelScope.launch {
             ensurePermission.observe().collect { result ->
-                if (result is Result.Success) {
-                    _state.update { it.copy(permission = result.value) }
+                when (result) {
+                    is Result.Success -> _state.update { it.copy(permission = result.value) }
+                    is Result.Failure -> _state.update {
+                        it.copy(errorKey = result.error.userFacingKeyOrGeneric())
+                    }
                 }
             }
         }
@@ -102,13 +107,19 @@ class CameraViewModel(
                 .collect { config ->
                     prefsLoaded = true
                     // This ViewModel is the only writer of camera prefs, so
-                    // emissions echo our own writes. Never let a stale echo
-                    // overwrite a newer synchronously requested config
-                    // (rapid taps), and never apply to the camera from
-                    // here: UpdateCameraConfigUseCase owns applying, so a
-                    // stale echo cannot regress the live camera either.
-                    if (!hasRequestedConfig) lastRequestedConfig = config
-                    _state.update { it.copy(config = config) }
+                    // emissions echo our own writes. Until the user requests a
+                    // config, seed from the persisted value. After that, an
+                    // emission can lag newer synchronous taps (queued persists
+                    // complete in tap order): never regress lastRequestedConfig
+                    // *or* the UI config to such a stale echo, otherwise the
+                    // preview effect would rebind to an outdated config.
+                    // Applying still belongs solely to UpdateCameraConfigUseCase.
+                    if (!hasRequestedConfig) {
+                        lastRequestedConfig = config
+                        _state.update { it.copy(config = config) }
+                    } else {
+                        _state.update { it.copy(config = lastRequestedConfig) }
+                    }
                 }
         }
         viewModelScope.launch {
@@ -121,9 +132,11 @@ class CameraViewModel(
     /** Re-checks permission (called on resume — user may have visited Settings). */
     fun onResume() {
         viewModelScope.launch {
-            val result = ensurePermission()
-            if (result is Result.Success) {
-                _state.update { it.copy(permission = result.value) }
+            when (val result = ensurePermission()) {
+                is Result.Success -> _state.update { it.copy(permission = result.value) }
+                is Result.Failure -> _state.update {
+                    it.copy(errorKey = result.error.userFacingKeyOrGeneric())
+                }
             }
         }
     }
@@ -131,9 +144,11 @@ class CameraViewModel(
     /** Records the system dialog outcome reported by the screen's launcher. */
     fun onPermissionDialogResult(granted: Boolean) {
         viewModelScope.launch {
-            val result = ensurePermission.recordRequestOutcome(granted = granted)
-            if (result is Result.Success) {
-                _state.update { it.copy(permission = result.value) }
+            when (val result = ensurePermission.recordRequestOutcome(granted = granted)) {
+                is Result.Success -> _state.update { it.copy(permission = result.value) }
+                is Result.Failure -> _state.update {
+                    it.copy(errorKey = result.error.userFacingKeyOrGeneric())
+                }
             }
         }
     }
@@ -159,7 +174,15 @@ class CameraViewModel(
         captureInFlight = true
         viewModelScope.launch {
             try {
-                when (val result = capturePhoto()) {
+                // Capture with the synchronously requested config, not a
+                // re-read of persisted prefs: a flip tapped just before
+                // Capture may not have emitted from DataStore yet, and
+                // capturing with the stale persisted config would silently
+                // shoot with the previous lens/flash. Before the first prefs
+                // emission there is no trustworthy requested config, so fall
+                // back to the use case's prefs read (which waits for it).
+                val configToCapture = if (prefsLoaded) lastRequestedConfig else null
+                when (val result = capturePhoto(configToCapture)) {
                     is Result.Success -> _state.update {
                         it.copy(capturedMediaId = result.value.id, errorKey = null)
                     }

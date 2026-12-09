@@ -43,6 +43,7 @@ import com.template.domain.media.model.MediaSource
 import com.template.feature.media.R
 import com.template.feature.media.common.messageKeyToRes
 import com.template.uikit.component.AppEmptyState
+import com.template.uikit.component.AppErrorCard
 import com.template.uikit.component.AppImage
 import com.template.uikit.component.AppLoadingState
 import com.template.uikit.theme.LocalAppSpacing
@@ -103,14 +104,28 @@ fun MediaDetailScreen(
                     .fillMaxSize()
                     .padding(innerPadding),
             )
-            state.item == null -> AppEmptyState(
-                title = stringResource(R.string.media_detail_not_found),
-                actionLabel = stringResource(R.string.media_back),
-                onAction = onBack,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-            )
+            state.item == null -> {
+                if (state.loadFailed) {
+                    // Observation failed — distinct from "photo gone": offer Retry.
+                    AppErrorCard(
+                        message = stringResource(R.string.media_load_error),
+                        onRetry = viewModel::retry,
+                        retryLabel = stringResource(R.string.media_retry),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding),
+                    )
+                } else {
+                    AppEmptyState(
+                        title = stringResource(R.string.media_detail_not_found),
+                        actionLabel = stringResource(R.string.media_back),
+                        onAction = onBack,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding),
+                    )
+                }
+            }
             else -> {
                 val item = state.item!!
                 Column(

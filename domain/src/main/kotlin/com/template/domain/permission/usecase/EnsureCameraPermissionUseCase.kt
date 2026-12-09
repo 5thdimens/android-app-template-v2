@@ -7,9 +7,11 @@ import com.template.core.foundation.result.runCatchingAppErrorAsync
 import com.template.domain.permission.model.AppPermission
 import com.template.domain.permission.model.PermissionState
 import com.template.domain.permission.port.PermissionPort
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 
 /**
  * Single entry point for camera-permission state.
@@ -59,6 +61,17 @@ class EnsureCameraPermissionUseCase(
     ): Flow<AppResult<PermissionState>> =
         permissionPort.observe(permission)
             .map { state -> Result.Success<PermissionState>(state) as AppResult<PermissionState> }
+            // A transient source failure must not permanently terminate the
+            // collector: retry a few times before surfacing Failure.
+            .retryWhen { cause, attempt ->
+                if (cause is kotlinx.coroutines.CancellationException) throw cause
+                if (attempt >= MAX_OBSERVE_RETRIES) {
+                    false
+                } else {
+                    delay(OBSERVE_RETRY_BASE_DELAY_MS * (1L shl attempt.toInt()))
+                    true
+                }
+            }
             .catch { t ->
                 // A failing status source must surface as a Failure the UI can
                 // handle, not as an uncaught exception in a collector coroutine.
@@ -74,4 +87,9 @@ class EnsureCameraPermissionUseCase(
                     ),
                 )
             }
+
+    private companion object {
+        const val MAX_OBSERVE_RETRIES = 3L
+        const val OBSERVE_RETRY_BASE_DELAY_MS = 100L
+    }
 }

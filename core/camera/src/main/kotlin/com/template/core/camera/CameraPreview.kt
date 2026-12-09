@@ -20,7 +20,7 @@ import com.template.domain.camera.model.CameraConfig
  */
 @Composable
 fun CameraPreview(
-    controller: AndroidCameraController,
+    controller: PreviewController,
     config: CameraConfig,
     modifier: Modifier = Modifier,
 ) {

@@ -1,6 +1,7 @@
 package com.template.domain
 
 import com.template.core.foundation.error.AppError
+import com.template.core.foundation.log.Logger
 import com.template.core.foundation.result.Result
 import com.template.domain.camera.model.CameraConfig
 import com.template.domain.camera.usecase.CapturePhotoUseCase
@@ -185,6 +186,31 @@ class UseCaseTest {
     }
 
     @Test
+    fun `capture prune failure is logged but capture still succeeds`() = runTest {
+        val camera = FakeCameraPort()
+        val repo = FakeMediaRepositoryPort().apply {
+            pruneResult = Result.Failure(
+                AppError.System(
+                    code = "ERR_MEDIA_DB_FAILED",
+                    message = "db down",
+                    subsystem = AppError.Subsystem.MEDIA,
+                ),
+            )
+        }
+        val logger = RecordingLogger()
+        val useCase = CapturePhotoUseCase(
+            camera, repo, FakeCameraPreferencesPort(), FakeFileStorePort(), logger,
+        )
+
+        val result = useCase(CameraConfig())
+
+        assertTrue(result is Result.Success)
+        assertEquals(1, repo.items.size)
+        assertEquals(1, logger.warns.size)
+        assertTrue(logger.warns.single().contains("ERR_MEDIA_DB_FAILED"))
+    }
+
+    @Test
     fun `stored file rejects non-positive dimensions`() {
         assertThrows(IllegalArgumentException::class.java) {
             StoredFile(ref = "x", mimeType = "image/jpeg", sizeBytes = 1, widthPx = 0)
@@ -193,4 +219,17 @@ class UseCaseTest {
             StoredFile(ref = "x", mimeType = "image/jpeg", sizeBytes = 1, heightPx = -3)
         }
     }
+}
+
+private class RecordingLogger : Logger {
+    val warns = mutableListOf<String>()
+
+    override fun verbose(tag: String, message: String, throwable: Throwable?) = Unit
+    override fun debug(tag: String, message: String, throwable: Throwable?) = Unit
+    override fun info(tag: String, message: String, throwable: Throwable?) = Unit
+    override fun warn(tag: String, message: String, throwable: Throwable?) {
+        warns += "$tag: $message"
+    }
+
+    override fun error(tag: String, message: String, throwable: Throwable?) = Unit
 }

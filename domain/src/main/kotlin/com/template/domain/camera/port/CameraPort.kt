@@ -10,9 +10,10 @@ import kotlinx.coroutines.flow.Flow
  * In-app still-camera port (CameraX-backed in `:core:camera`).
  *
  * Preview binding is owned by the UI layer (it holds the AndroidView), which
- * drives the implementation directly through the concrete controller; all
- * *operations* (capture, reconfiguring) go through this port so feature
- * ViewModels stay Android-free and unit-testable.
+ * drives the implementation through the UI-facing preview-binding interface
+ * (`PreviewController` in `:core:camera`); all *operations* (capture,
+ * reconfiguring) go through this port so feature ViewModels stay Android-free
+ * and unit-testable.
  *
  * Captured files always land in private internal storage — never in the
  * public gallery.
@@ -32,7 +33,4 @@ interface CameraPort {
      * cleaned up by the implementation on failure.
      */
     suspend fun capture(config: CameraConfig): AppResult<StoredFile>
-
-    /** Releases all camera use cases. Safe to call repeatedly. */
-    suspend fun release()
 }

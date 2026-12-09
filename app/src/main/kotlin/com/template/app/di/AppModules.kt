@@ -70,9 +70,9 @@ fun appModule(appContext: Context) = module {
 
     // Use cases (:domain)
     single { EnsureCameraPermissionUseCase(get()) }
-    single { CapturePhotoUseCase(get(), get(), get(), get()) }
+    single { CapturePhotoUseCase(get(), get(), get(), get(), get()) }
     single { UpdateCameraConfigUseCase(get(), get()) }
-    single { ImportPickedImageUseCase(get()) }
+    single { ImportPickedImageUseCase(get(), get()) }
     single { ObserveMediaLibraryUseCase(get()) }
     single { DeleteMediaUseCase(get()) }
 

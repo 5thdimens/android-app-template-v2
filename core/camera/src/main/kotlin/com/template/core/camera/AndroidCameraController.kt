@@ -51,13 +51,17 @@ import kotlin.coroutines.resumeWithException
  *
  * Binding is serialized with a [Mutex]; all provider work runs on the main
  * dispatcher (CameraX requirement), file IO on the injected IO dispatcher.
+ *
+ * This controller is a process-lifetime singleton (see `:app` wiring): the
+ * internal scope/executor are intentionally never shut down; [detach] only
+ * unbinds use cases, and a later [attach] rebinds on the same instance.
  */
 class AndroidCameraController(
     context: Context,
     private val fileStore: FileStorePort,
     private val dispatchers: DispatcherProvider = DispatcherProvider.Default,
     private val logger: Logger? = null,
-) : CameraPort {
+) : CameraPort, PreviewController {
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.main)
@@ -92,7 +96,7 @@ class AndroidCameraController(
 
     // -- preview attachment (called by CameraPreview composable) ----------
 
-    fun attach(previewView: PreviewView, lifecycleOwner: LifecycleOwner) {
+    override fun attach(previewView: PreviewView, lifecycleOwner: LifecycleOwner) {
         this.previewView = previewView
         this.lifecycleOwner = lifecycleOwner
         scope.launch { bindInternal(desiredConfig) }
@@ -103,13 +107,13 @@ class AndroidCameraController(
      * preview must never clobber a newer [attach] that already replaced it
      * (navigate away/back quickly). `null` detaches whatever is current.
      */
-    fun detach(detachedView: PreviewView? = null) {
+    override fun detach(detachedView: PreviewView?) {
         scope.launch { detachInternal(detachedView) }
     }
 
     private suspend fun detachInternal(detachedView: PreviewView?) {
-        // unbindAll is main-thread-only CameraX API; release() may call
-        // this from any dispatcher.
+        // unbindAll is main-thread-only CameraX API; detachInternal may be
+        // reached from any dispatcher (e.g. a queued detach).
         withContext(dispatchers.main) {
             bindMutex.withLock {
                 if (detachedView != null && previewView !== detachedView) return@withLock
@@ -171,7 +175,6 @@ class AndroidCameraController(
             }
 
             val target = File(tempRef)
-            capture.targetRotation = previewView?.display?.rotation ?: android.view.Surface.ROTATION_0
             val captured = captureToFile(capture, target)
             if (captured is Result.Failure) {
                 fileStore.delete(tempRef)
@@ -217,10 +220,6 @@ class AndroidCameraController(
         if (desired == boundConfig) return
         if (previewView == null || lifecycleOwner == null) return
         scope.launch { bindInternal(desired) }
-    }
-
-    override suspend fun release() {
-        detachInternal(null)
     }
 
     // -- internals ------------------------------------------------------------
@@ -303,6 +302,10 @@ class AndroidCameraController(
                 // CameraX requires takePicture to be invoked on the main
                 // thread; the actual encoding/writing runs on cameraExecutor.
                 withContext(dispatchers.main) {
+                    // CameraX use-case configuration is main-thread confined;
+                    // set the rotation here, not on the caller's dispatcher.
+                    capture.targetRotation =
+                        previewView?.display?.rotation ?: android.view.Surface.ROTATION_0
                     suspendCancellableCoroutine<Unit> { continuation ->
                         continuation.invokeOnCancellation {
                             // CameraX offers no abort for an in-flight write:

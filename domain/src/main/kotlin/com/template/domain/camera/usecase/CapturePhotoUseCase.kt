@@ -1,6 +1,8 @@
 package com.template.domain.camera.usecase
 
 import com.template.core.foundation.error.AppError
+import com.template.core.foundation.log.Logger
+import com.template.core.foundation.log.NoOpLogger
 import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
 import com.template.domain.camera.model.CameraConfig
@@ -28,6 +30,7 @@ class CapturePhotoUseCase(
     private val mediaRepository: MediaRepositoryPort,
     private val cameraPreferences: CameraPreferencesPort,
     private val fileStore: FileStorePort,
+    private val logger: Logger = NoOpLogger,
 ) {
     suspend operator fun invoke(
         config: CameraConfig? = null,
@@ -50,7 +53,10 @@ class CapturePhotoUseCase(
         }
         if (registered is Result.Failure) {
             // Best-effort cleanup: never leave an unregistered private file.
-            fileStore.delete(stored.ref)
+            // NonCancellable so a cancellation racing this path cannot leak it.
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                fileStore.delete(stored.ref)
+            }
             return AppError.System(
                 code = "ERR_MEDIA_REGISTER_CAPTURE_FAILED",
                 message = "Captured photo could not be registered",
@@ -59,11 +65,20 @@ class CapturePhotoUseCase(
             ).let { Result.Failure(it) }
         }
 
-        mediaRepository.pruneLibrary(
+        val pruned = mediaRepository.pruneLibrary(
             maxBytes = MediaRepositoryPort.DEFAULT_MAX_LIBRARY_BYTES,
             maxCount = MediaRepositoryPort.DEFAULT_MAX_LIBRARY_COUNT,
         )
+        if (pruned is Result.Failure) {
+            // The photo is registered; a failed prune only means caps are
+            // enforced on the next capture/import. Log, never fail the capture.
+            logger.warn(TAG, "Prune after capture failed: ${pruned.error.code}")
+        }
 
         return registered
+    }
+
+    private companion object {
+        const val TAG = "CapturePhotoUseCase"
     }
 }

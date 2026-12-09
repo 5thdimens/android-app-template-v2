@@ -1,6 +1,7 @@
 package com.template.app
 
 import android.app.Application
+import android.content.pm.ApplicationInfo
 import android.util.Log
 import com.template.app.di.appModule
 import com.template.core.foundation.log.Logger
@@ -15,6 +16,11 @@ class TemplateApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+
+        // Verbose/debug/info logging is debuggable-builds only; warn/error
+        // always go to Logcat (messages are PII-free by convention).
+        LogcatLogger.verboseEnabled =
+            (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
         // Install the trap before DI setup so a wiring failure is logged too.
         val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -43,16 +49,33 @@ class TemplateApplication : Application() {
     }
 }
 
-/** Logcat-backed [Logger] used until `:core:telemetry` lands. Debug builds only in practice. */
+/**
+ * Logcat-backed [Logger] used until `:core:telemetry` lands.
+ * [verboseEnabled] (set from `FLAG_DEBUGGABLE` in [TemplateApplication])
+ * gates verbose/debug/info so release builds stay quiet at those levels.
+ */
 object LogcatLogger : Logger {
-    override fun verbose(tag: String, message: String, throwable: Throwable?) =
-        Log.v(tag, message, throwable).let { }
-    override fun debug(tag: String, message: String, throwable: Throwable?) =
-        Log.d(tag, message, throwable).let { }
-    override fun info(tag: String, message: String, throwable: Throwable?) =
-        Log.i(tag, message, throwable).let { }
-    override fun warn(tag: String, message: String, throwable: Throwable?) =
-        Log.w(tag, message, throwable).let { }
-    override fun error(tag: String, message: String, throwable: Throwable?) =
-        Log.e(tag, message, throwable).let { }
+
+    @Volatile
+    var verboseEnabled: Boolean = true
+
+    override fun verbose(tag: String, message: String, throwable: Throwable?) {
+        if (verboseEnabled) Log.v(tag, message, throwable)
+    }
+
+    override fun debug(tag: String, message: String, throwable: Throwable?) {
+        if (verboseEnabled) Log.d(tag, message, throwable)
+    }
+
+    override fun info(tag: String, message: String, throwable: Throwable?) {
+        if (verboseEnabled) Log.i(tag, message, throwable)
+    }
+
+    override fun warn(tag: String, message: String, throwable: Throwable?) {
+        Log.w(tag, message, throwable)
+    }
+
+    override fun error(tag: String, message: String, throwable: Throwable?) {
+        Log.e(tag, message, throwable)
+    }
 }

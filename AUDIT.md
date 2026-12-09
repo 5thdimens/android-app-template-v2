@@ -246,3 +246,64 @@ permissions 4, camera 2, data 4 new, feature 8 incl. 4 new);
 all `assembleDebugAndroidTest` targets compile. Instrumented suites
 were compile-verified only (no device attached in this environment);
 re-run on hardware before release.
+
+## Fourth-pass audit — Dec 9, 2026
+
+Fresh full read-through (baseline re-verified: 34/34 JVM tests, lint
+clean, debug/release assembles). New findings, all fixed:
+
+1. **Register rollback window** (`MediaRepositoryImpl.register`): the
+   rollback id was recorded *after* `dao.insert`, so a cancellation
+   landing as the transaction committed left a row pointing at the file
+   the caller deletes. The id is now recorded before the insert
+   (regression test: commit-then-throw fake DAO).
+2. **Flip-then-capture used stale persisted config**
+   (`CameraViewModel`/`CapturePhotoUseCase`): capture re-read DataStore
+   prefs, which may lag a just-tapped flip. The VM now passes its
+   synchronously tracked `lastRequestedConfig` (prefs read only before
+   the first emission). Regression test with held prefs emission added.
+3. **Startup sweep consumed before running**
+   (`MediaRepositoryImpl.cleanupStaleTempFilesOnce`): the once-per-process
+   flag was set before the work, so a first collection cancelled
+   mid-sweep leaked orphans/temp files until process restart. The flag
+   is now reset on cancellation/sweep failure.
+4. **Camera config coherence:** the prefs collector no longer regresses
+   UI config to stale echoes after a user request; permission-check
+   failures surface an error instead of being silently dropped;
+   Capture is disabled only in `Failed` state (early taps while binding
+   still work — the E2E initially caught a `Bound`-only gate here);
+   `targetRotation` is now set inside the main-confined capture block.
+5. **Non-terminal observe flows:** `observeLibrary` and permission
+   `observe()` retry transient failures (3 attempts, exponential
+   backoff) before emitting `Failure`; the detail screen distinguishes
+   load-failure (Retry offered, new `loadFailed` state + `retry()`)
+   from "photo gone".
+6. **Corrupt-row quarantine:** one invalid `media_items` row no longer
+   fails the whole library; bad rows are skipped and logged.
+7. **Cleanup/prune hardening:** remaining failure-path file deletes run
+   under `NonCancellable`; prune failures in both use cases are logged
+   (new `Logger` params, default `NoOpLogger`) instead of discarded;
+   home import gained the synchronous in-flight guard the other VMs use.
+8. **Architecture narrowing + dead code:** the feature layer now depends
+   on the new `:core:camera` `PreviewController` interface instead of
+   the concrete `AndroidCameraController` (concrete class remains only
+   in `:app` wiring); dead `CameraPort.release()` removed (zero call
+   sites; controller is a documented process-lifetime singleton);
+   `AndroidPermissionPort` seeds flows without querying on the caller's
+   thread and writes prefs on IO; `LogcatLogger` verbose/debug/info are
+   gated on `FLAG_DEBUGGABLE` (release-quiet); unused `Green600`,
+   `AppThemeTokens`, and catalog `coil3-core` removed.
+
+Verification: JVM suites 41/41 pass (foundation 5, domain 12,
+permissions 4, camera 2, data 7, feature 11 — 7 new tests);
+`:app:lintDebug`, `:app:assembleDebug`, `:app:assembleRelease` clean;
+all `assembleDebugAndroidTest` targets compile. **On-device re-run**
+(SM-A015F, API 31, device awake): `:core:files` 8/8, `:data` 6/6,
+`:feature:media` 1/1, `:app` E2E journey 1/1.
+
+Still deferred (unchanged): R8 enablement for `:app` release (needs
+keep-rule verification on device), release signing, a `getById` observe
+port for `:feature:media` detail (whole-library observation retained),
+HEIC import on API 26–27, boundary enforcement in CI, `:ui-kit`
+snapshot tests. The repo now has a baseline commit (`88410e2`) plus
+this pass's commit.

@@ -41,6 +41,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.template.core.camera.CameraPreview
+import com.template.domain.camera.model.CameraState
 import com.template.domain.camera.model.FlashMode
 import com.template.domain.permission.model.AppPermission
 import com.template.domain.permission.model.PermissionState
@@ -141,7 +142,7 @@ fun CameraScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
 
-                    if (state.camera is com.template.domain.camera.model.CameraState.Failed) {
+                    if (state.camera is CameraState.Failed) {
                         Text(
                             text = stringResource(R.string.camera_unavailable),
                             style = MaterialTheme.typography.bodyMedium,
@@ -171,9 +172,15 @@ fun CameraScreen(
                             Text(stringResource(R.string.camera_flash, flashLabel(state.config.flashMode)))
                         }
 
+                        // Disabled only in Failed state, where a capture could
+                        // only fail (flash/lens stay enabled there — flipping
+                        // lens is the recovery path when e.g. the selected lens
+                        // does not exist). While Unbound (binding in progress)
+                        // it stays enabled: capture() itself awaits the bind
+                        // via updateConfig, so an early tap still works.
                         Button(
                             onClick = viewModel::onCaptureClicked,
-                            enabled = !state.isCapturing,
+                            enabled = !state.isCapturing && state.camera !is CameraState.Failed,
                             modifier = Modifier.size(spacing.xl * 3),
                         ) {
                             Text(stringResource(R.string.camera_capture))

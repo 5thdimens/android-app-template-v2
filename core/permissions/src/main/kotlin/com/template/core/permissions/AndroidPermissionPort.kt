@@ -73,7 +73,9 @@ class AndroidPermissionPort(
     override fun observe(permission: AppPermission): Flow<PermissionState> = flowFor(permission)
 
     override suspend fun recordRequestOutcome(permission: AppPermission, granted: Boolean) {
-        prefs.edit { putBoolean(requestedKey(permission), true) }
+        withContext(dispatchers.io) {
+            prefs.edit { putBoolean(requestedKey(permission), true) }
+        }
         check(permission)
     }
 
@@ -98,9 +100,14 @@ class AndroidPermissionPort(
     }
 
     // check()/observe() may be called from any dispatcher; guard the map.
+    // The flow is seeded with NotDetermined instead of running query() here:
+    // query() must stay main-confined (see check()), and flow creation can
+    // happen on an arbitrary caller thread. check() — invoked by the feature
+    // ViewModel at startup and on every resume — immediately replaces the
+    // seed with the authoritative main-thread query result.
     private fun flowFor(permission: AppPermission): MutableStateFlow<PermissionState> =
         synchronized(statesLock) {
-            states.getOrPut(permission) { MutableStateFlow(query(permission)) }
+            states.getOrPut(permission) { MutableStateFlow(PermissionState.NotDetermined) }
         }
 
     private fun requestedKey(permission: AppPermission) = "requested_${permission.name}"

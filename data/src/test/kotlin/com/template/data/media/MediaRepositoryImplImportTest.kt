@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -26,6 +27,9 @@ private class FakeDao : MediaDao {
     val rows = mutableListOf<MediaEntity>()
     var insertThrowable: Throwable? = null
 
+    /** When true, the insert commits the row and then throws CancellationException. */
+    var commitThenCancelInsert = false
+
     override fun observeAll(): Flow<List<MediaEntity>> = MutableStateFlow(rows.toList())
 
     override suspend fun selectAllOldestFirst(): List<MediaEntity> = rows.toList()
@@ -35,6 +39,10 @@ private class FakeDao : MediaDao {
     override suspend fun selectAllRefs(): List<String> = rows.map { it.ref }
 
     override suspend fun insert(entity: MediaEntity) {
+        if (commitThenCancelInsert) {
+            rows += entity
+            throw CancellationException("cancelled after commit")
+        }
         insertThrowable?.let { throw it }
         rows += entity
     }
@@ -67,7 +75,17 @@ private class FakeFileStore : FileStorePort {
         return Result.Success(Unit)
     }
 
-    override suspend fun cleanupTempFiles(olderThan: Instant): AppResult<Unit> = Result.Success(Unit)
+    var cleanupCalls = 0
+    var cleanupThrowable: Throwable? = null
+
+    override suspend fun cleanupTempFiles(olderThan: Instant): AppResult<Unit> {
+        cleanupCalls++
+        cleanupThrowable?.let { t ->
+            cleanupThrowable = null
+            throw t
+        }
+        return Result.Success(Unit)
+    }
 
     override suspend fun listMediaRefs(): AppResult<List<String>> = Result.Success(emptyList())
 }
@@ -162,5 +180,72 @@ class MediaRepositoryImplImportTest {
         assertEquals("ERR_MEDIA_UNREADABLE", (result as Result.Failure).error.code)
         assertTrue(files.deletedRefs.isEmpty())
         assertTrue(dao.rows.isEmpty())
+    }
+
+    @Test
+    fun import_cancellation_after_insert_commits_rolls_back_row_and_deletes_file() = runTest {
+        // Regression: insertedId must be recorded before dao.insert, otherwise
+        // a cancellation landing as the transaction commits leaves a row
+        // pointing at the file the caller deletes during cleanup.
+        val dao = FakeDao().apply { commitThenCancelInsert = true }
+        val files = FakeFileStore()
+        val repository = repository(dao, files)
+
+        var propagated = false
+        try {
+            repository.importPicked(
+                openStream = { ByteArrayInputStream(byteArrayOf(1)) },
+                mimeType = "image/jpeg",
+            )
+        } catch (t: CancellationException) {
+            propagated = true
+        }
+
+        assertTrue(propagated)
+        assertTrue("committed row must be rolled back", dao.rows.isEmpty())
+        assertEquals(listOf(files.stored.ref), files.deletedRefs)
+    }
+
+    @Test
+    fun observeLibrary_sweep_cancelled_first_time_retries_on_next_collection() = runTest {
+        // Regression: the once-per-process sweep flag must not be consumed by
+        // a collection cancelled mid-sweep.
+        val dao = FakeDao()
+        val files = FakeFileStore().apply {
+            cleanupThrowable = CancellationException("cancelled during sweep")
+        }
+        val repository = repository(dao, files)
+
+        var propagated = false
+        try {
+            repository.observeLibrary().first()
+        } catch (t: CancellationException) {
+            propagated = true
+        }
+        assertTrue(propagated)
+        assertEquals(1, files.cleanupCalls)
+
+        val result = repository.observeLibrary().first()
+        assertTrue(result is Result.Success)
+        assertEquals(2, files.cleanupCalls)
+    }
+
+    @Test
+    fun observeLibrary_quarantines_corrupt_rows_instead_of_failing_library() = runTest {
+        val dao = FakeDao()
+        dao.rows += MediaEntity(
+            id = "bad", ref = "private://media/bad.jpg", mimeType = "video/mp4",
+            widthPx = 1, heightPx = 1, sizeBytes = 1, createdAtEpochMs = 2, source = "PICKED",
+        )
+        dao.rows += MediaEntity(
+            id = "ok", ref = "private://media/ok.jpg", mimeType = "image/jpeg",
+            widthPx = 1, heightPx = 1, sizeBytes = 1, createdAtEpochMs = 1, source = "CAMERA",
+        )
+        val repository = repository(dao, FakeFileStore())
+
+        val result = repository.observeLibrary().first()
+
+        assertTrue(result is Result.Success)
+        assertEquals(listOf("ok"), (result as Result.Success).value.map { it.id })
     }
 }
