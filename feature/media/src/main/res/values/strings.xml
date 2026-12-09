@@ -1,0 +1,46 @@
+<resources>
+    <string name="media_home_title">Your photos</string>
+    <string name="media_take_photo">Take photo</string>
+    <string name="media_pick_image">Pick image</string>
+    <string name="media_importing">Importing\u2026</string>
+    <string name="media_empty_title">No photos yet</string>
+    <string name="media_empty_message">Photos you take or pick stay private on this device, inside this app only.</string>
+    <string name="media_load_error">Couldn\'t load your photos.</string>
+    <string name="media_retry">Retry</string>
+    <string name="media_detail_title">Photo</string>
+    <string name="media_detail_not_found">This photo is no longer available.</string>
+    <string name="media_delete">Delete</string>
+    <string name="media_delete_confirm_title">Delete this photo?</string>
+    <string name="media_delete_confirm_message">It will be removed permanently from this app.</string>
+    <string name="media_cancel">Cancel</string>
+    <string name="media_back">Back</string>
+    <string name="media_source_camera">Camera</string>
+    <string name="media_source_picked">Picked</string>
+    <string name="media_dimensions">%1$d \u00d7 %2$d</string>
+    <string name="media_photo_description">Photo</string>
+    <string name="media_thumbnail_description">Photo thumbnail</string>
+
+    <string name="camera_title">Camera</string>
+    <string name="camera_capture">Capture</string>
+    <string name="camera_switch_lens">Switch camera</string>
+    <string name="camera_flash">Flash: %1$s</string>
+    <string name="camera_flash_off">Off</string>
+    <string name="camera_flash_on">On</string>
+    <string name="camera_flash_auto">Auto</string>
+    <string name="camera_rationale_title">Camera access</string>
+    <string name="camera_rationale_message">This app uses the camera to take photos that are stored privately on this device. Photos never leave the app.</string>
+    <string name="camera_continue">Continue</string>
+    <string name="camera_denied_title">Camera permission needed</string>
+    <string name="camera_denied_message">Without camera access the in-app camera can\'t take photos. You can still pick images from your gallery.</string>
+    <string name="camera_try_again">Try again</string>
+    <string name="camera_open_settings">Open Settings</string>
+    <string name="camera_permanent_title">Camera access turned off</string>
+    <string name="camera_permanent_message">Camera permission was permanently declined. Enable it in system Settings to use the in-app camera.</string>
+    <string name="camera_unavailable">Camera is unavailable right now.</string>
+
+    <string name="media_error_unsupported_type">That file isn\'t a supported image.</string>
+    <string name="media_error_too_large">That image is too large to import.</string>
+    <string name="media_error_unreadable">That image couldn\'t be read. Try picking it again.</string>
+    <string name="media_error_not_found">Photo not found.</string>
+    <string name="media_error_generic">Something went wrong. Please try again.</string>
+</resources>

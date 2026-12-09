@@ -1,0 +1,92 @@
+package com.template.app.di
+
+import android.content.Context
+import com.template.core.camera.AndroidCameraController
+import com.template.core.files.AppFileStore
+import com.template.core.foundation.dispatch.DispatcherProvider
+import com.template.core.foundation.log.Logger
+import com.template.core.foundation.time.Clock
+import com.template.core.permissions.AndroidPermissionPort
+import com.template.core.persistence.camera.CameraPreferencesDataSource
+import com.template.core.persistence.media.MediaDatabase
+import com.template.data.media.MediaRepositoryImpl
+import com.template.domain.camera.port.CameraPort
+import com.template.domain.camera.port.CameraPreferencesPort
+import com.template.domain.camera.usecase.CapturePhotoUseCase
+import com.template.domain.camera.usecase.UpdateCameraConfigUseCase
+import com.template.domain.media.port.FileStorePort
+import com.template.domain.media.port.MediaRepositoryPort
+import com.template.domain.media.usecase.DeleteMediaUseCase
+import com.template.domain.media.usecase.ImportPickedImageUseCase
+import com.template.domain.media.usecase.ObserveMediaLibraryUseCase
+import com.template.domain.permission.port.PermissionPort
+import com.template.domain.permission.usecase.EnsureCameraPermissionUseCase
+import com.template.feature.media.camera.CameraViewModel
+import com.template.feature.media.detail.MediaDetailViewModel
+import com.template.feature.media.home.MediaHomeViewModel
+import org.koin.core.module.dsl.viewModel
+import org.koin.dsl.module
+
+/**
+ * Koin wiring — the composition root (blueprint §1).
+ *
+ * This is the ONLY place domain ports are bound to concrete implementations.
+ * Feature modules and ViewModels receive ports/use cases and never import
+ * `:core:*` implementations (except the documented CameraPreview widget).
+ */
+fun appModule(appContext: Context) = module {
+
+    // Shared kernel (:core:foundation)
+    single<Logger> { com.template.app.LogcatLogger }
+    single<Clock> { Clock.SYSTEM }
+    single<DispatcherProvider> { DispatcherProvider.Default }
+
+    // Permissions (:core:permissions)
+    single<PermissionPort> { AndroidPermissionPort(appContext, get()) }
+
+    // Private file store (:core:files)
+    single<FileStorePort> { AppFileStore(appContext, get(), get()) }
+
+    // Persistence (:core:persistence): Room + DataStore camera prefs
+    single<MediaDatabase> { MediaDatabase.create(appContext) }
+    single { get<MediaDatabase>().mediaDao() }
+    single<CameraPreferencesPort> { CameraPreferencesDataSource(appContext) }
+
+    // Camera (:core:camera): controller is a singleton (one bound camera);
+    // the port view is what use cases/ViewModels depend on.
+    single<AndroidCameraController> { AndroidCameraController(appContext, get(), get(), get()) }
+    single<CameraPort> { get<AndroidCameraController>() }
+
+    // Repository (:data): orchestrates private files + Room rows.
+    single<MediaRepositoryPort> {
+        MediaRepositoryImpl(
+            dao = get(),
+            fileStore = get(),
+            dispatchers = get(),
+            clock = get(),
+            logger = get(),
+        )
+    }
+
+    // Use cases (:domain)
+    single { EnsureCameraPermissionUseCase(get()) }
+    single { CapturePhotoUseCase(get(), get(), get(), get()) }
+    single { UpdateCameraConfigUseCase(get(), get()) }
+    single { ImportPickedImageUseCase(get()) }
+    single { ObserveMediaLibraryUseCase(get()) }
+    single { DeleteMediaUseCase(get()) }
+
+    // Feature ViewModels (:feature:media)
+    viewModel { MediaHomeViewModel(get(), get()) }
+    viewModel {
+        CameraViewModel(
+            ensurePermission = get(),
+            capturePhoto = get(),
+            updateCameraConfig = get(),
+            cameraPreferences = get(),
+            cameraPort = get(),
+            cameraControllerProvider = { get<AndroidCameraController>() },
+        )
+    }
+    viewModel { (mediaId: String) -> MediaDetailViewModel(mediaId, get(), get()) }
+}

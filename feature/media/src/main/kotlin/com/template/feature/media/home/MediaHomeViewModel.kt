@@ -1,0 +1,88 @@
+package com.template.feature.media.home
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.template.core.foundation.result.Result
+import com.template.domain.media.model.MediaItem
+import com.template.domain.media.usecase.ImportPickedImageUseCase
+import com.template.domain.media.usecase.ObserveMediaLibraryUseCase
+import com.template.feature.media.common.userFacingKeyOrGeneric
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.InputStream
+
+data class MediaHomeUiState(
+    val isLoading: Boolean = true,
+    val items: List<MediaItem> = emptyList(),
+    val isImporting: Boolean = false,
+    /** userFacingKey of the last failure, consumed by the UI once shown. */
+    val errorKey: String? = null,
+    val loadFailed: Boolean = false,
+) {
+    val isEmpty: Boolean get() = !isLoading && items.isEmpty() && !loadFailed
+}
+
+/**
+ * Media library home (UDF): observes the private library, imports Photo
+ * Picker results (stream copied into private storage by the repository).
+ */
+class MediaHomeViewModel(
+    private val observeLibrary: ObserveMediaLibraryUseCase,
+    private val importPickedImage: ImportPickedImageUseCase,
+) : ViewModel() {
+
+    private val _state = MutableStateFlow(MediaHomeUiState())
+    val state: StateFlow<MediaHomeUiState> = _state.asStateFlow()
+
+    private var observeJob: Job? = null
+
+    init {
+        startObserving()
+    }
+
+    fun retry() {
+        _state.update { it.copy(isLoading = true, loadFailed = false, errorKey = null) }
+        startObserving()
+    }
+
+    /**
+     * Imports the just-picked image. [openStream] is invoked promptly by the
+     * repository while the picker URI grant is still valid.
+     */
+    fun importPicked(openStream: suspend () -> InputStream?, mimeType: String?) {
+        if (_state.value.isImporting) return
+        viewModelScope.launch {
+            _state.update { it.copy(isImporting = true, errorKey = null) }
+            when (val result = importPickedImage(openStream, mimeType)) {
+                is Result.Success -> _state.update { it.copy(isImporting = false) }
+                is Result.Failure -> _state.update {
+                    it.copy(isImporting = false, errorKey = result.error.userFacingKeyOrGeneric())
+                }
+            }
+        }
+    }
+
+    fun onErrorShown() {
+        _state.update { it.copy(errorKey = null) }
+    }
+
+    private fun startObserving() {
+        observeJob?.cancel()
+        observeJob = viewModelScope.launch {
+            observeLibrary().collect { result ->
+                when (result) {
+                    is Result.Success -> _state.update {
+                        it.copy(isLoading = false, items = result.value, loadFailed = false)
+                    }
+                    is Result.Failure -> _state.update {
+                        it.copy(isLoading = false, loadFailed = true)
+                    }
+                }
+            }
+        }
+    }
+}
