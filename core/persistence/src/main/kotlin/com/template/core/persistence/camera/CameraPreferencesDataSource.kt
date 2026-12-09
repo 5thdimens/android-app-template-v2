@@ -2,6 +2,7 @@ package com.template.core.persistence.camera
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -19,8 +20,15 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
+// ReplaceFileCorruptionHandler makes the store itself self-healing: a
+// corrupted prefs file is replaced with empty preferences and the DataStore
+// keeps emitting (and accepts writes again), instead of the flow completing
+// after one degraded emission with every later edit failing until the app
+// data is cleared. The .catch below remains as a safety net for other
+// (non-corruption) read failures.
 private val Context.cameraPreferencesDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "camera_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )
 
 /**

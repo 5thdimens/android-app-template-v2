@@ -4,7 +4,12 @@ import com.template.core.foundation.error.AppError
 
 /**
  * Result monad used across every layer (blueprint §3.4).
- * Domain code returns [AppResult]; no exceptions cross layer boundaries.
+ * Domain code returns [AppResult]; *expected* failures never cross layer
+ * boundaries as exceptions. Code at boundaries must convert unexpected
+ * throwables with [runCatchingAppErrorAsync] (or explicit try/catch) —
+ * transforms passed to [map]/[flatMap]/[mapAsync] are programmer code and
+ * may throw `IllegalArgumentException` etc. on contract violations; those
+ * are bugs, not domain failures, and are deliberately not swallowed here.
  */
 sealed interface Result<out T> {
     data class Success<T>(val value: T) : Result<T>
@@ -48,9 +53,15 @@ sealed interface Result<out T> {
     }
 }
 
-/** Everywhere except the foundation itself, results are specialised to [AppError]. */
+/** Convenience alias: everywhere outside the foundation, results carry [AppError]. */
 typealias AppResult<T> = Result<T>
 
+/**
+ * Runs [block], mapping any [Exception] (never `CancellationException`, never
+ * `Error` such as OOM — those must propagate) to a [Result.Failure] via
+ * [errorFactory]. If [errorFactory] itself throws, that propagates too: a
+ * broken factory is a programming error.
+ */
 inline fun <T> runCatchingAppError(
     errorFactory: (Throwable) -> AppError,
     block: () -> T,
@@ -58,7 +69,7 @@ inline fun <T> runCatchingAppError(
     Result.Success(block())
 } catch (t: kotlinx.coroutines.CancellationException) {
     throw t
-} catch (t: Throwable) {
+} catch (t: Exception) {
     Result.Failure(errorFactory(t))
 }
 
@@ -70,7 +81,7 @@ suspend inline fun <T> runCatchingAppErrorAsync(
 } catch (t: kotlinx.coroutines.CancellationException) {
     // Structured concurrency: cancellation is never a domain failure.
     throw t
-} catch (t: Throwable) {
+} catch (t: Exception) {
     Result.Failure(errorFactory(t))
 }
 

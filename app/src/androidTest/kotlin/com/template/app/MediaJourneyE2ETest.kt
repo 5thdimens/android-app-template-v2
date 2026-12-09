@@ -2,6 +2,7 @@ package com.template.app
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -32,13 +33,19 @@ class MediaJourneyE2ETest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
 
+    /** Thumbnail count tolerant of pre-existing library content. */
+    private fun thumbnailCount(): Int =
+        composeRule.onAllNodes(hasContentDescription("Photo thumbnail", substring = true))
+            .fetchSemanticsNodes().size
+
     @Test
     fun capture_and_delete_journey() {
-        // 1. Empty library home
+        // 1. Library home (empty after the documented pm-clear precondition;
+        //    assertions below are relative so a non-pristine start is also OK)
         composeRule.onNodeWithText("Your photos").assertIsDisplayed()
-        composeRule.onNodeWithText("No photos yet").assertIsDisplayed()
         composeRule.onNodeWithText("Take photo").assertIsDisplayed()
         composeRule.onNodeWithText("Pick image").assertIsDisplayed()
+        val initialThumbnails = thumbnailCount()
 
         // 2. Open in-app camera (permission pre-granted)
         composeRule.onNodeWithText("Take photo").performClick()
@@ -53,25 +60,26 @@ class MediaJourneyE2ETest {
             composeRule.onAllNodesWithText("Delete").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("Delete").assertIsDisplayed()
-        // Metadata row: source label + a size like "1.2 MB"
+        // Metadata row: source label + a formatted size (KB/MB/GB by device)
         composeRule.onNodeWithText("Camera").assertIsDisplayed()
-        // Size label like "1.2 MB" (contains "MB"; no other node does)
         val sizeNodes = composeRule.onAllNodes(
             hasText("MB", substring = true),
+        ).fetchSemanticsNodes() + composeRule.onAllNodes(
+            hasText("KB", substring = true),
+        ).fetchSemanticsNodes() + composeRule.onAllNodes(
+            hasText("GB", substring = true),
         ).fetchSemanticsNodes()
         assertTrue("expected a formatted size on the detail screen", sizeNodes.isNotEmpty())
 
-        // 4. Back -> grid shows exactly one thumbnail
+        // 4. Back -> grid gained exactly one thumbnail
         composeRule.onNodeWithContentDescription("Back").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000) {
-            composeRule.onAllNodesWithContentDescription("Photo thumbnail")
-                .fetchSemanticsNodes().size == 1
+            thumbnailCount() == initialThumbnails + 1
         }
-        composeRule.onAllNodesWithContentDescription("Photo thumbnail")
-            .fetchSemanticsNodes().also { assertTrue(it.size == 1) }
 
-        // 5. Open the photo again and delete it (with confirmation)
-        composeRule.onAllNodesWithContentDescription("Photo thumbnail")[0].performClick()
+        // 5. Open the new photo (grid is newest-first) and delete it
+        composeRule.onAllNodes(hasContentDescription("Photo thumbnail", substring = true))[0]
+            .performClick()
         composeRule.waitUntil(timeoutMillis = 10_000) {
             composeRule.onAllNodesWithText("Delete").fetchSemanticsNodes().isNotEmpty()
         }
@@ -82,10 +90,12 @@ class MediaJourneyE2ETest {
         assertTrue("expected dialog confirm button", confirmIndex >= 1)
         deleteMatches[confirmIndex].performClick()
 
-        // 6. Library is empty again
+        // 6. Thumbnail count returns to the initial value
         composeRule.waitUntil(timeoutMillis = 10_000) {
-            composeRule.onAllNodesWithText("No photos yet").fetchSemanticsNodes().isNotEmpty()
+            thumbnailCount() == initialThumbnails
         }
-        composeRule.onNodeWithText("No photos yet").assertIsDisplayed()
+        if (initialThumbnails == 0) {
+            composeRule.onNodeWithText("No photos yet").assertIsDisplayed()
+        }
     }
 }

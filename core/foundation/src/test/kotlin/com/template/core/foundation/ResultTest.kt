@@ -3,6 +3,7 @@ package com.template.core.foundation
 import com.template.core.foundation.error.AppError
 import com.template.core.foundation.result.Result
 import com.template.core.foundation.result.orThrow
+import com.template.core.foundation.result.runCatchingAppError
 import com.template.core.foundation.result.runCatchingAppErrorAsync
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
@@ -54,6 +55,55 @@ class ResultTest {
             propagated = true
         }
         assertTrue(propagated)
+    }
+
+    @Test
+    fun `runCatchingAppError maps exception, success and cancellation`() {
+        val ok = runCatchingAppError(errorFactory = { AppError.Unknown(message = "x") }) { 42 }
+        assertEquals(42, (ok as Result.Success).value)
+
+        val failed = runCatchingAppError(errorFactory = {
+            AppError.Unknown(code = "ERR_X", message = "mapped")
+        }) { throw IllegalStateException("boom") }
+        assertEquals("ERR_X", (failed as Result.Failure).error.code)
+
+        var propagated = false
+        try {
+            runCatchingAppError(errorFactory = { AppError.Unknown(message = "x") }) {
+                throw CancellationException("cancelled")
+            }
+        } catch (e: CancellationException) {
+            propagated = true
+        }
+        assertTrue(propagated)
+    }
+
+    @Test
+    fun `map transform exceptions propagate as programming errors`() {
+        // Documented contract: transforms are programmer code; a throwing
+        // transform is a bug, not a domain failure (boundaries wrap with
+        // runCatchingAppError*).
+        val thrown = runCatching {
+            Result.success(1).map { throw IllegalArgumentException("bad transform") }
+        }.exceptionOrNull()
+        assertTrue(thrown is IllegalArgumentException)
+    }
+
+    @Test
+    fun `equal errors compare equal despite random correlation ids`() {
+        val a = AppError.Business(code = "B", message = "m", userFacingKey = "k")
+        val b = AppError.Business(code = "B", message = "m", userFacingKey = "k")
+        assertEquals(a, b)
+        assertEquals(a.hashCode(), b.hashCode())
+    }
+
+    @Test
+    fun `fromThrowable sanitizes message to class name only`() {
+        val error = AppError.fromThrowable(
+            IllegalStateException("secret /data/user/0/com.template path"),
+            AppError.Subsystem.FILES,
+        )
+        assertEquals("IllegalStateException", error.message)
     }
 
     @Test

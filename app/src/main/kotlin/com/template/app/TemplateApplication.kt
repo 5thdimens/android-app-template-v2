@@ -19,14 +19,24 @@ class TemplateApplication : Application() {
 
         // Verbose/debug/info logging is debuggable-builds only; warn/error
         // always go to Logcat (messages are PII-free by convention).
-        LogcatLogger.verboseEnabled =
+        val debuggable =
             (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        LogcatLogger.verboseEnabled = debuggable
 
         // Install the trap before DI setup so a wiring failure is logged too.
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            // Logcat sink only for now — no PII is logged by app code paths.
-            Log.e(TAG, "Uncaught exception on ${thread.name}", throwable)
+            // Logcat sink only for now. In release builds log the exception
+            // TYPE only: throwable messages/stack traces can embed private
+            // file paths or SQL. Debuggable builds keep the full trace.
+            if (debuggable) {
+                Log.e(TAG, "Uncaught exception on ${thread.name}", throwable)
+            } else {
+                Log.e(
+                    TAG,
+                    "Uncaught exception on ${thread.name}: ${throwable.javaClass.name}",
+                )
+            }
             if (previous != null) {
                 previous.uncaughtException(thread, throwable)
             } else {
@@ -56,8 +66,10 @@ class TemplateApplication : Application() {
  */
 object LogcatLogger : Logger {
 
+    // Defaults to false (quiet) until Application.onCreate sets it from
+    // FLAG_DEBUGGABLE before startKoin resolves the Logger singleton.
     @Volatile
-    var verboseEnabled: Boolean = true
+    var verboseEnabled: Boolean = false
 
     override fun verbose(tag: String, message: String, throwable: Throwable?) {
         if (verboseEnabled) Log.v(tag, message, throwable)

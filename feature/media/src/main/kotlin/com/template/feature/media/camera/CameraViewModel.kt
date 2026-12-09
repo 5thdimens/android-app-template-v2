@@ -13,6 +13,7 @@ import com.template.domain.camera.usecase.UpdateCameraConfigUseCase
 import com.template.domain.permission.model.PermissionState
 import com.template.domain.permission.usecase.EnsureCameraPermissionUseCase
 import com.template.feature.media.common.userFacingKeyOrGeneric
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,9 +25,22 @@ import kotlinx.coroutines.sync.withLock
 
 data class CameraUiState(
     val permission: PermissionState = PermissionState.NotDetermined,
+    /**
+     * False until the first authoritative permission check completes (or a
+     * non-NotDetermined state arrives via observe). While false the UI shows
+     * a loading state — never the purpose screen — so granted users don't
+     * flash "Camera access / Continue" on every camera entry.
+     */
+    val permissionResolved: Boolean = false,
+    /** True when the last check/observe failed: UI offers a retry. */
+    val permissionFailed: Boolean = false,
     val camera: CameraState = CameraState.Unbound,
     val config: CameraConfig = CameraConfig(),
+    /** False until persisted prefs first emit; flip/flash buttons stay disabled until then. */
+    val prefsLoaded: Boolean = false,
     val errorKey: String? = null,
+    /** Monotonic sequence bumped on EVERY failure so identical consecutive errors still show. */
+    val errorSeq: Long = 0,
     /** Set after a successful capture; the UI navigates to the detail screen. */
     val capturedMediaId: String? = null,
 ) {
@@ -46,6 +60,13 @@ data class CameraUiState(
  *
  * The system dialog itself is launched by the screen (Activity Result
  * contract); this ViewModel owns status, config, and capture.
+ *
+ * Permission refreshes (initial check, resume checks, dialog results,
+ * observe emissions) are serialized on [permissionMutex] and applied to
+ * state inside the lock, so a stale resume check can never overwrite a
+ * fresher dialog outcome (and vice versa). A terminal observe/check failure
+ * is recoverable in place via [retryPermission] (re-collect + re-check)
+ * instead of requiring the user to leave and re-enter the camera.
  */
 class CameraViewModel(
     private val ensurePermission: EnsureCameraPermissionUseCase,
@@ -73,6 +94,14 @@ class CameraViewModel(
     /** Serializes config changes so rapid flips cannot interleave persist/apply. */
     private val configMutex = Mutex()
 
+    /** Serializes permission refreshes + state application (see class doc). */
+    private val permissionMutex = Mutex()
+
+    private var permissionObserveJob: Job? = null
+
+    /** Set once any authoritative check/record completed successfully. */
+    private var permissionCheckCompleted = false
+
     /** Last requested config, updated synchronously so rapid taps compose correctly. */
     private var lastRequestedConfig: CameraConfig = CameraConfig()
 
@@ -83,24 +112,8 @@ class CameraViewModel(
     private var prefsLoaded = false
 
     init {
-        viewModelScope.launch {
-            when (val result = ensurePermission()) {
-                is Result.Success -> _state.update { it.copy(permission = result.value) }
-                is Result.Failure -> _state.update {
-                    it.copy(errorKey = result.error.userFacingKeyOrGeneric())
-                }
-            }
-        }
-        viewModelScope.launch {
-            ensurePermission.observe().collect { result ->
-                when (result) {
-                    is Result.Success -> _state.update { it.copy(permission = result.value) }
-                    is Result.Failure -> _state.update {
-                        it.copy(errorKey = result.error.userFacingKeyOrGeneric())
-                    }
-                }
-            }
-        }
+        viewModelScope.launch { refreshPermission() }
+        startObservingPermission()
         viewModelScope.launch {
             cameraPreferences.config
                 .distinctUntilChanged()
@@ -116,9 +129,9 @@ class CameraViewModel(
                     // Applying still belongs solely to UpdateCameraConfigUseCase.
                     if (!hasRequestedConfig) {
                         lastRequestedConfig = config
-                        _state.update { it.copy(config = config) }
+                        _state.update { it.copy(config = config, prefsLoaded = true) }
                     } else {
-                        _state.update { it.copy(config = lastRequestedConfig) }
+                        _state.update { it.copy(config = lastRequestedConfig, prefsLoaded = true) }
                     }
                 }
         }
@@ -131,25 +144,94 @@ class CameraViewModel(
 
     /** Re-checks permission (called on resume — user may have visited Settings). */
     fun onResume() {
-        viewModelScope.launch {
-            when (val result = ensurePermission()) {
-                is Result.Success -> _state.update { it.copy(permission = result.value) }
-                is Result.Failure -> _state.update {
-                    it.copy(errorKey = result.error.userFacingKeyOrGeneric())
-                }
-            }
-        }
+        viewModelScope.launch { refreshPermission() }
     }
 
     /** Records the system dialog outcome reported by the screen's launcher. */
     fun onPermissionDialogResult(granted: Boolean) {
         viewModelScope.launch {
-            when (val result = ensurePermission.recordRequestOutcome(granted = granted)) {
-                is Result.Success -> _state.update { it.copy(permission = result.value) }
-                is Result.Failure -> _state.update {
-                    it.copy(errorKey = result.error.userFacingKeyOrGeneric())
+            permissionMutex.withLock {
+                when (val result = ensurePermission.recordRequestOutcome(granted = granted)) {
+                    is Result.Success -> {
+                        permissionCheckCompleted = true
+                        _state.update {
+                            it.copy(
+                                permission = result.value,
+                                permissionResolved = true,
+                                permissionFailed = false,
+                            )
+                        }
+                    }
+                    is Result.Failure -> failPermission(result.error.userFacingKeyOrGeneric())
                 }
             }
+        }
+    }
+
+    /**
+     * Re-subscribes to permission observation and re-checks, after a
+     * terminal check/observe failure. Safe to call any time.
+     */
+    fun retryPermission() {
+        _state.update { it.copy(permissionFailed = false) }
+        startObservingPermission()
+        viewModelScope.launch { refreshPermission() }
+    }
+
+    private fun startObservingPermission() {
+        permissionObserveJob?.cancel()
+        permissionObserveJob = viewModelScope.launch {
+            ensurePermission.observe().collect { result ->
+                permissionMutex.withLock {
+                    when (result) {
+                        is Result.Success -> _state.update { current ->
+                            // The port flow is seeded with NotDetermined: only
+                            // treat it as resolved once an authoritative check
+                            // completed or a definitive state arrived — a
+                            // failed check must leave the UI in retryable
+                            // loading, not flash the purpose screen.
+                            val resolved = current.permissionResolved ||
+                                permissionCheckCompleted ||
+                                result.value !is PermissionState.NotDetermined
+                            current.copy(
+                                permission = result.value,
+                                permissionResolved = resolved,
+                                permissionFailed = if (resolved) false else current.permissionFailed,
+                            )
+                        }
+                        is Result.Failure -> failPermission(result.error.userFacingKeyOrGeneric())
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshPermission() {
+        permissionMutex.withLock {
+            when (val result = ensurePermission()) {
+                is Result.Success -> {
+                    permissionCheckCompleted = true
+                    _state.update {
+                        it.copy(
+                            permission = result.value,
+                            permissionResolved = true,
+                            permissionFailed = false,
+                        )
+                    }
+                }
+                is Result.Failure -> failPermission(result.error.userFacingKeyOrGeneric())
+            }
+        }
+    }
+
+    /** Caller holds [permissionMutex]. Bumps [CameraUiState.errorSeq] every time. */
+    private fun failPermission(errorKey: String) {
+        _state.update {
+            it.copy(
+                permissionFailed = true,
+                errorKey = errorKey,
+                errorSeq = it.errorSeq + 1,
+            )
         }
     }
 
@@ -167,6 +249,12 @@ class CameraViewModel(
         val next = lastRequestedConfig.cycledFlash()
         lastRequestedConfig = next
         applyConfig(next)
+    }
+
+    /** Re-applies the current config (retry after a bind failure). */
+    fun onRetryBindClicked() {
+        if (captureInFlight || _state.value.isCapturing) return
+        applyConfig(lastRequestedConfig)
     }
 
     fun onCaptureClicked() {
@@ -187,7 +275,10 @@ class CameraViewModel(
                         it.copy(capturedMediaId = result.value.id, errorKey = null)
                     }
                     is Result.Failure -> _state.update {
-                        it.copy(errorKey = result.error.userFacingKeyOrGeneric())
+                        it.copy(
+                            errorKey = result.error.userFacingKeyOrGeneric(),
+                            errorSeq = it.errorSeq + 1,
+                        )
                     }
                 }
             } finally {
@@ -209,14 +300,18 @@ class CameraViewModel(
             configMutex.withLock {
                 val result = updateCameraConfig(config)
                 if (result is Result.Failure) {
-                    // Persist/apply failed: fall back to the persisted
-                    // config (the one still shown in UI state) so the next
-                    // tap composes from the truth, and surface the failure
-                    // instead of silently discarding it.
+                    // Persist/apply failed (the use case rolls persistence
+                    // back): fall back to the persisted config (the one
+                    // still shown in UI state) so the next tap composes
+                    // from the truth, and surface the failure instead of
+                    // silently discarding it.
                     lastRequestedConfig = _state.value.config
                     hasRequestedConfig = false
                     _state.update {
-                        it.copy(errorKey = result.error.userFacingKeyOrGeneric())
+                        it.copy(
+                            errorKey = result.error.userFacingKeyOrGeneric(),
+                            errorSeq = it.errorSeq + 1,
+                        )
                     }
                 }
             }

@@ -2,6 +2,7 @@ package com.template.core.camera
 
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
+import com.template.domain.camera.model.CameraConfig
 import com.template.domain.camera.model.FlashMode
 import com.template.domain.camera.model.LensFacing
 
@@ -18,4 +19,12 @@ object CameraMappings {
         FlashMode.ON -> ImageCapture.FLASH_MODE_ON
         FlashMode.AUTO -> ImageCapture.FLASH_MODE_AUTO
     }
+
+    /**
+     * A full unbind/rebind is needed only when nothing is bound yet or the
+     * lens changes. Flash-only changes mutate `ImageCapture.flashMode` in
+     * place (main-thread confined) without restarting the preview.
+     */
+    fun needsFullRebind(bound: CameraConfig?, target: CameraConfig): Boolean =
+        bound == null || bound.lensFacing != target.lensFacing
 }

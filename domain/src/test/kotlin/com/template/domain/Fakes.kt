@@ -44,8 +44,15 @@ class FakeCameraPort : CameraPort {
     var captureCalls = 0
     var lastConfig: CameraConfig? = null
 
+    /** When set, [updateConfig] returns this failure without binding. */
+    var updateFailure: AppResult<Unit>? = null
+
+    /** When set, [capture] throws this instead of returning. */
+    var captureThrowable: Throwable? = null
+
     override suspend fun updateConfig(config: CameraConfig): AppResult<Unit> {
         lastConfig = config
+        updateFailure?.let { return it }
         _state.value = CameraState.Bound(config)
         return Result.Success(Unit)
     }
@@ -53,6 +60,7 @@ class FakeCameraPort : CameraPort {
     override suspend fun capture(config: CameraConfig): AppResult<StoredFile> {
         captureCalls++
         lastConfig = config
+        captureThrowable?.let { throw it }
         return captureResult
     }
 }
@@ -90,8 +98,12 @@ class FakeFileStorePort : FileStorePort {
     override suspend fun promoteTempFile(tempRef: String, mimeType: String): AppResult<StoredFile> =
         Result.Success(StoredFile(ref = "private://media/promoted.jpg", mimeType = mimeType, sizeBytes = 10))
 
+    /** When set, [delete] records the attempt and then throws this. */
+    var deleteThrowable: Throwable? = null
+
     override suspend fun delete(ref: String): AppResult<Unit> {
         deletedRefs += ref
+        deleteThrowable?.let { throw it }
         return Result.Success(Unit)
     }
 
@@ -102,7 +114,11 @@ class FakeFileStorePort : FileStorePort {
 
 class FakeMediaRepositoryPort : MediaRepositoryPort {
     private val _library = MutableStateFlow<AppResult<List<MediaItem>>>(Result.Success(emptyList()))
-    override fun observeLibrary(): Flow<AppResult<List<MediaItem>>> = _library
+    override fun observeLibrary(): Flow<AppResult<List<MediaItem>>> = observeOverride ?: _library
+
+    private fun publishLibrary() {
+        _library.value = Result.Success(items.toList())
+    }
 
     val items = mutableListOf<MediaItem>()
     var registerResult: AppResult<MediaItem>? = null
@@ -110,6 +126,13 @@ class FakeMediaRepositoryPort : MediaRepositoryPort {
     var importResult: AppResult<MediaItem>? = null
     var pruneCalls = 0
     var pruneResult: AppResult<Unit> = Result.Success(Unit)
+    var importThrowable: Throwable? = null
+    var deleteThrowable: Throwable? = null
+    var pruneThrowable: Throwable? = null
+    var lastPruneSacredId: String? = null
+
+    /** When set, [observeLibrary] returns this flow instead of [_library]. */
+    var observeOverride: Flow<AppResult<List<MediaItem>>>? = null
 
     override suspend fun getById(id: String): AppResult<MediaItem> =
         items.firstOrNull { it.id == id }?.let { Result.Success(it) }
@@ -135,6 +158,7 @@ class FakeMediaRepositoryPort : MediaRepositoryPort {
             source = com.template.domain.media.model.MediaSource.CAMERA,
         )
         items += item
+        publishLibrary()
         return Result.Success(item)
     }
 
@@ -142,6 +166,7 @@ class FakeMediaRepositoryPort : MediaRepositoryPort {
         openStream: suspend () -> InputStream?,
         mimeType: String?,
     ): AppResult<MediaItem> {
+        importThrowable?.let { throw it }
         importResult?.let { return it }
         openStream()?.close()
         val item = MediaItem(
@@ -153,16 +178,21 @@ class FakeMediaRepositoryPort : MediaRepositoryPort {
             source = com.template.domain.media.model.MediaSource.PICKED,
         )
         items += item
+        publishLibrary()
         return Result.Success(item)
     }
 
     override suspend fun delete(id: String): AppResult<Unit> {
+        deleteThrowable?.let { throw it }
         items.removeAll { it.id == id }
+        publishLibrary()
         return Result.Success(Unit)
     }
 
-    override suspend fun pruneLibrary(maxBytes: Long, maxCount: Int): AppResult<Unit> {
+    override suspend fun pruneLibrary(maxBytes: Long, maxCount: Int, sacredId: String?): AppResult<Unit> {
         pruneCalls++
+        lastPruneSacredId = sacredId
+        pruneThrowable?.let { throw it }
         return pruneResult
     }
 }

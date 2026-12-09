@@ -19,6 +19,8 @@ data class MediaDetailUiState(
     val item: MediaItem? = null,
     val isDeleting: Boolean = false,
     val errorKey: String? = null,
+    /** Monotonic sequence bumped on EVERY failure (see MediaHomeUiState). */
+    val errorSeq: Long = 0,
     /** True when the library observation failed (distinct from "item gone"): UI offers Retry. */
     val loadFailed: Boolean = false,
     /** Set after a successful delete; the UI pops back to the library. */
@@ -71,6 +73,7 @@ class MediaDetailViewModel(
                             isLoading = false,
                             loadFailed = true,
                             errorKey = result.error.userFacingKeyOrGeneric(),
+                            errorSeq = it.errorSeq + 1,
                         )
                     }
                 }
@@ -87,7 +90,11 @@ class MediaDetailViewModel(
                 when (val result = deleteMedia(mediaId)) {
                     is Result.Success -> _state.update { it.copy(isDeleting = false, deleted = true) }
                     is Result.Failure -> _state.update {
-                        it.copy(isDeleting = false, errorKey = result.error.userFacingKeyOrGeneric())
+                        it.copy(
+                            isDeleting = false,
+                            errorKey = result.error.userFacingKeyOrGeneric(),
+                            errorSeq = it.errorSeq + 1,
+                        )
                     }
                 }
             } finally {
@@ -98,5 +105,15 @@ class MediaDetailViewModel(
 
     fun onErrorShown() {
         _state.update { it.copy(errorKey = null) }
+    }
+
+    /**
+     * Clears the deleted latch once the UI has acted on it (popped back),
+     * mirroring CameraViewModel.onCapturedNavigated. With entry-scoped
+     * ViewModels this is belt-and-braces, but the latch must never outlive
+     * its navigation effect.
+     */
+    fun onDeletedNavigated() {
+        _state.update { it.copy(deleted = false) }
     }
 }

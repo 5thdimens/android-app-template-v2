@@ -11,7 +11,10 @@ import com.template.domain.camera.port.CameraPreferencesPort
 import com.template.domain.media.model.MediaItem
 import com.template.domain.media.port.FileStorePort
 import com.template.domain.media.port.MediaRepositoryPort
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 
 /**
  * Captures one photo with the in-app camera and registers it in the
@@ -20,10 +23,16 @@ import kotlinx.coroutines.flow.first
  * Order matters for consistency:
  *  1. camera captures into private temp storage and promotes the file,
  *  2. repository registers metadata for the promoted file,
- *  3. library caps are enforced (oldest items pruned).
+ *  3. library caps are enforced (oldest items pruned; the just-registered
+ *     item is sacred).
  *
- * If registration fails, the orphaned private file is deleted best-effort so
- * storage never leaks rows-less files.
+ * Failure protocol: no throwable from any port escapes this use case as an
+ * exception (other than [CancellationException], which always propagates).
+ * If registration fails or throws, the orphaned private file is deleted
+ * best-effort under [NonCancellable] with a guarded, logged cleanup so a
+ * failing delete can never mask the original error or leak the file
+ * silently. A failed registration returns the repository's original error
+ * unchanged (code/user-facing key preserved for the UI).
  */
 class CapturePhotoUseCase(
     private val cameraPort: CameraPort,
@@ -35,47 +44,103 @@ class CapturePhotoUseCase(
     suspend operator fun invoke(
         config: CameraConfig? = null,
     ): AppResult<MediaItem> {
-        val effectiveConfig = config ?: cameraPreferences.config.first()
-        val stored = when (val result = cameraPort.capture(effectiveConfig)) {
-            is Result.Success -> result.value
-            is Result.Failure -> return result
+        val effectiveConfig = try {
+            config ?: cameraPreferences.config.first()
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            return Result.Failure(
+                AppError.System(
+                    code = "ERR_PREFS_CAMERA_READ_FAILED",
+                    message = "Could not read camera configuration",
+                    subsystem = AppError.Subsystem.PERSISTENCE,
+                    cause = t,
+                ),
+            )
+        }
+
+        val stored = try {
+            when (val result = cameraPort.capture(effectiveConfig)) {
+                is Result.Success -> result.value
+                is Result.Failure -> return result
+            }
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            return Result.Failure(
+                AppError.System(
+                    code = "ERR_CAMERA_CAPTURE_FAILED",
+                    message = "Camera capture failed",
+                    subsystem = AppError.Subsystem.CAMERA,
+                    cause = t,
+                ),
+            )
         }
 
         val registered = try {
             mediaRepository.registerCaptured(stored)
-        } catch (t: kotlinx.coroutines.CancellationException) {
+        } catch (t: CancellationException) {
             // Cancelled mid-registration: the promoted file would leak as an
             // orphan if we simply propagated, so remove it best-effort first.
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                fileStore.delete(stored.ref)
-            }
+            deleteCapturedFileQuietly(stored.ref)
             throw t
+        } catch (t: Throwable) {
+            deleteCapturedFileQuietly(stored.ref)
+            return Result.Failure(
+                AppError.System(
+                    code = "ERR_MEDIA_REGISTER_CAPTURE_FAILED",
+                    message = "Captured photo could not be registered",
+                    subsystem = AppError.Subsystem.MEDIA,
+                    cause = t,
+                ),
+            )
         }
         if (registered is Result.Failure) {
-            // Best-effort cleanup: never leave an unregistered private file.
-            // NonCancellable so a cancellation racing this path cannot leak it.
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                fileStore.delete(stored.ref)
-            }
-            return AppError.System(
-                code = "ERR_MEDIA_REGISTER_CAPTURE_FAILED",
-                message = "Captured photo could not be registered",
-                subsystem = AppError.Subsystem.MEDIA,
-                cause = registered.error.cause,
-            ).let { Result.Failure(it) }
+            // Best-effort cleanup; the repository's error (code + user-facing
+            // key) is returned unchanged so the UI can localise it.
+            deleteCapturedFileQuietly(stored.ref)
+            return registered
         }
 
-        val pruned = mediaRepository.pruneLibrary(
-            maxBytes = MediaRepositoryPort.DEFAULT_MAX_LIBRARY_BYTES,
-            maxCount = MediaRepositoryPort.DEFAULT_MAX_LIBRARY_COUNT,
-        )
-        if (pruned is Result.Failure) {
-            // The photo is registered; a failed prune only means caps are
-            // enforced on the next capture/import. Log, never fail the capture.
-            logger.warn(TAG, "Prune after capture failed: ${pruned.error.code}")
-        }
-
+        pruneQuietly(sacredId = (registered as Result.Success).value.id)
         return registered
+    }
+
+    private suspend fun pruneQuietly(sacredId: String) {
+        try {
+            val pruned = mediaRepository.pruneLibrary(
+                maxBytes = MediaRepositoryPort.DEFAULT_MAX_LIBRARY_BYTES,
+                maxCount = MediaRepositoryPort.DEFAULT_MAX_LIBRARY_COUNT,
+                sacredId = sacredId,
+            )
+            if (pruned is Result.Failure) {
+                // The photo is registered; a failed prune only means caps are
+                // enforced on the next capture/import. Log, never fail here.
+                logger.warn(TAG, "Prune after capture failed: ${pruned.error.code}")
+            }
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            logger.warn(TAG, "Prune after capture threw: ${t.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Deletes [ref] under [NonCancellable] (a racing cancellation must not
+     * leak the file) and never throws: cleanup failures are logged so they
+     * cannot mask the original registration error.
+     */
+    private suspend fun deleteCapturedFileQuietly(ref: String) {
+        try {
+            val result = withContext(NonCancellable) { fileStore.delete(ref) }
+            if (result is Result.Failure) {
+                logger.warn(TAG, "Cleanup delete failed for captured file: ${result.error.code}")
+            }
+        } catch (t: Throwable) {
+            // Includes a CancellationException thrown *by the delete impl*
+            // inside NonCancellable: the original error/cancellation wins.
+            logger.warn(TAG, "Cleanup delete threw: ${t.javaClass.simpleName}")
+        }
     }
 
     private companion object {

@@ -37,7 +37,7 @@ private class EmptyRepo : MediaRepositoryPort {
         mimeType: String?,
     ): AppResult<MediaItem> = error("unused")
     override suspend fun delete(id: String): AppResult<Unit> = error("unused")
-    override suspend fun pruneLibrary(maxBytes: Long, maxCount: Int): AppResult<Unit> = Result.Success(Unit)
+    override suspend fun pruneLibrary(maxBytes: Long, maxCount: Int, sacredId: String?): AppResult<Unit> = Result.Success(Unit)
 }
 
 class MediaHomeScreenTest {

@@ -136,6 +136,9 @@ class MediaRepositoryImpl(
             ),
         )
 
+        // Cancellation of the blocking copy is handled inside the file
+        // store (it closes the stream from a cancellable-continuation hook).
+
         val stored = stream.use { input ->
             when (val saved = fileStore.saveImageStream(input, mimeType)) {
                 is Result.Success -> saved.value
@@ -149,11 +152,14 @@ class MediaRepositoryImpl(
             // Cancelled mid-registration: the promoted file would leak as an
             // orphan the startup sweep may already have passed, so remove
             // it best-effort before propagating (mirrors CapturePhotoUseCase).
-            withContext(NonCancellable) { fileStore.delete(stored.ref) }
+            deletePromotedFileQuietly(stored.ref)
             throw t
+        } catch (t: Throwable) {
+            deletePromotedFileQuietly(stored.ref)
+            return@withContext Result.Failure(mediaError("ERR_MEDIA_REGISTER_FAILED", t))
         }
         if (registered is Result.Failure) {
-            withContext(NonCancellable) { fileStore.delete(stored.ref) }
+            deletePromotedFileQuietly(stored.ref)
         }
         registered
     }
@@ -164,45 +170,44 @@ class MediaRepositoryImpl(
                 val entity = dao.getById(id)
                     ?: throw NoSuchElementException("Media item not found: $id")
                 dao.deleteById(id)
-                val deleted = fileStore.delete(entity.ref)
-                if (deleted is Result.Failure) {
-                    // Row is gone (UI consistent); an orphan private file may
-                    // remain — unreachable from the library and removed by the
-                    // startup orphan sweep (cleanupStaleTempFilesOnce), so just
-                    // log it here.
-                    logger?.warn(TAG, "Row deleted but private file cleanup failed for $id")
-                }
+                // Cancellation landing here (e.g. the detail entry popped
+                // mid-delete) must not skip the file removal: the helper
+                // runs under NonCancellable and is best-effort/logged. Any
+                // residue is unreachable and swept at next process start.
+                deleteFileAfterRowRemoval(entity.ref, "Delete")
                 Unit
             }
         }
     }
 
-    override suspend fun pruneLibrary(maxBytes: Long, maxCount: Int): AppResult<Unit> =
+    override suspend fun pruneLibrary(
+        maxBytes: Long,
+        maxCount: Int,
+        sacredId: String?,
+    ): AppResult<Unit> =
         withContext(dispatchers.io) {
             mutationMutex.withLock {
                 runCatchingAppErrorAsync(errorFactory = ::mediaErrorFrom) {
                     val oldestFirst = dao.selectAllOldestFirst()
                     if (oldestFirst.size <= 1) return@runCatchingAppErrorAsync Unit
 
+                    // The newest row (last element) is always sacred; the
+                    // just-added [sacredId] is sacred too — a backward clock
+                    // jump could otherwise make it look like the oldest row.
+                    val newestId = oldestFirst.last().id
                     var remainingCount = oldestFirst.size
-                    var remainingBytes = oldestFirst.sumOf { it.sizeBytes }
+                    var remainingBytes = oldestFirst.sumOf { it.sizeBytes.coerceAtLeast(0) }
 
-                    // Oldest first; stop before the newest item (last element).
-                    for (entity in oldestFirst.dropLast(1)) {
+                    for (entity in oldestFirst) {
                         val overCount = remainingCount > maxCount
                         val overBytes = remainingBytes > maxBytes
                         if (!overCount && !overBytes) break
+                        if (entity.id == newestId || entity.id == sacredId) continue
 
                         dao.deleteById(entity.id)
-                        val deleted = fileStore.delete(entity.ref)
-                        if (deleted is Result.Failure) {
-                            logger?.warn(
-                                TAG,
-                                "Prune removed row but file cleanup failed: ${deleted.error.code}",
-                            )
-                        }
+                        deleteFileAfterRowRemoval(entity.ref, "Prune")
                         remainingCount--
-                        remainingBytes -= entity.sizeBytes
+                        remainingBytes -= entity.sizeBytes.coerceAtLeast(0)
                     }
                     Unit
                 }
@@ -228,13 +233,18 @@ class MediaRepositoryImpl(
                             createdAtEpochMs = now.toEpochMilli(),
                             source = source.name,
                         )
+                        // Map/validate BEFORE inserting: a corrupt stored
+                        // file must fail without leaving a row behind (the
+                        // caller deletes the file on Failure — a row inserted
+                        // first would dangle).
+                        val item = entity.toDomain()
                         // Record the id BEFORE inserting: if cancellation
                         // lands as the (non-cancellable) transaction commits,
-                        // the rollback above must still know which row to undo,
+                        // the rollback below must still know which row to undo,
                         // otherwise a row is left pointing at a deleted file.
                         insertedId = entity.id
                         dao.insert(entity)
-                        entity.toDomain()
+                        item
                     }
                 } catch (t: CancellationException) {
                     // The insert may have committed just before cancellation
@@ -243,6 +253,12 @@ class MediaRepositoryImpl(
                     insertedId?.let { id ->
                         withContext(NonCancellable) {
                             runCatching { dao.deleteById(id) }
+                                .onFailure { t ->
+                                    logger?.warn(
+                                        TAG,
+                                        "Register rollback delete failed: ${t.javaClass.simpleName}",
+                                    )
+                                }
                         }
                     }
                     throw t
@@ -254,32 +270,61 @@ class MediaRepositoryImpl(
         if (!tempCleaned.compareAndSet(false, true)) return
 
         try {
-            // 1) Stale temp captures from crashes/cancellations.
+            // 1) Stale temp captures from crashes/cancellations. A Failure
+            //    result (not just a thrown exception) must not consume the
+            //    once-flag: reset it so a later collection retries.
             val staleBefore = clock.now().minusSeconds(TEMP_MAX_AGE_SECONDS)
             val tempResult = fileStore.cleanupTempFiles(staleBefore)
             if (tempResult is Result.Failure) {
                 logger?.warn(TAG, "Temp cleanup failed: ${tempResult.error.code}")
+                tempCleaned.set(false)
             }
 
-            // 2) Orphan sweep: permanent files with no metadata row (e.g. a
-            //    delete that removed the row but failed on the file). Best
+            // 2) Orphan sweep: permanent files with no *valid* metadata row
+            //    (e.g. a delete that removed the row but failed on the file,
+            //    or a quarantined corrupt row whose file now lingers). Best
             //    effort — failures are logged, never surfaced to the library.
-            runCatching {
-                val storedRefs = (fileStore.listMediaRefs() as? Result.Success)?.value
-                // Re-read the known refs immediately before deleting: a file
-                // promoted concurrently whose row insert lands between the two
-                // snapshots must survive (listMediaRefs' grace period is the
-                // primary guard; this closes the remaining window).
-                val knownRefs = dao.selectAllRefs().toSet()
-                storedRefs?.forEach { ref ->
-                    if (ref !in knownRefs) fileStore.delete(ref)
+            //
+            //    The whole snapshot+delete runs under [mutationMutex]:
+            //    register() inserts under the same mutex, so no new row can
+            //    land between the refs snapshot and the deletes (the old
+            //    re-read-before-delete still had that TOCTOU window). The
+            //    file store's 60 s grace period remains as a second guard.
+            mutationMutex.withLock {
+                when (val listed = fileStore.listMediaRefs()) {
+                    is Result.Failure -> {
+                        logger?.warn(TAG, "Orphan sweep listing failed: ${listed.error.code}")
+                        tempCleaned.set(false)
+                    }
+                    is Result.Success -> {
+                        val knownRefs = dao.selectAllOldestFirst()
+                            .mapNotNull { entity -> runCatching { entity.toDomain() }.getOrNull()?.ref }
+                            .toSet()
+                        var anyDeleteFailed = false
+                        for (ref in listed.value) {
+                            if (ref in knownRefs) continue
+                            try {
+                                val deleted = withContext(NonCancellable) { fileStore.delete(ref) }
+                                if (deleted is Result.Failure) {
+                                    anyDeleteFailed = true
+                                    logger?.warn(
+                                        TAG,
+                                        "Orphan sweep delete failed: ${deleted.error.code}",
+                                    )
+                                }
+                            } catch (t: CancellationException) {
+                                throw t
+                            } catch (t: Throwable) {
+                                anyDeleteFailed = true
+                                logger?.warn(
+                                    TAG,
+                                    "Orphan sweep delete threw: ${t.javaClass.simpleName}",
+                                )
+                            }
+                        }
+                        if (anyDeleteFailed) tempCleaned.set(false)
+                    }
                 }
-            }.onFailure { t ->
-                if (t is CancellationException) throw t
-                // Let a later collection retry the sweep instead of leaking
-                // orphans until the next process start.
-                tempCleaned.set(false)
-                logger?.warn(TAG, "Orphan sweep failed: ${t.message}")
             }
         } catch (t: CancellationException) {
             // The first collector was cancelled mid-sweep: do not consume the
@@ -287,6 +332,43 @@ class MediaRepositoryImpl(
             // this process and orphans would leak until process restart.
             tempCleaned.set(false)
             throw t
+        } catch (t: Throwable) {
+            // Let a later collection retry the sweep instead of leaking
+            // orphans until the next process start.
+            tempCleaned.set(false)
+            logger?.warn(TAG, "Orphan sweep failed: ${t.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Removes the private file behind an already-deleted row, under
+     * [NonCancellable] so a racing cancellation cannot skip it. Best-effort:
+     * failures are logged (the row is gone; any residue is unreachable and
+     * removed by the startup orphan sweep), never thrown.
+     */
+    private suspend fun deleteFileAfterRowRemoval(ref: String, operation: String) {
+        try {
+            val deleted = withContext(NonCancellable) { fileStore.delete(ref) }
+            if (deleted is Result.Failure) {
+                logger?.warn(
+                    TAG,
+                    "$operation removed row but file cleanup failed: ${deleted.error.code}",
+                )
+            }
+        } catch (t: Throwable) {
+            logger?.warn(TAG, "$operation file cleanup threw: ${t.javaClass.simpleName}")
+        }
+    }
+
+    /** Like [deleteFileAfterRowRemoval], for a promoted file with no row. */
+    private suspend fun deletePromotedFileQuietly(ref: String) {
+        try {
+            val deleted = withContext(NonCancellable) { fileStore.delete(ref) }
+            if (deleted is Result.Failure) {
+                logger?.warn(TAG, "Promoted-file cleanup failed: ${deleted.error.code}")
+            }
+        } catch (t: Throwable) {
+            logger?.warn(TAG, "Promoted-file cleanup threw: ${t.javaClass.simpleName}")
         }
     }
 
@@ -298,7 +380,10 @@ class MediaRepositoryImpl(
         heightPx = heightPx,
         sizeBytes = sizeBytes,
         createdAt = Instant.ofEpochMilli(createdAtEpochMs),
-        source = runCatching { MediaSource.valueOf(source) }.getOrDefault(MediaSource.PICKED),
+        // Unknown persisted source = corrupt row: valueOf throws and the
+        // observe-path quarantine (mapNotNull/runCatching) skips the row,
+        // instead of silently mislabelling it as PICKED.
+        source = MediaSource.valueOf(source),
     )
 
     private fun mediaError(code: String, t: Throwable): AppError = AppError.System(

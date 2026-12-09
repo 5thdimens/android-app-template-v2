@@ -1,5 +1,6 @@
 package com.template.core.foundation.error
 
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -7,7 +8,11 @@ import java.util.UUID
  * one of these shapes before it reaches the UI.
  *
  * [code] is machine-readable and stable, [message] is a safe internal
- * description (PII-free), [correlationId] ties UI action -> use case -> infra.
+ * description (PII-free — never embed raw throwable messages, paths or SQL in
+ * it), [correlationId] is a fresh random id per error instance for log
+ * correlation. It deliberately lives in the class *body*, not the primary
+ * constructor, so data-class `equals`/`hashCode` (which decide whether two
+ * `Failure`s are "the same") are not poisoned by a random UUID per instance.
  */
 sealed interface AppError {
     val code: String
@@ -25,8 +30,9 @@ sealed interface AppError {
         val recoverable: Boolean = true,
         override val cause: Throwable? = null,
         override val metadata: Map<String, Any> = emptyMap(),
-        override val correlationId: String = newCorrelationId(),
-    ) : AppError
+    ) : AppError {
+        override val correlationId: String = newCorrelationId()
+    }
 
     /** Timeouts, HTTP 4xx/5xx, offline, TLS, serialization. */
     data class Network(
@@ -37,8 +43,9 @@ sealed interface AppError {
         val isRetryable: Boolean = false,
         override val cause: Throwable? = null,
         override val metadata: Map<String, Any> = emptyMap(),
-        override val correlationId: String = newCorrelationId(),
-    ) : AppError
+    ) : AppError {
+        override val correlationId: String = newCorrelationId()
+    }
 
     /** DB corruption, disk full, OS permission revoked, uncaught crash. */
     data class System(
@@ -48,8 +55,9 @@ sealed interface AppError {
         val isFatal: Boolean = false,
         override val cause: Throwable? = null,
         override val metadata: Map<String, Any> = emptyMap(),
-        override val correlationId: String = newCorrelationId(),
-    ) : AppError
+    ) : AppError {
+        override val correlationId: String = newCorrelationId()
+    }
 
     /** Catch-all — always log it, never swallow it. */
     data class Unknown(
@@ -57,8 +65,9 @@ sealed interface AppError {
         override val message: String,
         override val cause: Throwable? = null,
         override val metadata: Map<String, Any> = emptyMap(),
-        override val correlationId: String = newCorrelationId(),
-    ) : AppError
+    ) : AppError {
+        override val correlationId: String = newCorrelationId()
+    }
 
     enum class Subsystem {
         PERSISTENCE, FILES, MEDIA, CAMERA, PERMISSIONS, LOCATION, BACKGROUND_JOBS, OS_RUNTIME, UNKNOWN,
@@ -72,8 +81,12 @@ sealed interface AppError {
             subsystem: Subsystem = Subsystem.UNKNOWN,
             metadata: Map<String, Any> = emptyMap(),
         ): AppError = System(
-            code = "ERR_SYSTEM_${throwable.javaClass.simpleName.uppercase()}",
-            message = throwable.message ?: throwable.javaClass.simpleName,
+            code = "ERR_SYSTEM_${throwable.javaClass.simpleName.uppercase(Locale.ROOT)}",
+            // Message is the class name only: throwable messages can embed
+            // absolute private paths, SQL or user data and must never leak
+            // into a "PII-free" field (cause still carries the throwable
+            // for debug builds / logcat in-process diagnostics).
+            message = throwable.javaClass.simpleName,
             subsystem = subsystem,
             cause = throwable,
             metadata = metadata,

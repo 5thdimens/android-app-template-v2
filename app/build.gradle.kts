@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -5,6 +7,18 @@ plugins {
 
 // :app is the Composition Root (blueprint §1): the ONLY module that sees
 // :domain ports AND their :core:* / :data implementations, and wires DI.
+
+// Release signing credentials are read from env vars
+// (TEMPLATE_KEYSTORE / TEMPLATE_KEYSTORE_PASSWORD / TEMPLATE_KEY_ALIAS /
+// TEMPLATE_KEY_PASSWORD) or a gitignored root key.properties. Without them
+// the release build stays unsigned (assembleRelease still succeeds; signing
+// is required only for distribution). NEVER commit the keystore/properties.
+val keystoreProperties = Properties().apply {
+    val f = rootProject.file("key.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+fun signingValue(property: String, env: String): String? =
+    (System.getenv(env) ?: keystoreProperties.getProperty(property))?.takeIf { it.isNotBlank() }
 android {
     namespace = "com.template.app"
     compileSdk = 37
@@ -19,12 +33,28 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        create("release") {
+            val storeFilePath = signingValue("storeFile", "TEMPLATE_KEYSTORE")
+            if (storeFilePath != null) {
+                storeFile = file(storeFilePath)
+                storePassword = signingValue("storePassword", "TEMPLATE_KEYSTORE_PASSWORD")
+                keyAlias = signingValue("keyAlias", "TEMPLATE_KEY_ALIAS")
+                keyPassword = signingValue("keyPassword", "TEMPLATE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
+
+    lint { abortOnError = true }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -67,13 +97,10 @@ dependencies {
     implementation(libs.androidx.navigation3.runtime)
     implementation(libs.androidx.navigation3.ui)
     implementation(libs.androidx.lifecycle.viewmodel.navigation3)
-    implementation(libs.kotlinx.serialization.json)
-
     debugImplementation(libs.androidx.compose.ui.tooling)
     implementation(libs.androidx.compose.ui.tooling.preview)
     testImplementation(libs.junit4)
     androidTestImplementation(libs.androidx.junit)
-    androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.kotlinx.coroutines.test)
     debugImplementation(libs.androidx.compose.ui.test.manifest)

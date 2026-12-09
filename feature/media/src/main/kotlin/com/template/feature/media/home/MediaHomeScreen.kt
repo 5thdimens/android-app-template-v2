@@ -1,6 +1,10 @@
 package com.template.feature.media.home
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -70,9 +74,16 @@ fun MediaHomeScreen(
     // here would be a binder IPC on the main thread, and the file store
     // sniffs the actual bytes anyway (non-images are rejected there with
     // the same user-facing error).
+    val scope = rememberCoroutineScope()
+    val genericError = stringResource(R.string.media_error_generic)
+    // Launch guard: a fast double-tap must not launch the picker twice
+    // (the VM import guard only engages after a result returns).
+    var pickerLaunchInFlight by remember { mutableStateOf(false) }
+
     val pickVisualMediaLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
+        pickerLaunchInFlight = false
         if (uri != null) {
             viewModel.importPicked(
                 openStream = { context.contentResolver.openInputStream(uri) },
@@ -85,6 +96,7 @@ fun MediaHomeScreen(
     val getContentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
     ) { uri ->
+        pickerLaunchInFlight = false
         if (uri != null) {
             viewModel.importPicked(
                 openStream = { context.contentResolver.openInputStream(uri) },
@@ -93,21 +105,36 @@ fun MediaHomeScreen(
         }
     }
 
+    // Queried once per screen entry (remember), not on every tap.
+    val photoPickerAvailable = remember(context) {
+        ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)
+    }
+
     fun launchPicker() {
-        if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)) {
-            pickVisualMediaLauncher.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-            )
-        } else {
-            getContentLauncher.launch("image/*")
+        if (pickerLaunchInFlight || state.isImporting) return
+        pickerLaunchInFlight = true
+        try {
+            if (photoPickerAvailable) {
+                pickVisualMediaLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            } else {
+                getContentLauncher.launch("image/*")
+            }
+        } catch (t: IllegalStateException) {
+            pickerLaunchInFlight = false
+            scope.launch { snackbarHostState.showSnackbar(genericError) }
         }
     }
 
+    // Clear BEFORE showing, keyed by the failure sequence: no replay after
+    // rotation/re-entry, identical consecutive errors still show twice.
     val errorText = state.errorKey?.let { stringResource(messageKeyToRes(it)) }
-    LaunchedEffect(errorText) {
-        if (errorText != null) {
-            snackbarHostState.showSnackbar(errorText)
+    LaunchedEffect(state.errorSeq) {
+        val text = errorText
+        if (text != null) {
             viewModel.onErrorShown()
+            snackbarHostState.showSnackbar(text)
         }
     }
 
@@ -147,27 +174,37 @@ fun MediaHomeScreen(
             }
 
             when {
-                state.isLoading -> AppLoadingState(modifier = Modifier.weight(1f))
+                state.isLoading && state.items.isEmpty() -> AppLoadingState(modifier = Modifier.weight(1f))
+                // A transient observation failure must not hide an already
+                // loaded grid (mirrors the detail screen retaining its item).
+                state.items.isNotEmpty() -> MediaGrid(
+                    items = state.items,
+                    onOpenDetail = onOpenDetail,
+                    modifier = Modifier.weight(1f),
+                )
                 state.loadFailed -> AppErrorCard(
                     message = stringResource(R.string.media_load_error),
                     onRetry = viewModel::retry,
                     retryLabel = stringResource(R.string.media_retry),
                     modifier = Modifier.weight(1f),
                 )
-                state.isEmpty -> AppEmptyState(
+                else -> AppEmptyState(
                     title = stringResource(R.string.media_empty_title),
                     message = stringResource(R.string.media_empty_message),
-                    modifier = Modifier.weight(1f),
-                )
-                else -> MediaGrid(
-                    items = state.items,
-                    onOpenDetail = onOpenDetail,
                     modifier = Modifier.weight(1f),
                 )
             }
         }
     }
 }
+
+private const val GRID_THUMBNAIL_MAX_PX = 512
+
+private fun formatDateTime(instant: Instant): String =
+    java.time.format.DateTimeFormatter.ofLocalizedDateTime(java.time.format.FormatStyle.MEDIUM)
+        .withLocale(java.util.Locale.getDefault())
+        .withZone(java.time.ZoneId.systemDefault())
+        .format(instant)
 
 @Composable
 private fun MediaGrid(
@@ -176,7 +213,6 @@ private fun MediaGrid(
     modifier: Modifier = Modifier,
 ) {
     val spacing = LocalAppSpacing.current
-    val description = stringResource(R.string.media_thumbnail_description)
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = spacing.md * 7),
         modifier = modifier,
@@ -185,16 +221,30 @@ private fun MediaGrid(
         verticalArrangement = Arrangement.spacedBy(spacing.sm),
     ) {
         items(items, key = { it.id }) { item ->
+            val sourceLabel = stringResource(
+                if (item.source == MediaSource.CAMERA) R.string.media_source_camera
+                else R.string.media_source_picked,
+            )
+            // Date-time (not source/dimensions) makes every thumbnail
+            // distinguishable for screen readers, even same-camera shots.
+            val dimensions = remember(item.createdAt) { formatDateTime(item.createdAt) }
+            val itemDescription = stringResource(
+                R.string.media_thumbnail_description_with_meta,
+                sourceLabel,
+                dimensions,
+            )
+            val openLabel = stringResource(R.string.media_open_photo)
             Card(
                 modifier = Modifier
                     .aspectRatio(1f)
-                    .clickable { onOpenDetail(item.id) },
+                    .clickable(onClickLabel = openLabel) { onOpenDetail(item.id) },
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     AppImage(
                         model = File(item.ref),
-                        contentDescription = description,
+                        contentDescription = itemDescription,
                         modifier = Modifier.fillMaxSize(),
+                        maxDimensionPx = GRID_THUMBNAIL_MAX_PX,
                     )
                 }
             }

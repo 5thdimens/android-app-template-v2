@@ -3,12 +3,15 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-// Golden rule: :ui-kit depends ONLY on :core:foundation (+ Compose/Material3).
-// No domain entities, no data, no OS infra beyond Compose itself.
+// Golden rule: :ui-kit depends on Compose/Material3 (+Coil) only — it does
+// not even need :core:foundation (verified: zero imports). No domain
+// entities, no data, no OS infra beyond Compose itself.
 android {
     namespace = "com.template.uikit"
     compileSdk = 37
     compileSdkMinor = 1
+
+    lint { abortOnError = true }
 
     defaultConfig {
         minSdk = 26
@@ -16,12 +19,6 @@ android {
         consumerProguardFiles("consumer-rules.pro")
     }
 
-    buildTypes {
-        release {
-            isMinifyEnabled = false
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-        }
-    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -39,16 +36,13 @@ kotlin {
 }
 
 dependencies {
-    implementation(project(":core:foundation"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.core.ktx)
     implementation(libs.coil3.compose)
     debugImplementation(libs.androidx.compose.ui.tooling)
     implementation(libs.androidx.compose.ui.tooling.preview)
     testImplementation(libs.junit4)
     androidTestImplementation(libs.androidx.junit)
-    androidTestImplementation(libs.androidx.espresso.core)
 }

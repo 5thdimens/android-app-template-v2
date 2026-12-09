@@ -307,3 +307,129 @@ port for `:feature:media` detail (whole-library observation retained),
 HEIC import on API 26–27, boundary enforcement in CI, `:ui-kit`
 snapshot tests. The repo now has a baseline commit (`88410e2`) plus
 this pass's commit.
+
+## Fifth-pass audit — Dec 9, 2026 (full fix pass)
+
+Fresh three-angle audit (camera/files/data, feature/UI/nav, domain/build)
+plus on-device verification of every fix on SM-A015F (API 31). All findings
+below were fixed; several pass-4 "fixed" claims were downgraded to *partial*
+(detach identity, sweep re-read, NonCancellable coverage, undecodable-byte
+rejection, DataStore degradation) and completed here.
+
+### P1 — High (all fixed)
+
+1. **Nav3 ViewModels were Activity-scoped** (the biggest miss of passes 1–4):
+   `NavDisplay` had no `entryDecorators`, so `koinViewModel()` resolved to the
+   Activity store — detail B after A showed A's state, the `deleted` latch
+   popped every later detail, camera state replayed across entries. Fixed with
+   `rememberViewModelStoreNavEntryDecorator()` (saveable decorator kept
+   explicit). Verified on device: A(3:08:07 PM)→B(3:08:30 PM) metadata correct
+   per entry; delete A → open B stays displayed.
+2. **Capture atomicity:** `capture()` now CAS-acquires busy first, then binds
+   (if needed) + shoots while holding `bindMutex` — flips/detaches/back queue
+   behind the shot instead of unbinding it or shooting stale config. Attach/
+   detach carry a generation token (same-view/new-owner race closed). Flash-only
+   changes mutate `ImageCapture.flashMode` in place (no rebind flicker).
+   Provider acquisition has a 10 s timeout (no more mutex wedge); cancel/timeout
+   deletes are executor-ordered after CameraX's write task. Capture failures
+   restore `Bound` when still bound (Capture no longer dead until a toggle).
+   ~12 MP resolution selector caps stills under the 25 MiB ceiling.
+3. **Domain exception containment:** Capture/Import/Delete/Observe/
+   UpdateConfig use cases contain port throwables as typed `Failure`s (only
+   cancellation propagates); registration failure returns the repository's
+   original error (code/key preserved); cleanup deletes are guarded+logged
+   under `NonCancellable` and cannot mask the original error; prune failures
+   never fail a capture/import. `UpdateCameraConfigUseCase` rolls persistence
+   (+live apply) back when applying fails.
+4. **DataStore self-healing:** `ReplaceFileCorruptionHandler` — corrupted
+   camera prefs are replaced and the store keeps emitting/accepting writes
+   (verified on device with a garbage prefs file: defaults rendered, flash
+   write + capture succeeded afterwards).
+5. **Permission correctness:** dialog GRANT clears the "requested" flag
+   (grant→revoke in Settings now maps to askable `NotDetermined`, verified on
+   device); refreshes serialized on a port mutex + VM mutex (resume vs dialog
+   result can no longer interleave); last-known rationale reused when no
+   Activity is resumed; prefs lazy-loaded + IO-warmed (no main-thread disk);
+   `close()` unregisters lifecycle callbacks; VM exposes
+   `permissionResolved`/`permissionFailed` + `retryPermission()` — no more
+   purpose-screen flash for granted users, terminal observe failures retryable
+   in place.
+6. **Orphan sweep:** whole snapshot+delete under `mutationMutex` (TOCTOU with
+   concurrent register closed); `Failure` *results* (temp cleanup, listing,
+   per-file deletes) reset the once-flag and log codes; sweep refs are those of
+   *valid* rows only (quarantined corrupt rows' files become sweepable).
+   `register` maps/validates before insert; delete/prune post-row file removal
+   runs under `NonCancellable`; unknown `source` quarantines instead of
+   mislabelling as PICKED; prune takes an explicit `sacredId`.
+7. **Release build shippable:** R8 + resource shrinking enabled for `:app`
+   only, real keep rules (`app/proguard-rules.pro`: kotlinx.serialization/Nav3
+   routes, Room `_Impl`, Koin, name-based enums, singletons), signing via
+   env/`key.properties` (both gitignored *before* the keystore existed; the
+   local keystore lives outside the repo). The six dangling library
+   `proguard-rules.pro` references and every library `release{}` block were
+   removed. Signed minified APK (2.7 MB) verified end-to-end on device
+   (capture → detail → force-stop persistence → delete), signature checked
+   with `apksigner`.
+
+### P2 — Medium (all fixed)
+
+Double-tap navigation guards (top-of-stack checks, identity-checked pops);
+`BackHandler` + disabled toolbar back during capture/delete; one-shot errors
+reworked in all VMs (`errorSeq` + clear-before-show — no rotation replay, no
+coalescing of identical consecutive errors); unguarded picker/permission/
+Settings launches wrapped (in-flight flags + try/catch → snackbar); image
+validation now sampled-decodes (bounds-only accepted truncated/corrupt
+bytes), with pixel cap (64 MP) and 25 MiB cap enforced on the promote path,
+promotion-time mtime for the orphan grace, and explicit bounded Coil requests
+for grid thumbnails; picker copy closes the stream on cancellation via a
+cancellable continuation (+ `read == 0` guard); strict model validation
+(case-insensitive well-formed MIME, positive sizes, paired dimensions,
+unpadded ids, epoch-bounded dates); camera-busy/timeout get distinct
+localised errors instead of the generic collapse; resume-rebind retry in
+`CameraPreview`; foundation kernel: `correlationId` moved out of data-class
+equality, `fromThrowable` message sanitized to class name (+ `Locale.ROOT`),
+helpers catch `Exception` not `Throwable`, transform-throw contract documented.
+
+### P3 — hygiene (fixed unless noted)
+
+A11y: FlowRow camera controls (font-scale 2.0 per-character wrap found on
+device and fixed), `sizeIn` capture button, per-item date-time thumbnail
+descriptions + `onClickLabel`, scrimmed camera-error overlay with Retry,
+scrollable permission purpose content, loading semantics label, distinct
+empty-dimensions handling, remembered date/size formatting, `!!` removed.
+Tests: `:core:persistence` DAO suite added (was zero), controller
+rebind-policy unit tests, throwing-fake fault-injection suites in
+domain/data/VM tests, full permission matrix, model validation matrix,
+sweep-Failure/race tests, AppFileStore truncated/oversized/empty/symlink
+cases (+ `@After` isolation), E2E made state-tolerant (relative thumbnail
+counts, KB/MB/GB sizes). Repo/build: `verifyModuleDag` Gradle task enforces
+the blueprint DAG in CI; `lint { abortOnError = true }` everywhere; GitHub
+Actions workflow; wrapper `distributionSha256Sum` pinned; dead deps pruned
+(espresso, turbine, room-testing, koin-core, ui-kit foundation/core-ktx,
+persistence core-ktx, app direct serialization-json); foundation exposes
+coroutines via `api`; uncaught-handler logs throwable only in debuggable
+builds; `LogcatLogger` defaults quiet; Gradle/Kotlin daemon heap capped
+(1536m/1024m, workers=2, idle-exit) for small VMs; README added.
+
+Deferred (unchanged or consciously traded): convention plugin (AGP 9
+built-in-Kotlin extension instability — duplication removed where it mattered
+instead), Detekt (DAG task + lint instead), dependency lockfiles, `getById`
+observe port for detail (whole-library observation retained), HEIC import on
+API 26–27, `:ui-kit` snapshot tests, torch mode, targetSdk-37 behaviour
+(device matrix is API 31; no API 36/37 emulator run).
+
+Verification: JVM suites 64/64 (foundation 9, domain 21, permissions 5,
+camera 3, data 12, feature 14); `verifyModuleDag` OK; `lintDebug` clean;
+`:app:assembleDebug` + signed `:app:assembleRelease` (R8) succeed.
+On-device (SM-A015F): `:core:files` 12/12, `:core:persistence` 5/5,
+`:data` 6/6, `:feature:media` 1/1, `:app` E2E 1/1 (run twice: before and
+after the FlowRow/description fix). Manual matrix: Nav3 A/B detail scoping,
+delete-latch, double-tap nav, back-at-root exits, back-during-capture (photo
+saved, `tmp/` empty, no crashes), landscape capture (3264×2448, flash
+persists), font-scale 2.0 controls (wrap fix re-verified), permission
+deny×2 → permanent → Settings → re-grant preview, dialog-grant→revoke →
+askable purpose, DataStore corruption recovery, Photo Picker valid import
+(MediaStore count unchanged by the app) + truncated import rejected,
+process-death persistence, privacy (`0600` private files, no public
+`/sdcard/Android/media/com.template.app`). Minified release APK additionally
+driven end-to-end on device (capture/detail/force-stop/delete).

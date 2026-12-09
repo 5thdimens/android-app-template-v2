@@ -91,7 +91,7 @@ private class FakeRepo : MediaRepositoryPort {
         return Result.Success(Unit)
     }
 
-    override suspend fun pruneLibrary(maxBytes: Long, maxCount: Int) = Result.Success(Unit)
+    override suspend fun pruneLibrary(maxBytes: Long, maxCount: Int, sacredId: String?) = Result.Success(Unit)
 
     private fun notFound() = com.template.core.foundation.error.AppError.Business(
         code = "ERR_MEDIA_NOT_FOUND", message = "missing", userFacingKey = "media_error_not_found",
@@ -227,6 +227,10 @@ class MediaViewModelsTest {
         assertEquals(1, repo.deleteCalls)
         assertTrue(vm.state.first().deleted)
         assertTrue(!vm.state.first().isDeleting)
+
+        // The UI clears the latch after acting on it (popping back).
+        vm.onDeletedNavigated()
+        assertTrue(!vm.state.first().deleted)
     }
 
     @Test
@@ -378,6 +382,69 @@ class MediaViewModelsTest {
 
         assertEquals(PermissionState.NotDetermined, vm.state.first().permission)
         assertEquals("media_error_generic", vm.state.first().errorKey)
+        // Unresolved + failed: the screen must show retryable loading, not
+        // the purpose screen.
+        assertTrue(!vm.state.first().permissionResolved)
+        assertTrue(vm.state.first().permissionFailed)
+        assertTrue(vm.state.first().errorSeq > 0)
+    }
+
+    @Test
+    fun camera_permission_resolves_after_successful_check() = runTest {
+        val permission = FakePermissionPort().apply {
+            state.value = PermissionState.Granted
+        }
+        val vm = cameraViewModel(permission, FakeCameraPort(), FakeRepo())
+        advanceUntilIdle()
+
+        assertTrue(vm.state.first().permissionResolved)
+        assertTrue(!vm.state.first().permissionFailed)
+    }
+
+    @Test
+    fun camera_retry_permission_recovers_after_failure() = runTest {
+        val permission = FakePermissionPort().apply {
+            checkThrowable = IOException("prefs locked")
+        }
+        val vm = cameraViewModel(permission, FakeCameraPort(), FakeRepo())
+        advanceUntilIdle()
+        assertTrue(vm.state.first().permissionFailed)
+        assertTrue(!vm.state.first().permissionResolved)
+
+        permission.checkThrowable = null
+        permission.state.value = PermissionState.Granted
+        vm.retryPermission()
+        advanceUntilIdle()
+
+        assertEquals(PermissionState.Granted, vm.state.first().permission)
+        assertTrue(vm.state.first().permissionResolved)
+        assertTrue(!vm.state.first().permissionFailed)
+    }
+
+    @Test
+    fun home_load_failure_keeps_already_loaded_items() = runTest {
+        val repo = FakeRepo()
+        val item = MediaItem(
+            "id-1", "private://media/1.jpg", "image/jpeg",
+            sizeBytes = 10, createdAt = Instant.EPOCH, source = MediaSource.CAMERA,
+        )
+        repo.library.value = Result.Success(listOf(item))
+        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo))
+        advanceUntilIdle()
+        assertEquals(1, vm.state.first().items.size)
+
+        repo.library.value = Result.Failure(
+            AppError.System(
+                code = "ERR_MEDIA_OBSERVE_FAILED",
+                message = "db down",
+                subsystem = AppError.Subsystem.MEDIA,
+            ),
+        )
+        advanceUntilIdle()
+
+        // Items retained (screen keeps showing the stale grid); failure flagged.
+        assertEquals(1, vm.state.first().items.size)
+        assertTrue(vm.state.first().loadFailed)
     }
 
     @Test

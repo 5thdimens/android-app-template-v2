@@ -1,6 +1,7 @@
 package com.template.feature.media.detail
 
 import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -69,17 +70,28 @@ fun MediaDetailScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
 
+    // Clear BEFORE showing, keyed by the failure sequence (no replay).
     val errorText = state.errorKey?.let { stringResource(messageKeyToRes(it)) }
-    LaunchedEffect(errorText) {
-        if (errorText != null) {
-            snackbarHostState.showSnackbar(errorText)
+    LaunchedEffect(state.errorSeq) {
+        val text = errorText
+        if (text != null) {
             viewModel.onErrorShown()
+            snackbarHostState.showSnackbar(text)
         }
     }
 
+    // While a delete is in flight, system Back is swallowed: popping now
+    // would cancel the delete and leave the outcome unknown to the user.
+    BackHandler(enabled = state.isDeleting) { }
+
     LaunchedEffect(state.deleted) {
-        if (state.deleted) onBack()
+        if (state.deleted) {
+            viewModel.onDeletedNavigated()
+            onBack()
+        }
     }
+
+    val item = state.item
 
     Scaffold(
         modifier = modifier,
@@ -87,7 +99,7 @@ fun MediaDetailScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.media_detail_title)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = onBack, enabled = !state.isDeleting) {
                         Icon(
                             imageVector = Icons.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.media_back),
@@ -104,7 +116,7 @@ fun MediaDetailScreen(
                     .fillMaxSize()
                     .padding(innerPadding),
             )
-            state.item == null -> {
+            item == null -> {
                 if (state.loadFailed) {
                     // Observation failed — distinct from "photo gone": offer Retry.
                     AppErrorCard(
@@ -127,7 +139,12 @@ fun MediaDetailScreen(
                 }
             }
             else -> {
-                val item = state.item!!
+                // Smart-cast: item is a non-null local val here.
+                val context = LocalContext.current
+                val sizeText = remember(item.sizeBytes, context) {
+                    Formatter.formatShortFileSize(context, item.sizeBytes)
+                }
+                val dateText = remember(item.createdAt) { formatDate(item) }
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -148,25 +165,24 @@ fun MediaDetailScreen(
                     MetadataRow(
                         label = stringResource(R.string.media_source_picked).takeIf { item.source == MediaSource.PICKED }
                             ?: stringResource(R.string.media_source_camera),
-                        value = formatDate(item),
+                        value = dateText,
                     )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(
-                            text = item.widthPx?.let { w ->
-                                item.heightPx?.let { h -> stringResource(R.string.media_dimensions, w, h) }
-                            } ?: "",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                        val width = item.widthPx
+                        val height = item.heightPx
+                        if (width != null && height != null) {
+                            Text(
+                                text = stringResource(R.string.media_dimensions, width, height),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                         Text(
                             // Localised by the platform formatter (units + locale).
-                            text = Formatter.formatShortFileSize(
-                                LocalContext.current,
-                                item.sizeBytes,
-                            ),
+                            text = sizeText,
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }

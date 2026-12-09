@@ -8,3 +8,10 @@ captures/
 *.apk
 *.aab
 .kotlin/
+
+# Signing secrets — never commit (see README "Release signing")
+*.jks
+*.keystore
+key.properties
+google-services.json
+.DS_Store

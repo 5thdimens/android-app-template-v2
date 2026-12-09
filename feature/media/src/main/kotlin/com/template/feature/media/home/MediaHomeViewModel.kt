@@ -21,6 +21,8 @@ data class MediaHomeUiState(
     val isImporting: Boolean = false,
     /** userFacingKey of the last failure, consumed by the UI once shown. */
     val errorKey: String? = null,
+    /** Monotonic sequence bumped on EVERY failure: identical consecutive errors still re-trigger the UI effect. */
+    val errorSeq: Long = 0,
     val loadFailed: Boolean = false,
 ) {
     val isEmpty: Boolean get() = !isLoading && items.isEmpty() && !loadFailed
@@ -65,7 +67,11 @@ class MediaHomeViewModel(
                 when (val result = importPickedImage(openStream, mimeType)) {
                     is Result.Success -> _state.update { it.copy(isImporting = false) }
                     is Result.Failure -> _state.update {
-                        it.copy(isImporting = false, errorKey = result.error.userFacingKeyOrGeneric())
+                        it.copy(
+                            isImporting = false,
+                            errorKey = result.error.userFacingKeyOrGeneric(),
+                            errorSeq = it.errorSeq + 1,
+                        )
                     }
                 }
             } finally {

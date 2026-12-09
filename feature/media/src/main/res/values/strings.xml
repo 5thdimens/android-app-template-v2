@@ -43,4 +43,9 @@
     <string name="media_error_unreadable">That image couldn\'t be read. Try picking it again.</string>
     <string name="media_error_not_found">Photo not found.</string>
     <string name="media_error_generic">Something went wrong. Please try again.</string>
+    <string name="media_error_camera_busy">Camera is busy. Try again in a moment.</string>
+    <string name="media_error_camera_timeout">Capture timed out. Try again.</string>
+    <string name="media_open_photo">Open photo</string>
+    <string name="media_thumbnail_description_with_meta">Photo thumbnail, %1$s, %2$s</string>
+    <string name="camera_permission_checking">Checking camera access\u2026</string>
 </resources>

@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import androidx.exifinterface.media.ExifInterface
 import com.template.core.foundation.dispatch.DispatcherProvider
 import com.template.core.foundation.error.AppError
+import com.template.core.foundation.log.Logger
 import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
 import com.template.core.foundation.result.runCatchingAppErrorAsync
@@ -12,11 +13,16 @@ import com.template.core.foundation.time.Clock
 import com.template.domain.media.model.StoredFile
 import com.template.domain.media.port.FileStorePort
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.time.Instant
+import java.util.Locale
 import java.util.UUID
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * [FileStorePort] implementation backed exclusively by private internal
@@ -41,10 +47,15 @@ class AppFileStore(
     context: Context,
     private val dispatchers: DispatcherProvider = DispatcherProvider.Default,
     private val clock: Clock = Clock.SYSTEM,
+    private val logger: Logger? = null,
 ) : FileStorePort {
 
     private val appContext = context.applicationContext
-    private val privateRoot: File = appContext.filesDir
+
+    // Deferred to first use (always on the IO dispatcher): constructing this
+    // singleton on the main thread (Koin resolution in Application.onCreate)
+    // must not touch the filesystem at all.
+    private val privateRoot: File by lazy { appContext.filesDir }
 
     // Created lazily on first use: every public operation already runs on the
     // IO dispatcher, so directory creation never happens on the main thread
@@ -57,23 +68,38 @@ class AppFileStore(
         mimeType: String?,
         maxBytes: Long,
     ): AppResult<StoredFile> = withContext(dispatchers.io) {
-        if (mimeType != null && !mimeType.startsWith("image/")) {
+        if (mimeType != null && !mimeType.trim().lowercase(Locale.ROOT).startsWith("image/")) {
             return@withContext Result.Failure(unsupportedType())
         }
         runCatchingAppErrorAsync(errorFactory = ::filesError) {
             val temp = File(tmpDir, "import_${UUID.randomUUID()}.tmp")
             var total = 0L
             try {
-                temp.outputStream().use { out ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        total += read
-                        if (total > maxBytes) {
-                            throw TooLargeException(maxBytes)
+                // A blocking read() does not observe coroutine cancellation:
+                // run the copy inside a cancellable continuation whose hook
+                // closes the source, unblocking a wedged read promptly; the
+                // loop also re-checks activity between reads. The partial
+                // temp file is removed on every failure path below.
+                suspendCancellableCoroutine<Unit> { continuation ->
+                    continuation.invokeOnCancellation { runCatching { input.close() } }
+                    try {
+                        temp.outputStream().use { out ->
+                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            while (true) {
+                                continuation.context.ensureActive()
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                if (read == 0) continue
+                                total += read
+                                if (total > maxBytes) {
+                                    throw TooLargeException(maxBytes)
+                                }
+                                out.write(buffer, 0, read)
+                            }
                         }
-                        out.write(buffer, 0, read)
+                        if (continuation.isActive) continuation.resume(Unit)
+                    } catch (t: Throwable) {
+                        if (continuation.isActive) continuation.resumeWithException(t)
                     }
                 }
             } catch (t: Throwable) {
@@ -120,6 +146,13 @@ class AppFileStore(
                 val temp = privateFile(tempRef, tmpDir)
                     ?: throw IllegalArgumentException("Temp ref outside private temp storage")
                 if (!temp.exists()) throw IllegalStateException("Temp capture missing")
+                // Same ceiling as imports (port contract): a capture from a
+                // very-high-MP device must not bypass the single-image cap,
+                // and an empty temp file is never a valid image.
+                if (temp.length() <= 0L) throw NotAnImageException()
+                if (temp.length() > FileStorePort.DEFAULT_MAX_BYTES) {
+                    throw TooLargeException(FileStorePort.DEFAULT_MAX_BYTES)
+                }
 
                 // Same rule as saveImageStream: never promote bytes that do
                 // not decode as an image — trusting the caller's mimeType
@@ -143,8 +176,14 @@ class AppFileStore(
                 // Deletion is confined to the media/temp areas for the same
                 // reason: no ref may ever remove another private file
                 // (e.g. DataStore) that happens to share the filesDir tree.
-                privateFile(ref, mediaDir, tmpDir)?.let { file ->
-                    if (file.isFile) file.delete()
+                val target = privateFile(ref, mediaDir, tmpDir)
+                if (target == null) {
+                    // Refused (outside media/tmp, incl. symlink escapes):
+                    // the file deliberately survives. Logged without the
+                    // path (only the bare file name is safe to record).
+                    logger?.warn(TAG, "Refusing delete outside media/tmp: ${File(ref).name}")
+                } else if (target.isFile && !target.delete()) {
+                    logger?.warn(TAG, "Delete returned false for media/tmp file: ${target.name}")
                 }
                 Unit
             }
@@ -168,7 +207,9 @@ class AppFileStore(
         withContext(dispatchers.io) {
             runCatchingAppErrorAsync(errorFactory = ::filesError) {
                 tmpDir.listFiles()?.forEach { file ->
-                    if (file.lastModified() < olderThan.toEpochMilli()) file.delete()
+                    if (file.lastModified() < olderThan.toEpochMilli() && !file.delete()) {
+                        logger?.warn(TAG, "Stale temp delete returned false: ${file.name}")
+                    }
                 }
                 Unit
             }
@@ -197,8 +238,14 @@ class AppFileStore(
                 runCatching { dest.delete() }
                 throw t
             }
-            source.delete()
+            if (!source.delete()) {
+                logger?.warn(TAG, "Temp source delete returned false after copy-promote")
+            }
         }
+        // Measure the orphan grace from *promotion* time, not from when the
+        // temp bytes were written (a slow encode could otherwise make a
+        // just-promoted file look sweepable before its row lands).
+        dest.setLastModified(clock.now().toEpochMilli())
         return dest
     }
 
@@ -219,14 +266,37 @@ class AppFileStore(
     private data class ImageInfo(val mimeType: String, val widthPx: Int?, val heightPx: Int?)
 
     /**
-     * Reads dimensions/mime without decoding pixels. Dimensions are reported
-     * in displayed orientation (EXIF rotation applied) so UI/library math
-     * matches what the user sees; pixel data itself is never modified.
+     * Reads dimensions/mime and verifies the bytes actually decode.
+     * Dimensions are reported in displayed orientation (EXIF rotation
+     * applied) so UI/library math matches what the user sees; pixel data
+     * itself is never modified.
+     *
+     * Bounds-only checks are not enough: a truncated JPEG (valid header,
+     * corrupt scan data) or a PNG with a valid IHDR and no IDAT would pass
+     * and register as a permanently blank library item. So after the bounds
+     * pass we additionally run a *sampled* decode (bounded to ~1024px on the
+     * long edge, so validation itself cannot OOM) and reject when no bitmap
+     * comes back. Crafted huge-header files (e.g. 50000x50000 in a tiny PNG)
+     * are rejected by a pixel cap before any decode is attempted.
      */
     private fun readImageInfo(file: File): ImageInfo? {
+        if (file.length() <= 0L) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        if (bounds.outWidth.toLong() * bounds.outHeight.toLong() > MAX_IMAGE_PIXELS) return null
+
+        // Decodability check at a bounded sample size (never full-res).
+        var sampleSize = 1
+        while (sampleSize < MAX_SAMPLE_SIZE &&
+            (bounds.outWidth / sampleSize > MAX_DECODE_DIMENSION_PX ||
+                bounds.outHeight / sampleSize > MAX_DECODE_DIMENSION_PX)
+        ) {
+            sampleSize *= 2
+        }
+        val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOptions) ?: return null
+        decoded.recycle()
 
         val mime = bounds.outMimeType ?: "image/jpeg"
         var width = bounds.outWidth
@@ -284,8 +354,16 @@ class AppFileStore(
     }
 
     private companion object {
+        const val TAG = "AppFileStore"
         const val MEDIA_DIR = "media"
         const val TMP_DIR = "tmp"
+
+        /** Reject crafted huge-header images before decoding (64 MP). */
+        const val MAX_IMAGE_PIXELS: Long = 64L * 1024 * 1024
+
+        /** Sampled-validation decode bounds (long edge, px). */
+        const val MAX_DECODE_DIMENSION_PX = 1024
+        const val MAX_SAMPLE_SIZE = 64
 
         /** Files younger than this are never reported as sweepable orphans. */
         const val ORPHAN_GRACE_MS = 60_000L

@@ -1,9 +1,17 @@
 package com.template.domain.camera.usecase
 
+import com.template.core.foundation.error.AppError
+import com.template.core.foundation.log.Logger
+import com.template.core.foundation.log.NoOpLogger
 import com.template.core.foundation.result.AppResult
+import com.template.core.foundation.result.Result
 import com.template.domain.camera.model.CameraConfig
 import com.template.domain.camera.port.CameraPort
 import com.template.domain.camera.port.CameraPreferencesPort
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 
 /**
  * Applies a new camera configuration to the live camera and persists it as
@@ -11,15 +19,86 @@ import com.template.domain.camera.port.CameraPreferencesPort
  *
  * Persistence runs first: if saving fails the live camera is left untouched,
  * so UI state (driven by the persisted config) and the bound camera can never
- * silently disagree.
+ * silently disagree. If applying to the live camera then fails, the previous
+ * persisted config is rolled back (and re-applied best-effort) so persisted
+ * and live config are restored to agreement before the failure is reported.
+ * Only [CancellationException] propagates; other port throwables become
+ * typed failures.
  */
 class UpdateCameraConfigUseCase(
     private val cameraPort: CameraPort,
     private val cameraPreferences: CameraPreferencesPort,
+    private val logger: Logger = NoOpLogger,
 ) {
     suspend operator fun invoke(config: CameraConfig): AppResult<Unit> {
-        val persisted = cameraPreferences.updateConfig(config)
-        if (persisted is com.template.core.foundation.result.Result.Failure) return persisted
-        return cameraPort.updateConfig(config)
+        val previous = try {
+            cameraPreferences.config.first()
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            return Result.Failure(prefsError(t))
+        }
+
+        val persisted = try {
+            cameraPreferences.updateConfig(config)
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            return Result.Failure(prefsError(t))
+        }
+        if (persisted is Result.Failure) return persisted
+
+        val applied = try {
+            cameraPort.updateConfig(config)
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            Result.Failure(
+                AppError.System(
+                    code = "ERR_CAMERA_CONFIG_APPLY_FAILED",
+                    message = "Camera configuration could not be applied",
+                    subsystem = AppError.Subsystem.CAMERA,
+                    cause = t,
+                ),
+            )
+        }
+        if (applied is Result.Success) return applied
+
+        rollbackTo(previous)
+        return applied
+    }
+
+    /**
+     * Best-effort restore of [previous]: persist first (the source of truth
+     * the UI observes), then re-apply to the live camera. Runs under
+     * [NonCancellable] and never throws — rollback failures are logged,
+     * because the original apply failure is what the caller must see.
+     */
+    private suspend fun rollbackTo(previous: CameraConfig) {
+        try {
+            withContext(NonCancellable) {
+                val restored = cameraPreferences.updateConfig(previous)
+                if (restored is Result.Failure) {
+                    logger.warn(TAG, "Config rollback persist failed: ${restored.error.code}")
+                }
+                val reapplied = cameraPort.updateConfig(previous)
+                if (reapplied is Result.Failure) {
+                    logger.warn(TAG, "Config rollback apply failed: ${reapplied.error.code}")
+                }
+            }
+        } catch (t: Throwable) {
+            logger.warn(TAG, "Config rollback threw: ${t.javaClass.simpleName}")
+        }
+    }
+
+    private fun prefsError(t: Throwable): AppError = AppError.System(
+        code = "ERR_PREFS_CAMERA_UPDATE_FAILED",
+        message = "Saving camera prefs failed",
+        subsystem = AppError.Subsystem.PERSISTENCE,
+        cause = t,
+    )
+
+    private companion object {
+        const val TAG = "UpdateCameraConfigUseCase"
     }
 }

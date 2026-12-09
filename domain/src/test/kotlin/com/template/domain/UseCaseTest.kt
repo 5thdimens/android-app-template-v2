@@ -6,9 +6,12 @@ import com.template.core.foundation.result.Result
 import com.template.domain.camera.model.CameraConfig
 import com.template.domain.camera.usecase.CapturePhotoUseCase
 import com.template.domain.camera.usecase.UpdateCameraConfigUseCase
+import com.template.domain.media.model.MediaItem
 import com.template.domain.media.model.MediaSource
 import com.template.domain.media.model.StoredFile
+import com.template.domain.media.usecase.DeleteMediaUseCase
 import com.template.domain.media.usecase.ImportPickedImageUseCase
+import com.template.domain.media.usecase.ObserveMediaLibraryUseCase
 import com.template.domain.permission.model.PermissionState
 import com.template.domain.permission.usecase.EnsureCameraPermissionUseCase
 import kotlinx.coroutines.CancellationException
@@ -21,6 +24,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.time.Instant
 
 class UseCaseTest {
 
@@ -208,6 +212,179 @@ class UseCaseTest {
         assertEquals(1, repo.items.size)
         assertEquals(1, logger.warns.size)
         assertTrue(logger.warns.single().contains("ERR_MEDIA_DB_FAILED"))
+    }
+
+    @Test
+    fun `registration throwable deletes file and returns typed failure`() = runTest {
+        val repo = FakeMediaRepositoryPort().apply {
+            registerThrowable = IOException("db exploded")
+        }
+        val files = FakeFileStorePort()
+        val useCase = CapturePhotoUseCase(FakeCameraPort(), repo, FakeCameraPreferencesPort(), files)
+
+        val result = useCase(CameraConfig())
+
+        assertTrue(result is Result.Failure)
+        assertEquals(
+            "ERR_MEDIA_REGISTER_CAPTURE_FAILED",
+            (result as Result.Failure).error.code,
+        )
+        assertEquals(listOf("private://media/1.jpg"), files.deletedRefs)
+        assertEquals(0, repo.items.size)
+    }
+
+    @Test
+    fun `registration failure preserves original error code and key`() = runTest {
+        val original = AppError.Business(
+            code = "ERR_CUSTOM_REGISTER",
+            message = "constraint",
+            userFacingKey = "media_error_not_found",
+        )
+        val repo = FakeMediaRepositoryPort().apply { registerResult = Result.Failure(original) }
+        val files = FakeFileStorePort()
+        val useCase = CapturePhotoUseCase(FakeCameraPort(), repo, FakeCameraPreferencesPort(), files)
+
+        val result = useCase(CameraConfig())
+
+        val error = (result as Result.Failure).error
+        assertEquals("ERR_CUSTOM_REGISTER", error.code)
+        assertEquals("media_error_not_found", (error as AppError.Business).userFacingKey)
+        assertEquals(listOf("private://media/1.jpg"), files.deletedRefs)
+    }
+
+    @Test
+    fun `cleanup delete throwing does not mask original registration failure`() = runTest {
+        val repo = FakeMediaRepositoryPort().apply {
+            registerResult = Result.Failure(
+                AppError.System(
+                    code = "ERR_MEDIA_DB_FAILED",
+                    message = "db down",
+                    subsystem = AppError.Subsystem.MEDIA,
+                ),
+            )
+        }
+        val files = FakeFileStorePort().apply { deleteThrowable = IOException("fs stuck") }
+        val useCase = CapturePhotoUseCase(FakeCameraPort(), repo, FakeCameraPreferencesPort(), files)
+
+        val result = useCase(CameraConfig())
+
+        // No exception escapes; the original failure is returned unchanged.
+        val error = (result as Result.Failure).error
+        assertEquals("ERR_MEDIA_DB_FAILED", error.code)
+        assertEquals(listOf("private://media/1.jpg"), files.deletedRefs)
+    }
+
+    @Test
+    fun `camera capture throwable becomes typed failure without registering`() = runTest {
+        val camera = FakeCameraPort().apply { captureThrowable = IOException("hal died") }
+        val repo = FakeMediaRepositoryPort()
+        val useCase = CapturePhotoUseCase(camera, repo, FakeCameraPreferencesPort(), FakeFileStorePort())
+
+        val result = useCase(CameraConfig())
+
+        assertTrue(result is Result.Failure)
+        assertEquals("ERR_CAMERA_CAPTURE_FAILED", (result as Result.Failure).error.code)
+        assertEquals(0, repo.items.size)
+    }
+
+    @Test
+    fun `prune throwable after successful registration still succeeds and passes sacred id`() = runTest {
+        val repo = FakeMediaRepositoryPort().apply { pruneThrowable = IOException("prune boom") }
+        val useCase = CapturePhotoUseCase(
+            FakeCameraPort(), repo, FakeCameraPreferencesPort(), FakeFileStorePort(),
+        )
+
+        val result = useCase(CameraConfig())
+
+        val item = (result as Result.Success).value
+        assertEquals(1, repo.items.size)
+        assertEquals(item.id, repo.lastPruneSacredId)
+    }
+
+    @Test
+    fun `apply config failure rolls back persisted config`() = runTest {
+        val camera = FakeCameraPort().apply {
+            updateFailure = Result.Failure(
+                AppError.System(
+                    code = "ERR_CAMERA_BIND_FAILED",
+                    message = "bind boom",
+                    subsystem = AppError.Subsystem.CAMERA,
+                ),
+            )
+        }
+        val prefs = FakeCameraPreferencesPort()
+        val useCase = UpdateCameraConfigUseCase(camera, prefs)
+
+        val result = useCase(CameraConfig().flippedLens())
+
+        assertTrue(result is Result.Failure)
+        // Persisted config rolled back to the previous value...
+        assertEquals(CameraConfig(), prefs.config.first())
+        // ...and the rollback re-applied it to the live camera.
+        assertEquals(CameraConfig(), camera.lastConfig)
+    }
+
+    @Test
+    fun `import accepts uppercase mime and contains repository throwables`() = runTest {
+        val repo = FakeMediaRepositoryPort()
+        val useCase = ImportPickedImageUseCase(repo)
+
+        val ok = useCase(openStream = { ByteArrayInputStream(byteArrayOf(1)) }, mimeType = "IMAGE/PNG")
+        assertTrue(ok is Result.Success)
+
+        val failingRepo = FakeMediaRepositoryPort().apply {
+            importThrowable = IOException("copy boom")
+        }
+        val failed = ImportPickedImageUseCase(failingRepo)(
+            openStream = { ByteArrayInputStream(byteArrayOf(1)) },
+            mimeType = "image/png",
+        )
+        assertTrue(failed is Result.Failure)
+        assertEquals("ERR_MEDIA_IMPORT_FAILED", (failed as Result.Failure).error.code)
+    }
+
+    @Test
+    fun `delete and observe throwables become typed failures`() = runTest {
+        val repo = FakeMediaRepositoryPort().apply {
+            deleteThrowable = IOException("locked")
+            observeOverride = flow { throw IOException("db gone") }
+        }
+
+        val deleted = DeleteMediaUseCase(repo)("id-1")
+        assertTrue(deleted is Result.Failure)
+        assertEquals("ERR_MEDIA_DELETE_FAILED", (deleted as Result.Failure).error.code)
+
+        val observed = ObserveMediaLibraryUseCase(repo)().first()
+        assertTrue(observed is Result.Failure)
+        assertEquals("ERR_MEDIA_OBSERVE_FAILED", (observed as Result.Failure).error.code)
+    }
+
+    @Test
+    fun `media models enforce strict invariants`() {
+        val now = Instant.EPOCH
+        fun item(mime: String = "image/jpeg", size: Long = 1, w: Int? = 1, h: Int? = 1, id: String = "x", at: Instant = now) =
+            MediaItem(id, "ref", mime, w, h, size, at, MediaSource.CAMERA)
+
+        // Case-insensitive well-formed MIME is accepted (OEM pickers).
+        item(mime = "IMAGE/JPEG")
+        item(mime = " image/heic ")
+        // Bare prefix, junk subtype, non-image: rejected.
+        assertThrows(IllegalArgumentException::class.java) { item(mime = "image/") }
+        assertThrows(IllegalArgumentException::class.java) { item(mime = "image/jpe g") }
+        assertThrows(IllegalArgumentException::class.java) { item(mime = "video/mp4") }
+        // Zero size, unpaired dims, padded id, pre-epoch date: rejected.
+        assertThrows(IllegalArgumentException::class.java) { item(size = 0) }
+        assertThrows(IllegalArgumentException::class.java) { item(w = 1, h = null) }
+        assertThrows(IllegalArgumentException::class.java) { item(id = " x") }
+        assertThrows(IllegalArgumentException::class.java) { item(at = Instant.ofEpochMilli(-1)) }
+        // StoredFile shares the strict rules.
+        StoredFile(ref = "r", mimeType = "IMAGE/PNG", sizeBytes = 1)
+        assertThrows(IllegalArgumentException::class.java) {
+            StoredFile(ref = "r", mimeType = "image/", sizeBytes = 1)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            StoredFile(ref = "r", mimeType = "image/png", sizeBytes = 0)
+        }
     }
 
     @Test

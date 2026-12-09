@@ -39,9 +39,11 @@ interface MediaRepositoryPort {
 
     /**
      * Enforces library size caps by deleting the oldest items first.
-     * The most recently added item is never deleted by pruning.
+     * The newest item — and, when given, [sacredId] (the just-added item,
+     * which a backward clock jump could otherwise make look "oldest") —
+     * is never deleted by pruning.
      */
-    suspend fun pruneLibrary(maxBytes: Long, maxCount: Int): AppResult<Unit>
+    suspend fun pruneLibrary(maxBytes: Long, maxCount: Int, sacredId: String? = null): AppResult<Unit>
 
     companion object {
         const val DEFAULT_MAX_LIBRARY_BYTES: Long = 500L * 1024 * 1024

@@ -3,16 +3,21 @@ package com.template.feature.media.camera
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.Button
@@ -32,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,8 +53,10 @@ import com.template.domain.permission.model.AppPermission
 import com.template.domain.permission.model.PermissionState
 import com.template.feature.media.R
 import com.template.feature.media.common.messageKeyToRes
+import com.template.uikit.component.AppLoadingState
 import com.template.uikit.component.AppPermissionRationaleDialog
 import com.template.uikit.theme.LocalAppSpacing
+import kotlinx.coroutines.launch
 
 /**
  * In-app CameraX screen.
@@ -73,15 +81,29 @@ fun CameraScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showRationale by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val genericError = stringResource(R.string.media_error_generic)
+    // Synchronous launch guards: a fast double-tap must not double-launch
+    // the permission contract (IllegalStateException: already active) or
+    // crash on a device without a Settings activity.
+    var permissionLaunchInFlight by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        permissionLaunchInFlight = false
         viewModel.onPermissionDialogResult(granted)
     }
 
     fun requestCameraPermission() {
-        permissionLauncher.launch(AppPermission.CAMERA.androidName)
+        if (permissionLaunchInFlight) return
+        permissionLaunchInFlight = true
+        try {
+            permissionLauncher.launch(AppPermission.CAMERA.androidName)
+        } catch (t: IllegalStateException) {
+            permissionLaunchInFlight = false
+            scope.launch { snackbarHostState.showSnackbar(genericError) }
+        }
     }
 
     fun openAppSettings() {
@@ -89,18 +111,33 @@ fun CameraScreen(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.fromParts("package", context.packageName, null),
         )
-        context.startActivity(intent)
+        try {
+            context.startActivity(intent)
+        } catch (t: Exception) {
+            // No Settings activity (managed/headless device): surface the
+            // generic error instead of crashing.
+            scope.launch { snackbarHostState.showSnackbar(genericError) }
+        }
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.onResume()
     }
 
+    // While a capture is in flight, system Back is swallowed: leaving now
+    // would cancel the shot mid-write and silently lose the photo. The
+    // toolbar back button is likewise disabled in this state.
+    BackHandler(enabled = state.isCapturing) { }
+
+    // Clear BEFORE showing, keyed by the failure sequence: rotation or
+    // leaving/re-entering can no longer replay a stale snackbar, and two
+    // identical consecutive errors still show twice.
     val errorText = state.errorKey?.let { stringResource(messageKeyToRes(it)) }
-    LaunchedEffect(errorText) {
-        if (errorText != null) {
-            snackbarHostState.showSnackbar(errorText)
+    LaunchedEffect(state.errorSeq) {
+        val text = errorText
+        if (text != null) {
             viewModel.onErrorShown()
+            snackbarHostState.showSnackbar(text)
         }
     }
 
@@ -118,7 +155,7 @@ fun CameraScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.camera_title)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = onBack, enabled = !state.isCapturing) {
                         Icon(
                             imageVector = Icons.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.media_back),
@@ -134,7 +171,25 @@ fun CameraScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            when (val permission = state.permission) {
+            if (!state.permissionResolved) {
+                // Status not yet authoritatively known (or the last attempt
+                // failed): loading, never the purpose screen.
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    AppLoadingState(
+                        modifier = Modifier.weight(1f),
+                        message = stringResource(R.string.camera_permission_checking),
+                    )
+                    if (state.permissionFailed) {
+                        TextButton(onClick = viewModel::retryPermission) {
+                            Text(stringResource(R.string.camera_try_again))
+                        }
+                    }
+                }
+            } else when (val permission = state.permission) {
                 is PermissionState.Granted -> {
                     CameraPreview(
                         controller = viewModel.cameraController,
@@ -143,31 +198,50 @@ fun CameraScreen(
                     )
 
                     if (state.camera is CameraState.Failed) {
-                        Text(
-                            text = stringResource(R.string.camera_unavailable),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
+                        // Error-toned scrim: raw text over the live preview
+                        // has no contrast guarantee. Retry re-applies the
+                        // current config (bind retry after clearBinding).
+                        Column(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
+                                .padding(spacing.md)
+                                .background(
+                                    MaterialTheme.colorScheme.errorContainer,
+                                    MaterialTheme.shapes.small,
+                                )
                                 .padding(spacing.md),
-                        )
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.camera_unavailable),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            TextButton(onClick = viewModel::onRetryBindClicked) {
+                                Text(stringResource(R.string.camera_try_again))
+                            }
+                        }
                     }
 
                     // Labeled controls (material-icons-core has no camera/flash
                     // glyphs); text stays accessible to screen readers.
-                    Row(
+                    // FlowRow (not Row): at large font scales the three
+                    // controls wrap instead of crushing "Switch camera"
+                    // into a per-character column.
+                    FlowRow(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .padding(spacing.lg),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.Center,
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         // Flash/lens are disabled mid-capture: reconfiguring
                         // would rebind (unbind) the in-flight ImageCapture.
                         TextButton(
                             onClick = viewModel::onCycleFlashClicked,
-                            enabled = !state.isCapturing,
+                            enabled = state.prefsLoaded && !state.isCapturing,
                         ) {
                             Text(stringResource(R.string.camera_flash, flashLabel(state.config.flashMode)))
                         }
@@ -181,14 +255,20 @@ fun CameraScreen(
                         Button(
                             onClick = viewModel::onCaptureClicked,
                             enabled = !state.isCapturing && state.camera !is CameraState.Failed,
-                            modifier = Modifier.size(spacing.xl * 3),
+                            // Minimum size only: the label must be able to
+                            // GROW at large font scales instead of clipping
+                            // inside a fixed square.
+                            modifier = Modifier.sizeIn(
+                                minWidth = spacing.xl * 3,
+                                minHeight = spacing.xl * 3,
+                            ),
                         ) {
                             Text(stringResource(R.string.camera_capture))
                         }
 
                         TextButton(
                             onClick = viewModel::onFlipLensClicked,
-                            enabled = !state.isCapturing,
+                            enabled = state.prefsLoaded && !state.isCapturing,
                         ) {
                             Text(stringResource(R.string.camera_switch_lens))
                         }
@@ -225,7 +305,7 @@ fun CameraScreen(
         }
     }
 
-    if (showRationale) {
+    if (showRationale && state.permission !is PermissionState.Granted) {
         AppPermissionRationaleDialog(
             title = stringResource(R.string.camera_rationale_title),
             message = stringResource(R.string.camera_rationale_message),
@@ -251,6 +331,7 @@ private fun PermissionPurposeContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(spacing.lg),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,

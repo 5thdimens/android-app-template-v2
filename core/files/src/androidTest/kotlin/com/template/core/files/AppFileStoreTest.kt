@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.template.core.foundation.result.Result
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -26,6 +27,15 @@ class AppFileStoreTest {
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
         store = AppFileStore(context)
+    }
+
+    @After
+    fun teardown() {
+        // Isolation: clear media/tmp created by each test so suites cannot
+        // pollute one another through the shared (real) filesDir.
+        for (dir in listOf("media", "tmp")) {
+            File(context.filesDir, dir).listFiles()?.forEach { it.delete() }
+        }
     }
 
     private fun pngBytes(width: Int = 4, height: Int = 3): ByteArray {
@@ -118,6 +128,60 @@ class AppFileStoreTest {
         assertTrue(result is Result.Failure)
         assertTrue("media file must survive refused promote", File(stored.ref).exists())
         store.delete(stored.ref)
+    }
+
+    @Test
+    fun saveImageStream_rejects_truncated_image_bytes() = runTest {
+        // Valid PNG header, truncated body: bounds-only validation would
+        // accept this; the sampled-decode check must reject it and leave
+        // no library file behind.
+        val truncated = pngBytes().copyOf(40)
+        val mediaBefore = File(context.filesDir, "media").listFiles()?.size ?: 0
+
+        val result = store.saveImageStream(ByteArrayInputStream(truncated), "image/png")
+
+        assertTrue(result is Result.Failure)
+        assertEquals(
+            mediaBefore,
+            File(context.filesDir, "media").listFiles()?.size ?: 0,
+        )
+    }
+
+    @Test
+    fun promoteTempFile_rejects_empty_temp_file() = runTest {
+        val tempRef = (store.createTempFile() as Result.Success).value
+        // File left empty (capture never wrote): must not promote.
+
+        val result = store.promoteTempFile(tempRef)
+
+        assertTrue(result is Result.Failure)
+        assertEquals("ERR_FILE_NOT_AN_IMAGE", (result as Result.Failure).error.code)
+    }
+
+    @Test
+    fun promoteTempFile_rejects_temp_over_size_cap() = runTest {
+        val tempRef = (store.createTempFile() as Result.Success).value
+        File(tempRef).writeBytes(ByteArray(26 * 1024 * 1024))
+
+        val result = store.promoteTempFile(tempRef)
+
+        assertTrue(result is Result.Failure)
+        assertEquals("ERR_FILE_TOO_LARGE", (result as Result.Failure).error.code)
+    }
+
+    @Test
+    fun delete_refuses_symlink_escaping_media_dir() = runTest {
+        val outside = File(context.cacheDir, "escape-target.txt").apply { writeText("x") }
+        val mediaDir = File(context.filesDir, "media").apply { mkdirs() }
+        val link = File(mediaDir, "escape-link.jpg")
+        android.system.Os.symlink(outside.absolutePath, link.absolutePath)
+
+        val result = store.delete(link.absolutePath)
+
+        assertTrue(result is Result.Success)
+        assertTrue("symlink target outside media must survive", outside.exists())
+        link.delete()
+        outside.delete()
     }
 
     @Test

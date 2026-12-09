@@ -35,6 +35,43 @@ class PermissionStatusMapperTest {
     }
 
     @Test
+    fun `full rationale matrix`() {
+        // Granted wins in every combination.
+        for (rationale in listOf(false, true)) {
+            for (requested in listOf(false, true)) {
+                assertEquals(
+                    PermissionState.Granted,
+                    PermissionStatusMapper.map(
+                        granted = true,
+                        shouldShowRationale = rationale,
+                        hasRequestedBefore = requested,
+                    ),
+                )
+            }
+        }
+        // (denied, rationale=false, requested=false): grant-then-revoke
+        // after the port clears its flag on grant -> askable again.
+        assertEquals(
+            PermissionState.NotDetermined,
+            PermissionStatusMapper.map(granted = false, shouldShowRationale = false, hasRequestedBefore = false),
+        )
+        // (denied, rationale=true, requested=false): platform rationale can
+        // only be true after a prior ask -> askable.
+        assertEquals(
+            PermissionState.Denied(canAskAgain = true),
+            PermissionStatusMapper.map(granted = false, shouldShowRationale = true, hasRequestedBefore = false),
+        )
+        assertEquals(
+            PermissionState.Denied(canAskAgain = true),
+            PermissionStatusMapper.map(granted = false, shouldShowRationale = true, hasRequestedBefore = true),
+        )
+        assertEquals(
+            PermissionState.Denied(canAskAgain = false),
+            PermissionStatusMapper.map(granted = false, shouldShowRationale = false, hasRequestedBefore = true),
+        )
+    }
+
+    @Test
     fun `denied permanently means cannot ask again`() {
         assertEquals(
             PermissionState.Denied(canAskAgain = false),

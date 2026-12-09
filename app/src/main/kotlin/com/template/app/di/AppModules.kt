@@ -45,7 +45,7 @@ fun appModule(appContext: Context) = module {
     single<PermissionPort> { AndroidPermissionPort(appContext, get()) }
 
     // Private file store (:core:files)
-    single<FileStorePort> { AppFileStore(appContext, get(), get()) }
+    single<FileStorePort> { AppFileStore(appContext, get(), get(), get()) }
 
     // Persistence (:core:persistence): Room + DataStore camera prefs
     single<MediaDatabase> { MediaDatabase.create(appContext) }
@@ -71,7 +71,7 @@ fun appModule(appContext: Context) = module {
     // Use cases (:domain)
     single { EnsureCameraPermissionUseCase(get()) }
     single { CapturePhotoUseCase(get(), get(), get(), get(), get()) }
-    single { UpdateCameraConfigUseCase(get(), get()) }
+    single { UpdateCameraConfigUseCase(get(), get(), get()) }
     single { ImportPickedImageUseCase(get(), get()) }
     single { ObserveMediaLibraryUseCase(get()) }
     single { DeleteMediaUseCase(get()) }

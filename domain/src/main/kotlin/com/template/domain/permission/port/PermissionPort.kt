@@ -23,4 +23,11 @@ interface PermissionPort {
      * UI layer after its Activity Result launcher returns.
      */
     suspend fun recordRequestOutcome(permission: AppPermission, granted: Boolean) {}
+
+    /**
+     * Releases process-lifetime registrations (e.g. Activity lifecycle
+     * callbacks). No-op by default; the production singleton is never
+     * closed, but test/preview instances must be able to unregister.
+     */
+    fun close() {}
 }

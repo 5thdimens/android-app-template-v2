@@ -11,9 +11,18 @@ fun messageKeyToRes(key: String): Int = when (key) {
     "media_error_too_large" -> R.string.media_error_too_large
     "media_error_unreadable" -> R.string.media_error_unreadable
     "media_error_not_found" -> R.string.media_error_not_found
+    "media_error_camera_busy" -> R.string.media_error_camera_busy
+    "media_error_camera_timeout" -> R.string.media_error_camera_timeout
     else -> R.string.media_error_generic
 }
 
 /** Shared by feature ViewModels: business errors carry a localised key, others fall back to generic. */
 fun AppError.userFacingKeyOrGeneric(): String =
-    (this as? AppError.Business)?.userFacingKey ?: "media_error_generic"
+    (this as? AppError.Business)?.userFacingKey
+        ?: when ((this as? AppError.System)?.code) {
+            // Recoverable camera conditions get their own copy instead of
+            // collapsing into the generic failure message.
+            "ERR_CAMERA_BUSY" -> "media_error_camera_busy"
+            "ERR_CAMERA_CAPTURE_TIMEOUT" -> "media_error_camera_timeout"
+            else -> "media_error_generic"
+        }
