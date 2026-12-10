@@ -73,7 +73,11 @@ class FakeCameraPort : CameraPort {
 
 class FakeCameraPreferencesPort : CameraPreferencesPort {
     private val _config = MutableStateFlow(CameraConfig())
-    override val config: Flow<CameraConfig> = _config
+
+    /** When set, [config] returns this flow instead (failure/hang injection). */
+    var configFlowOverride: Flow<CameraConfig>? = null
+
+    override val config: Flow<CameraConfig> get() = configFlowOverride ?: _config
 
     /** When set, [updateConfig] returns this failure instead of persisting. */
     var updateFailure: AppResult<Unit>? = null

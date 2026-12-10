@@ -650,3 +650,130 @@ behaviour (no API 36/37 emulator run this pass — host VM has 5.7 GiB RAM
 with swap pressure; physical SM-A015F/API 31 remains the device gate),
 import-stream wedged-read thread abandonment (above), executor replacement
 beyond the timeout path.
+
+## Eighth-pass audit — Dec 10, 2026 (permission restart bug + liveness/sanitization)
+
+Fresh module-by-module read-through of every main source (baseline
+re-verified by forced runs: 87/87 JVM tests, DAG OK). Each candidate below
+was repro-first (failing test or on-device scenario) before any fix; the
+device is SM-A015F (API 31). Corrections to earlier claims up front:
+
+* **Pass-5/6/7 manual "deny once → rationale screen" did not cover the
+  process-restart path** (see finding 1) — in-process dialog cycles masked
+  it because the system dialog forces an Activity pause/resume.
+
+### Major — fixed
+
+1. **Spurious permanent denial after process restart**
+   (`:core:permissions`): `AndroidPermissionPort` is a lazy Koin singleton
+   first constructed *after* the host Activity has resumed; lifecycle
+   callbacks do not replay, so `resumedActivity` stayed null and the
+   initial `lastKnownRationale=false` fabricated `Denied(canAskAgain=false)`
+   for any user who had denied once in a previous process. Device repro
+   (primed `requested_CAMERA=true` prefs + revoked permission): permanent
+   screen shown before the fix. Fix: rationale is now tri-state
+   (`Boolean?`, null = never observed in this process);
+   `PermissionStatusMapper` maps unknown+prior-ask to askable (self-
+   corrects to the authoritative verdict after the next dialog/resume) and
+   unknown+never-asked to `NotDetermined`. Device re-verified end-to-end:
+   primed once-denied → askable; deny in dialog → still askable; deny
+   again → permanent. Mapper matrix tests updated (+3).
+2. **Unbounded prefs reads can wedge the camera** (`:domain`):
+   `CapturePhotoUseCase` (null-config fallback) and
+   `UpdateCameraConfigUseCase` called `cameraPreferences.config.first()`
+   with no timeout — a wedged prefs flow suspends the capture forever
+   (while `CameraScreen` suppresses Back off the in-flight flag) and
+   queues every later config change behind the use-case mutex. Both reads
+   are now bounded (`withTimeoutOrNull`, 10 s) and fail typed
+   (`ERR_PREFS_CAMERA_READ_FAILED` / prefs-update failure). Regression
+   tests use a never-emitting fake prefs flow.
+3. **Near-end truncated JPEGs passed validation** (`:core:files`):
+   reproduce-on-device showed the sampled decode returns a partial bitmap
+   for a 90%-truncated JPEG (60% was already rejected), so a truncated
+   import/capture would register as a valid item. `readImageInfo` now
+   additionally requires the JPEG EOI marker (`FF D9`, zero padding
+   tolerated) for `image/jpeg`. New instrumented tests: truncated (90%)
+   rejected with no file left; valid encoder JPEG accepted (positive
+   control), and the genuine CameraX JPEG passes on device.
+4. **Error-message sanitization was only half-applied** (foundation
+   contract vs. implementations): ~10 sites across files/camera/data/
+   prefs/permission-use-case built `AppError.message` from raw
+   `t.message` (paths/SQL can leak into the documented PII-free field),
+   and `LogcatLogger` passed full throwables to logcat in release. All
+   sites now use fixed strings / throwable class name (no `t.message`
+   reads remain in main sources), and release warn/error logs carry the
+   exception type only (mirrors the uncaught-handler rule). Codes and
+   user-facing keys unchanged.
+5. **Promote was rename-atomic but not durable** (`:core:files`):
+   `promote()` now syncs the promoted file and the media directory
+   (best-effort, guarded/logged) before returning, i.e. before any Room
+   row can point at it; both promote paths also re-check activity
+   immediately before returning the `StoredFile` so a late cancel deletes
+   the dest instead of orphaning it. Residual: Room WAL commit durability
+   still rides SQLite defaults (documented limitation).
+6. **Retry budgets shared across collectors** (`:core:persistence`,
+   `:domain` permission use case): `CameraPreferencesDataSource` kept its
+   `retryAttempts` on the singleton instance — every concurrent collector
+   (VM loop + use-case `first()`) shared one budget despite the
+   per-collector comment; `EnsureCameraPermissionUseCase.observe()` kept
+   its on the returned Flow object. Both now create the budget inside
+   `flow{}` (per collection), matching `:data`'s pattern.
+7. **`DispatcherProvider.Default` poisoned pure-JVM consumers**
+   (`:core:foundation`): eager `Dispatchers.Main` in the object initializer
+   made merely touching `Default` throw `ExceptionInInitializerError` on
+   JVM processes without a Main service. Properties are now lazy; JVM
+   regression test added.
+8. **Camera executor replace-vs-close race** (`:core:camera`): a capture
+   timeout replacing the wedged executor could install a fresh thread
+   after `close()` had already shut the previous one down, leaking it in
+   test instances. Swap/shutdown is now under one lock and replacement is
+   refused once closed.
+
+### Investigated, consciously not changed
+
+* **Corrupt Room DB** (device repro: garbage over `media.db` + WAL/SHM):
+  no crash — AndroidX SQLite deletes and recreates an empty database and
+  the UI lands on the empty state; the startup sweep then owns the
+  now-unindexed files. A rebuild-index-from-files recovery needs a
+  source-attribution policy (recovered items would all be labelled
+  `CAMERA`), so this stays a documented limitation rather than a silent
+  behaviour change in a bugfix pass.
+* Camera controller `catch (Throwable)` at the HAL boundary (bind/capture
+  convert to typed `Failed` state instead of escaping) is intentional and
+  retained; domain-layer `Error` propagation per the kernel contract is
+  unchanged.
+* Clear-before-navigate latches in Camera/Detail VMs: no suspension exists
+  between the clear and the navigation callback (main thread), and the
+  `MainActivity` guards pass in every reachable flow — analysis only.
+* DataStore terminal-degrade restart loop (~1.2 s cycle only under a
+  *persistent non-corruption* read failure; corruption itself is handled
+  upstream by `ReplaceFileCorruptionHandler` and never reaches it):
+  retained design.
+* `MediaRepositoryPort.getById` retained (port completeness; exercised by
+  data tests); uncapped `Preview.Builder` resolution left as-is (no defect
+  observed; `PreviewView` sizes the surface).
+
+### Hygiene fixed in passing
+
+`verifyModuleDag` now matches single-quoted `project('…')` deps, strips
+`//` comments before parsing, and drops its dead missing-edge block; CI
+now also assembles the (unsigned, no secrets) release build so R8 breakage
+cannot slip through green; unused `media_thumbnail_description` string
+removed.
+
+Verification: JVM suites **93/93** (foundation 10, domain 28, permissions 8,
+camera 3, data 17, feature 27 — 6 new); `verifyModuleDag` OK; `lintDebug`
+clean; `:app:assembleDebug` + signed `:app:assembleRelease` (R8, `apksigner`
+verified) succeed. On-device (SM-A015F, XML-verified): `:core:files` 14/14
+(incl. new JPEG tests), `:core:persistence` 6/6, `:data` 6/6,
+`:core:camera` 2/2, `:feature:media` 1/1, `:app` E2E 1/1. Manual matrix:
+permission primed-restart repro before/after + deny-cycle self-correction
+(above); minified release journey (capture 2448×3264 → detail →
+force-stop → relaunch persistence → delete); MediaStore count 54→54;
+nothing under public `/sdcard/Android/media/com.template.app`; only
+`CAMERA` (+ auto-added dynamic-receiver) permission declared.
+
+Deferred (unchanged): corrupt-DB index rebuild (above), HEIC import on
+API 26–27, `:ui-kit` snapshot tests, Detekt/convention plugin,
+targetSdk-37 behaviour (no API 36/37 emulator run; API 31 device remains
+the gate), Room WAL `synchronous` durability tuning.

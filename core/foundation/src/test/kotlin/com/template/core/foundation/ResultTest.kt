@@ -8,6 +8,7 @@ import com.template.core.foundation.result.runCatchingAppErrorAsync
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -104,6 +105,18 @@ class ResultTest {
             AppError.Subsystem.FILES,
         )
         assertEquals("IllegalStateException", error.message)
+    }
+
+    @Test
+    fun `dispatcher default is constructible on pure JVM without Main`() {
+        // This suite runs on the JVM (no Dispatchers.Main service): merely
+        // touching DispatcherProvider.Default must not poison the provider.
+        // Only accessing `main` itself may fail here; io/default/unconfined
+        // are provided by coroutines-core.
+        val provider = com.template.core.foundation.dispatch.DispatcherProvider.Default
+        assertNotNull(provider.io)
+        assertNotNull(provider.default)
+        assertNotNull(provider.unconfined)
     }
 
     @Test

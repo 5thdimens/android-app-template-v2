@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Applies a new camera configuration to the live camera and persists it as
@@ -42,7 +43,14 @@ class UpdateCameraConfigUseCase(
 
     private suspend fun invokeLocked(config: CameraConfig): AppResult<Unit> {
         val previous = try {
-            cameraPreferences.config.first()
+            // Time-bounded: a wedged prefs flow must fail typed instead of
+            // suspending forever (every later invocation queues behind
+            // invokeMutex, and the feature's config worker behind it).
+            withTimeoutOrNull(PREFS_READ_TIMEOUT_MS) {
+                cameraPreferences.config.first()
+            } ?: return Result.Failure(
+                prefsError(IllegalStateException("Camera prefs read timed out")),
+            )
         } catch (t: CancellationException) {
             throw t
         } catch (t: Exception) {
@@ -116,5 +124,8 @@ class UpdateCameraConfigUseCase(
 
     private companion object {
         const val TAG = "UpdateCameraConfigUseCase"
+
+        /** Bounds the previous-config prefs read (see invokeLocked). */
+        const val PREFS_READ_TIMEOUT_MS = 10_000L
     }
 }

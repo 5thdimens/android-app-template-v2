@@ -62,7 +62,9 @@ class TemplateApplication : Application() {
 /**
  * Logcat-backed [Logger] used until `:core:telemetry` lands.
  * [verboseEnabled] (set from `FLAG_DEBUGGABLE` in [TemplateApplication])
- * gates verbose/debug/info so release builds stay quiet at those levels.
+ * gates verbose/debug/info so release builds stay quiet at those levels,
+ * and gates warn/error *throwables*: release logs carry the exception type
+ * only, never a stack trace or message (paths/SQL can leak through both).
  */
 object LogcatLogger : Logger {
 
@@ -84,10 +86,23 @@ object LogcatLogger : Logger {
     }
 
     override fun warn(tag: String, message: String, throwable: Throwable?) {
-        Log.w(tag, message, throwable)
+        if (verboseEnabled) {
+            Log.w(tag, message, throwable)
+        } else {
+            // Release: type only, no throwable — stack traces/messages can
+            // embed private paths/SQL (same rule as the uncaught handler).
+            Log.w(tag, message + throwableSuffix(throwable), null)
+        }
     }
 
     override fun error(tag: String, message: String, throwable: Throwable?) {
-        Log.e(tag, message, throwable)
+        if (verboseEnabled) {
+            Log.e(tag, message, throwable)
+        } else {
+            Log.e(tag, message + throwableSuffix(throwable), null)
+        }
     }
+
+    private fun throwableSuffix(throwable: Throwable?): String =
+        throwable?.let { " (${it.javaClass.name})" } ?: ""
 }

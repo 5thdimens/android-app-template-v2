@@ -15,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Captures one photo with the in-app camera and registers it in the
@@ -28,7 +29,10 @@ import kotlinx.coroutines.withContext
  *
  * Failure protocol: no [Exception] from any port escapes this use case as an
  * exception ([CancellationException] always propagates; [Error]s such as OOM
- * deliberately propagate too, matching the foundation kernel contract).
+ * deliberately propagate too, matching the foundation kernel contract). The
+ * fallback prefs read (null [config]) is time-bounded: a wedged prefs flow
+ * must fail typed instead of suspending the capture (and trapping the
+ * camera screen's Back suppression) forever.
  * If registration fails or throws, the orphaned private file is deleted
  * best-effort under [NonCancellable] with a guarded, logged cleanup so a
  * failing delete can never mask the original error or leak the file
@@ -46,7 +50,16 @@ class CapturePhotoUseCase(
         config: CameraConfig? = null,
     ): AppResult<MediaItem> {
         val effectiveConfig = try {
-            config ?: cameraPreferences.config.first()
+            config ?: withTimeoutOrNull(PREFS_READ_TIMEOUT_MS) {
+                cameraPreferences.config.first()
+            } ?: return Result.Failure(
+                AppError.System(
+                    code = "ERR_PREFS_CAMERA_READ_FAILED",
+                    message = "Could not read camera configuration",
+                    subsystem = AppError.Subsystem.PERSISTENCE,
+                    cause = IllegalStateException("Camera prefs read timed out"),
+                ),
+            )
         } catch (t: CancellationException) {
             throw t
         } catch (t: Exception) {
@@ -151,5 +164,8 @@ class CapturePhotoUseCase(
 
     private companion object {
         const val TAG = "CapturePhotoUseCase"
+
+        /** Bounds the fallback prefs read (see class doc). */
+        const val PREFS_READ_TIMEOUT_MS = 10_000L
     }
 }

@@ -542,7 +542,10 @@ class MediaRepositoryImpl(
 
     private fun mediaError(code: String, t: Throwable): AppError = AppError.System(
         code = code,
-        message = t.message ?: t.javaClass.simpleName,
+        // Class name only (mirrors AppError.fromThrowable): Room/SQLite
+        // throwable messages can embed paths/SQL and AppError.message is
+        // documented PII-free.
+        message = t.javaClass.simpleName,
         subsystem = AppError.Subsystem.MEDIA,
         cause = t,
     )
@@ -552,7 +555,9 @@ class MediaRepositoryImpl(
         return if (t is NoSuchElementException) {
             AppError.Business(
                 code = "ERR_MEDIA_NOT_FOUND",
-                message = t.message ?: "Media item not found",
+                // Fixed string (the internal NoSuchElementException message
+                // carries the id; it stays in `cause` for diagnostics).
+                message = "Media item not found",
                 userFacingKey = "media_error_not_found",
                 cause = t,
             )

@@ -41,22 +41,21 @@ tasks.register("verifyModuleDag") {
     val allowedTestOnly = mapOf(":data" to setOf(":core:files"))
 
     doLast {
-        val projectDep = Regex("""project\("([^"]+)"\)""")
+        // Single- or double-quoted project("...") / project('...') forms.
+        val projectDep = Regex("""project\(\s*["']([^"']+)["']\s*\)""")
         val violations = mutableListOf<String>()
         for ((module, allowed) in allowedMain) {
             val buildFile = file(module.removePrefix(":").replace(':', '/') + "/build.gradle.kts")
             check(buildFile.exists()) { "Missing build file for $module: $buildFile" }
-            val deps = projectDep.findAll(buildFile.readText()).map { it.groupValues[1] }.toSet()
+            // Strip // line comments first so a commented-out dependency
+            // cannot false-positive (or mask the shape of real edges).
+            val uncommented = buildFile.readLines().joinToString("\n") { line ->
+                line.substringBefore("//")
+            }
+            val deps = projectDep.findAll(uncommented).map { it.groupValues[1] }.toSet()
             val permitted = allowed + (allowedTestOnly[module] ?: emptySet())
             for (dep in deps - permitted) {
                 violations += "$module -> $dep (not in DAG allowlist)"
-            }
-            for (required in allowed) {
-                if (required !in deps && module != ":ui-kit") {
-                    // Missing required edges are warnings, not DAG violations:
-                    // a module may drop a dep it no longer uses. Only report
-                    // for visibility via the OK line below.
-                }
             }
         }
         check(violations.isEmpty()) {

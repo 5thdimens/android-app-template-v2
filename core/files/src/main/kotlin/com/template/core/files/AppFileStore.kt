@@ -19,6 +19,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.time.Instant
 import java.util.Locale
 import java.util.UUID
@@ -150,13 +151,24 @@ class AppFileStore(
                 promoted.delete()
                 throw t
             }
-            StoredFile(
+            val stored = StoredFile(
                 ref = promoted.absolutePath,
                 mimeType = info.mimeType,
                 sizeBytes = promoted.length(),
                 widthPx = info.widthPx,
                 heightPx = info.heightPx,
             )
+            // Final activity check immediately before returning the value:
+            // a caller-side timeout/cancel landing during the constructions
+            // above must still delete the promoted dest instead of
+            // orphaning it (callers only know the temp ref).
+            try {
+                currentCoroutineContext().ensureActive()
+            } catch (t: CancellationException) {
+                promoted.delete()
+                throw t
+            }
+            stored
         }
     }
 
@@ -202,13 +214,21 @@ class AppFileStore(
                     promoted.delete()
                     throw t
                 }
-                StoredFile(
+                val stored = StoredFile(
                     ref = promoted.absolutePath,
                     mimeType = info.mimeType,
                     sizeBytes = promoted.length(),
                     widthPx = info.widthPx,
                     heightPx = info.heightPx,
                 )
+                // Final activity check before returning (see saveImageStream).
+                try {
+                    currentCoroutineContext().ensureActive()
+                } catch (t: CancellationException) {
+                    promoted.delete()
+                    throw t
+                }
+                stored
             }
         }
 
@@ -316,7 +336,40 @@ class AppFileStore(
             runCatching { dest.delete() }
             throw IllegalStateException("Cannot set promotion timestamp")
         }
+        // Durability: flush file data + the media directory entry BEFORE
+        // returning, so a row inserted right after this promotion cannot
+        // point at bytes a power loss never persisted. Best-effort (logged
+        // on failure): some filesystems reject dir fsync, and a failed sync
+        // must not fail an otherwise-valid capture/import.
+        syncFileDurably(dest)
+        syncDirDurably(mediaDir)
         return dest
+    }
+
+    private fun syncFileDurably(file: File) {
+        try {
+            // Append mode: open without truncating, purely to flush.
+            java.io.FileOutputStream(file, true).use { it.fd.sync() }
+        } catch (t: Exception) {
+            logger?.warn(TAG, "Promoted file sync failed: ${t.javaClass.simpleName}")
+        }
+    }
+
+    private fun syncDirDurably(dir: File) {
+        try {
+            val fd = android.system.Os.open(
+                dir.absolutePath,
+                android.system.OsConstants.O_RDONLY,
+                0,
+            )
+            try {
+                android.system.Os.fsync(fd)
+            } finally {
+                android.system.Os.close(fd)
+            }
+        } catch (t: Exception) {
+            logger?.warn(TAG, "Media dir sync failed: ${t.javaClass.simpleName}")
+        }
     }
 
     /**
@@ -355,6 +408,13 @@ class AppFileStore(
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         if (bounds.outWidth.toLong() * bounds.outHeight.toLong() > MAX_IMAGE_PIXELS) return null
+
+        // JPEG structural completeness: a JPEG truncated near the end of
+        // its scan still returns a partial bitmap from decodeFile (verified
+        // on SM-A015F: 90%-truncated JPEG accepted pre-fix), which would
+        // register a half-written image. A complete JPEG always ends with
+        // the EOI marker FF D9 (zero padding after it is tolerated).
+        if (bounds.outMimeType == "image/jpeg" && !hasJpegEoi(file)) return null
 
         // Decodability check at a bounded sample size (never full-res).
         var sampleSize = 1
@@ -395,6 +455,32 @@ class AppFileStore(
         return ImageInfo(mime, width, height)
     }
 
+    /**
+     * True when [file]'s tail ends with the JPEG EOI marker (`FF D9`),
+     * allowing trailing zero padding. Entropy-coded data cannot contain an
+     * unescaped `FF D9`, so presence at the very end is a sound
+     * completeness signal for the main image (EXIF thumbnails end earlier).
+     */
+    private fun hasJpegEoi(file: File): Boolean = try {
+        val length = file.length()
+        if (length < 2L) {
+            false
+        } else {
+            val tailSize = minOf(length, JPEG_EOI_TAIL_BYTES).toInt()
+            val tail = ByteArray(tailSize)
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(length - tailSize)
+                raf.readFully(tail)
+            }
+            var end = tail.size
+            while (end > 0 && tail[end - 1] == 0.toByte()) end--
+            end >= 2 && tail[end - 2] == 0xFF.toByte() && tail[end - 1] == 0xD9.toByte()
+        }
+    } catch (t: Exception) {
+        // Unreadable tail: treat as incomplete (caller rejects the image).
+        false
+    }
+
     private class TooLargeException(maxBytes: Long) :
         IllegalStateException("Image exceeds $maxBytes bytes")
 
@@ -409,19 +495,22 @@ class AppFileStore(
     private fun filesError(t: Throwable): AppError {
         if (t is CancellationException) throw t
         return when (t) {
+            // Fixed messages only (class name for the generic branch):
+            // AppError.message is documented PII-free — raw throwable
+            // messages can embed absolute private paths.
             is TooLargeException -> AppError.Business(
                 code = "ERR_FILE_TOO_LARGE",
-                message = t.message ?: "Image too large",
+                message = "Image exceeds size cap",
                 userFacingKey = "media_error_too_large",
             )
             is NotAnImageException -> AppError.Business(
                 code = "ERR_FILE_NOT_AN_IMAGE",
-                message = t.message ?: "Not an image",
+                message = "Bytes are not a decodable image",
                 userFacingKey = "media_error_unsupported_type",
             )
             else -> AppError.System(
                 code = "ERR_FILE_IO_FAILED",
-                message = t.message ?: t.javaClass.simpleName,
+                message = t.javaClass.simpleName,
                 subsystem = AppError.Subsystem.FILES,
                 cause = t,
             )
@@ -442,6 +531,9 @@ class AppFileStore(
 
         /** Files younger than this are never reported as sweepable orphans. */
         const val ORPHAN_GRACE_MS = 60_000L
+
+        /** Tail window scanned for the JPEG EOI marker (see hasJpegEoi). */
+        const val JPEG_EOI_TAIL_BYTES = 8_192L
 
     }
 }

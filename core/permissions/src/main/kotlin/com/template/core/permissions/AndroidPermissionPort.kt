@@ -68,9 +68,16 @@ class AndroidPermissionPort(
     @Volatile
     private var resumedActivity: Activity? = null
 
-    /** Last rationale verdict observed with a resumed Activity present. */
+    /**
+     * Last rationale verdict observed with a resumed Activity present;
+     * `null` = never observed in this process. Null happens when the port
+     * singleton is first constructed after the host Activity already
+     * resumed (lifecycle callbacks do not replay past events, so
+     * [resumedActivity] is unset until the next pause/resume). The mapper
+     * treats null as unknown — NOT as `false` (see PermissionStatusMapper).
+     */
     @Volatile
-    private var lastKnownRationale: Boolean = false
+    private var lastKnownRationale: Boolean? = null
 
     private val closed = AtomicBoolean(false)
 
@@ -191,8 +198,8 @@ class AndroidPermissionPort(
         ) == PackageManager.PERMISSION_GRANTED
 
         // Without a resumed Activity rationale cannot be asked; reuse the
-        // last known verdict instead of forcing false (which the mapper
-        // would turn into a spurious permanent denial).
+        // last known verdict (possibly still null = never observed, which
+        // the mapper handles as unknown rather than a fabricated `false`).
         val activity = resumedActivity
         if (activity != null) {
             lastKnownRationale = ActivityCompat.shouldShowRequestPermissionRationale(

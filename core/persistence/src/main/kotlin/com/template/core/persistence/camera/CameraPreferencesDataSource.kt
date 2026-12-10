@@ -20,6 +20,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
@@ -47,61 +49,71 @@ class CameraPreferencesDataSource(
 
     private val dataStore: DataStore<Preferences> = context.applicationContext.cameraPreferencesDataStore
 
-    // Retry budget for THIS collector, reset on every successful emission:
-    // retryWhen's own attempt counter is monotonic for the collection's
-    // lifetime, so a long-lived collector would die (degrading to defaults
-    // forever) after its 3rd lifetime transient error, however far apart.
-    private val retryAttempts = AtomicLong(0)
-
     // A corrupted/unreadable prefs file must degrade to defaults, not throw
     // into collectors (camera ViewModel, capture use case) as a crash. Any
     // read failure (corruption surfaces as IOException, but the store can
     // also fail with runtime exceptions) falls back the same way.
-    override val config: Flow<CameraConfig> = dataStore.data
-        // Transient read failures (e.g. a momentarily locked prefs file)
-        // retry with backoff before degrading: a bare catch would emit
-        // defaults once and COMPLETE, freezing every collector until the
-        // screen is recreated. Corruption itself is handled upstream by
-        // ReplaceFileCorruptionHandler (which keeps the flow alive); the
-        // catch below remains the last-resort safety net.
-        .onEach { retryAttempts.set(0) }
-        .retryWhen { cause, _ ->
-            if (cause is CancellationException || cause is Error) throw cause
-            val attempt = retryAttempts.get()
-            if (attempt >= MAX_CONFIG_RETRIES) {
-                false
-            } else {
-                retryAttempts.incrementAndGet()
-                logger?.warn(
-                    TAG,
-                    "Retrying camera prefs read (attempt ${attempt + 1}) " +
-                        "after ${cause.javaClass.simpleName}",
-                )
-                delay(CONFIG_RETRY_BASE_DELAY_MS * (1L shl attempt.toInt()) + attempt * 13)
-                true
-            }
-        }
-        .catch { t ->
-            if (t is CancellationException || t is Error) throw t
-            // Degraded-to-defaults must be visible, not silent: without this
-            // log a permanently unreadable prefs file is indistinguishable
-            // from "user has default config".
-            logger?.error(TAG, "Camera prefs read failed; degrading to defaults", t)
-            emit(emptyPreferences())
-        }
-        .map { prefs ->
-            CameraConfig(
-                lensFacing = prefs[LENS_KEY].toLensFacing(),
-                flashMode = prefs[FLASH_KEY].toFlashMode(),
-            )
-        }
+    //
+    // The retry budget lives INSIDE flow{} (per collection), reset on every
+    // successful emission: retryWhen's own attempt counter is monotonic for
+    // the collection's lifetime, so a long-lived collector would die
+    // (degrading to defaults forever) after its 3rd lifetime transient
+    // error, however far apart. A budget kept on the instance (the previous
+    // shape) was shared by every concurrent collector of this singleton —
+    // one collector's failures could exhaust another's budget, and one
+    // collector's success could silently refill it.
+    override val config: Flow<CameraConfig> = flow {
+        val retryAttempts = AtomicLong(0)
+        emitAll(
+            dataStore.data
+                // Transient read failures (e.g. a momentarily locked prefs
+                // file) retry with backoff before degrading: a bare catch
+                // would emit defaults once and COMPLETE, freezing every
+                // collector until the screen is recreated. Corruption itself
+                // is handled upstream by ReplaceFileCorruptionHandler (which
+                // keeps the flow alive); the catch below remains the
+                // last-resort safety net.
+                .onEach { retryAttempts.set(0) }
+                .retryWhen { cause, _ ->
+                    if (cause is CancellationException || cause is Error) throw cause
+                    val attempt = retryAttempts.get()
+                    if (attempt >= MAX_CONFIG_RETRIES) {
+                        false
+                    } else {
+                        retryAttempts.incrementAndGet()
+                        logger?.warn(
+                            TAG,
+                            "Retrying camera prefs read (attempt ${attempt + 1}) " +
+                                "after ${cause.javaClass.simpleName}",
+                        )
+                        delay(CONFIG_RETRY_BASE_DELAY_MS * (1L shl attempt.toInt()) + attempt * 13)
+                        true
+                    }
+                }
+                .catch { t ->
+                    if (t is CancellationException || t is Error) throw t
+                    // Degraded-to-defaults must be visible, not silent:
+                    // without this log a permanently unreadable prefs file
+                    // is indistinguishable from "user has default config".
+                    logger?.error(TAG, "Camera prefs read failed; degrading to defaults", t)
+                    emit(emptyPreferences())
+                },
+        )
+    }.map { prefs ->
+        CameraConfig(
+            lensFacing = prefs[LENS_KEY].toLensFacing(),
+            flashMode = prefs[FLASH_KEY].toFlashMode(),
+        )
+    }
 
     override suspend fun updateConfig(config: CameraConfig): AppResult<Unit> =
         runCatchingAppErrorAsync(
             errorFactory = { t ->
                 AppError.System(
                     code = "ERR_PREFS_CAMERA_UPDATE_FAILED",
-                    message = t.message ?: "Saving camera prefs failed",
+                    // Fixed string: AppError.message is documented PII-free
+                    // (throwable messages can embed private paths).
+                    message = "Saving camera prefs failed",
                     subsystem = AppError.Subsystem.PERSISTENCE,
                     cause = t,
                 )

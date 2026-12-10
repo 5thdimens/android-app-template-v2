@@ -72,6 +72,34 @@ class PermissionStatusMapperTest {
     }
 
     @Test
+    fun `unknown rationale with prior ask is optimistically askable`() {
+        // Process-restart case: port constructed after the Activity resumed,
+        // rationale never observed yet, but a prior denial was recorded.
+        // Must be askable (self-corrects after next dialog/resume), never a
+        // fabricated permanent denial.
+        assertEquals(
+            PermissionState.Denied(canAskAgain = true),
+            PermissionStatusMapper.map(granted = false, shouldShowRationale = null, hasRequestedBefore = true),
+        )
+    }
+
+    @Test
+    fun `unknown rationale without prior ask is not determined`() {
+        assertEquals(
+            PermissionState.NotDetermined,
+            PermissionStatusMapper.map(granted = false, shouldShowRationale = null, hasRequestedBefore = false),
+        )
+    }
+
+    @Test
+    fun `unknown rationale does not affect granted`() {
+        assertEquals(
+            PermissionState.Granted,
+            PermissionStatusMapper.map(granted = true, shouldShowRationale = null, hasRequestedBefore = true),
+        )
+    }
+
+    @Test
     fun `denied permanently means cannot ask again`() {
         assertEquals(
             PermissionState.Denied(canAskAgain = false),

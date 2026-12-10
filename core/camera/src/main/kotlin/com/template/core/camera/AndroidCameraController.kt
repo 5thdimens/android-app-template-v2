@@ -102,9 +102,13 @@ class AndroidCameraController(
     // Volatile + replaceable: a capture write that wedges the single thread
     // past the capture timeout is abandoned (shutdownNow) and replaced, so
     // later captures never queue forever behind a dead HAL write.
+    // [executorLock] makes replace-vs-close atomic: without it, a timeout
+    // racing close() could install a fresh executor after close() already
+    // shut the old one down, leaking the new thread in test instances.
     @Volatile
     private var cameraExecutor: ExecutorService =
         Executors.newSingleThreadExecutor(NamedDaemonThreadFactory())
+    private val executorLock = Any()
     private val bindMutex = Mutex()
     private val capturing = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -136,7 +140,7 @@ class AndroidCameraController(
             }
         }
         scope.cancel()
-        cameraExecutor.shutdownNow()
+        synchronized(executorLock) { cameraExecutor.shutdownNow() }
     }
 
     private fun closedFailure(): AppResult<Nothing> =
@@ -144,12 +148,18 @@ class AndroidCameraController(
 
     /** Abandons a wedged capture executor and installs a fresh one. */
     private fun replaceCameraExecutor(reason: String) {
-        val old = cameraExecutor
-        cameraExecutor = Executors.newSingleThreadExecutor(NamedDaemonThreadFactory())
-        try {
-            old.shutdownNow()
-        } catch (t: Throwable) {
-            logger?.warn(TAG, "Wedged executor shutdown threw: ${t.javaClass.simpleName}")
+        synchronized(executorLock) {
+            // Closed concurrently: do not install a fresh executor nobody
+            // will ever shut down (close() may have already passed its
+            // shutdown of the previous one).
+            if (closed.get()) return
+            val old = cameraExecutor
+            cameraExecutor = Executors.newSingleThreadExecutor(NamedDaemonThreadFactory())
+            try {
+                old.shutdownNow()
+            } catch (t: Throwable) {
+                logger?.warn(TAG, "Wedged executor shutdown threw: ${t.javaClass.simpleName}")
+            }
         }
         logger?.warn(TAG, reason)
     }
@@ -663,7 +673,10 @@ class AndroidCameraController(
 
     private fun cameraError(code: String, t: Throwable): AppError = AppError.System(
         code = code,
-        message = t.message ?: t.javaClass.simpleName,
+        // Class name only (mirrors AppError.fromThrowable): CameraX/HAL
+        // throwable messages can embed paths and must never surface in the
+        // documented PII-free message field.
+        message = t.javaClass.simpleName,
         subsystem = AppError.Subsystem.CAMERA,
         cause = t,
     )

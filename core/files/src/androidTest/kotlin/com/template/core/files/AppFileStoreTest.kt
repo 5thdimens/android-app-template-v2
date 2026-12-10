@@ -46,6 +46,20 @@ class AppFileStoreTest {
         return out.toByteArray()
     }
 
+    private fun jpegBytes(width: Int = 64, height: Int = 48): ByteArray {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        // Non-uniform pixels so the scan data is not trivially compressible.
+        for (x in 0 until width) {
+            for (y in 0 until height) {
+                bitmap.setPixel(x, y, android.graphics.Color.rgb(x * 4, y * 5, (x + y) * 3))
+            }
+        }
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+        bitmap.recycle()
+        return out.toByteArray()
+    }
+
     @Test
     fun saveImageStream_stores_inside_private_filesDir_media() = runTest {
         val result = store.saveImageStream(ByteArrayInputStream(pngBytes()), "image/png")
@@ -139,6 +153,37 @@ class AppFileStoreTest {
         val mediaBefore = File(context.filesDir, "media").listFiles()?.size ?: 0
 
         val result = store.saveImageStream(ByteArrayInputStream(truncated), "image/png")
+
+        assertTrue(result is Result.Failure)
+        assertEquals(
+            mediaBefore,
+            File(context.filesDir, "media").listFiles()?.size ?: 0,
+        )
+    }
+
+    @Test
+    fun saveImageStream_accepts_valid_jpeg_bytes() = runTest {
+        // Positive control for the EOI completeness check: an encoder-clean
+        // JPEG (ends FF D9) must still import.
+        val result = store.saveImageStream(ByteArrayInputStream(jpegBytes()), "image/jpeg")
+
+        val stored = (result as Result.Success).value
+        assertEquals("image/jpeg", stored.mimeType)
+        assertEquals(64, stored.widthPx)
+        assertEquals(48, stored.heightPx)
+        assertTrue(File(stored.ref).exists())
+    }
+
+    @Test
+    fun saveImageStream_rejects_truncated_jpeg_bytes() = runTest {
+        // A JPEG cut mid-scan still yields a partial bitmap from
+        // BitmapFactory.decodeFile on some paths — validation must reject
+        // it (missing EOI) instead of registering a half-written image.
+        val full = jpegBytes()
+        val truncated = full.copyOf(full.size * 9 / 10)
+        val mediaBefore = File(context.filesDir, "media").listFiles()?.size ?: 0
+
+        val result = store.saveImageStream(ByteArrayInputStream(truncated), "image/jpeg")
 
         assertTrue(result is Result.Failure)
         assertEquals(

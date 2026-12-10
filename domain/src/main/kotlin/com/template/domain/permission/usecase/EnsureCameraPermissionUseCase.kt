@@ -35,7 +35,9 @@ class EnsureCameraPermissionUseCase(
         errorFactory = { t ->
             AppError.System(
                 code = "ERR_PERMISSION_CHECK_FAILED",
-                message = t.message ?: "Permission check failed",
+                // Fixed string, never t.message: throwable messages can embed
+                // paths/PII and AppError.message is documented PII-free.
+                message = "Permission check failed",
                 subsystem = AppError.Subsystem.PERMISSIONS,
                 cause = t,
             )
@@ -50,7 +52,7 @@ class EnsureCameraPermissionUseCase(
         errorFactory = { t ->
             AppError.System(
                 code = "ERR_PERMISSION_RECORD_FAILED",
-                message = t.message ?: "Recording permission outcome failed",
+                message = "Recording permission outcome failed",
                 subsystem = AppError.Subsystem.PERMISSIONS,
                 cause = t,
             )
@@ -63,13 +65,13 @@ class EnsureCameraPermissionUseCase(
     fun observe(
         permission: AppPermission = AppPermission.CAMERA,
     ): Flow<AppResult<PermissionState>> {
-        // Retry budget reset on every successful emission (retryWhen's own
-        // counter is monotonic per collection: a long-lived collector would
-        // otherwise surface a terminal Failure after its 3rd lifetime
-        // transient error). Construction is inside flow{} so even a
-        // synchronously-throwing port is contained by the catch below.
-        val retryAttempts = AtomicLong(0)
+        // The retry budget is created INSIDE flow{} (per collection): a
+        // budget kept on the returned Flow object would be shared/raced if
+        // the same Flow were ever collected twice concurrently.
+        // Construction is inside flow{} so even a synchronously-throwing
+        // port is contained by the catch below.
         return flow {
+            val retryAttempts = AtomicLong(0)
             emitAll(
                 permissionPort.observe(permission)
                     .map { state -> Result.Success<PermissionState>(state) as AppResult<PermissionState> }
@@ -97,7 +99,7 @@ class EnsureCameraPermissionUseCase(
                     Result.Failure(
                         AppError.System(
                             code = "ERR_PERMISSION_OBSERVE_FAILED",
-                            message = t.message ?: "Permission observation failed",
+                            message = "Permission observation failed",
                             subsystem = AppError.Subsystem.PERMISSIONS,
                             cause = t,
                         ),

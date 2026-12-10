@@ -16,6 +16,7 @@ import com.template.domain.media.usecase.ObserveMediaLibraryUseCase
 import com.template.domain.permission.model.PermissionState
 import com.template.domain.permission.usecase.EnsureCameraPermissionUseCase
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.take
@@ -134,6 +135,42 @@ class UseCaseTest {
         assertTrue(result is Result.Success)
         assertEquals(config, camera.lastConfig)
         assertEquals(config, prefs.config.first())
+    }
+
+    @Test
+    fun `capture with hanging prefs read fails typed instead of wedging`() = runTest {
+        // A prefs flow that never emits (wedged DataStore read) must not
+        // suspend the capture forever: the caller keys Back suppression off
+        // the in-flight flag, so an unbounded first() traps the user on the
+        // camera screen until process death.
+        val camera = FakeCameraPort()
+        val prefs = FakeCameraPreferencesPort().apply {
+            configFlowOverride = flow { awaitCancellation() }
+        }
+        val useCase = CapturePhotoUseCase(camera, FakeMediaRepositoryPort(), prefs, FakeFileStorePort())
+
+        val result = useCase(config = null)
+
+        assertTrue(result is Result.Failure)
+        assertEquals(
+            "ERR_PREFS_CAMERA_READ_FAILED",
+            (result as Result.Failure).error.code,
+        )
+        assertEquals(0, camera.captureCalls)
+    }
+
+    @Test
+    fun `update config with hanging prefs read fails typed without applying`() = runTest {
+        val camera = FakeCameraPort()
+        val prefs = FakeCameraPreferencesPort().apply {
+            configFlowOverride = flow { awaitCancellation() }
+        }
+        val useCase = UpdateCameraConfigUseCase(camera, prefs)
+
+        val result = useCase(CameraConfig().flippedLens())
+
+        assertTrue(result is Result.Failure)
+        assertEquals(null, camera.lastConfig)
     }
 
     @Test
