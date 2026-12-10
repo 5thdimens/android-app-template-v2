@@ -26,8 +26,9 @@ import kotlinx.coroutines.withContext
  *  3. library caps are enforced (oldest items pruned; the just-registered
  *     item is sacred).
  *
- * Failure protocol: no throwable from any port escapes this use case as an
- * exception (other than [CancellationException], which always propagates).
+ * Failure protocol: no [Exception] from any port escapes this use case as an
+ * exception ([CancellationException] always propagates; [Error]s such as OOM
+ * deliberately propagate too, matching the foundation kernel contract).
  * If registration fails or throws, the orphaned private file is deleted
  * best-effort under [NonCancellable] with a guarded, logged cleanup so a
  * failing delete can never mask the original error or leak the file
@@ -48,7 +49,7 @@ class CapturePhotoUseCase(
             config ?: cameraPreferences.config.first()
         } catch (t: CancellationException) {
             throw t
-        } catch (t: Throwable) {
+        } catch (t: Exception) {
             return Result.Failure(
                 AppError.System(
                     code = "ERR_PREFS_CAMERA_READ_FAILED",
@@ -66,7 +67,7 @@ class CapturePhotoUseCase(
             }
         } catch (t: CancellationException) {
             throw t
-        } catch (t: Throwable) {
+        } catch (t: Exception) {
             return Result.Failure(
                 AppError.System(
                     code = "ERR_CAMERA_CAPTURE_FAILED",
@@ -84,7 +85,12 @@ class CapturePhotoUseCase(
             // orphan if we simply propagated, so remove it best-effort first.
             deleteCapturedFileQuietly(stored.ref)
             throw t
-        } catch (t: Throwable) {
+        } catch (t: Error) {
+            // Errors propagate per the kernel contract, but only after the
+            // promoted file is cleaned up like every other failure path.
+            deleteCapturedFileQuietly(stored.ref)
+            throw t
+        } catch (t: Exception) {
             deleteCapturedFileQuietly(stored.ref)
             return Result.Failure(
                 AppError.System(
@@ -120,7 +126,7 @@ class CapturePhotoUseCase(
             }
         } catch (t: CancellationException) {
             throw t
-        } catch (t: Throwable) {
+        } catch (t: Exception) {
             logger.warn(TAG, "Prune after capture threw: ${t.javaClass.simpleName}")
         }
     }

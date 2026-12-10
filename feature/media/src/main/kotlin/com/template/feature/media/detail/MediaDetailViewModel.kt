@@ -5,8 +5,9 @@ import androidx.lifecycle.viewModelScope
 import com.template.core.foundation.result.Result
 import com.template.domain.media.model.MediaItem
 import com.template.domain.media.usecase.DeleteMediaUseCase
-import com.template.domain.media.usecase.ObserveMediaLibraryUseCase
+import com.template.domain.media.usecase.ObserveMediaByIdUseCase
 import com.template.feature.media.common.userFacingKeyOrGeneric
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,7 +31,7 @@ data class MediaDetailUiState(
 /** Detail view for one private library item, including delete. */
 class MediaDetailViewModel(
     private val mediaId: String,
-    private val observeLibrary: ObserveMediaLibraryUseCase,
+    private val observeById: ObserveMediaByIdUseCase,
     private val deleteMedia: DeleteMediaUseCase,
 ) : ViewModel() {
 
@@ -49,33 +50,52 @@ class MediaDetailViewModel(
     /** Re-subscribes to the library after an observation failure. */
     fun retry() {
         if (_state.value.deleted) return
-        _state.update { it.copy(isLoading = true, loadFailed = false, errorKey = null) }
+        // Keep showing retained content while retrying (isLoading would
+        // blank it); only a first load shows the loading state.
+        _state.update {
+            it.copy(isLoading = it.item == null, loadFailed = false, errorKey = null)
+        }
         startObserving()
     }
 
     private fun startObserving() {
-        observeJob?.cancel()
+        val previous = observeJob
+        // Cancel synchronously BEFORE launch, join inside (see CameraVM).
+        previous?.cancel()
         observeJob = viewModelScope.launch {
-            observeLibrary().collect { result ->
-                when (result) {
-                    is Result.Success -> _state.update {
-                        // Once deleted, an in-flight library emission (item
-                        // now absent) must not flip the screen to the
-                        // "no longer available" state before it pops back.
-                        if (it.deleted) it else it.copy(
-                            isLoading = false,
-                            loadFailed = false,
-                            item = result.value.firstOrNull { item -> item.id == mediaId },
-                        )
+            previous?.join()
+            try {
+                observeById(mediaId).collect { result ->
+                    when (result) {
+                        is Result.Success -> _state.update {
+                            // Once deleted, an in-flight emission (item now
+                            // absent) must not flip the screen to the
+                            // "no longer available" state before it pops back.
+                            if (it.deleted) it else it.copy(
+                                isLoading = false,
+                                loadFailed = false,
+                                item = result.value,
+                            )
+                        }
+                        is Result.Failure -> _state.update {
+                            // Same deleted latch as the success branch: a
+                            // failure racing the pop must not flash a
+                            // retry UI for a deleted item (retry() would
+                            // no-op on the latch — a dead end).
+                            if (it.deleted) it else it.copy(
+                                isLoading = false,
+                                loadFailed = true,
+                                errorKey = result.error.userFacingKeyOrGeneric(),
+                                errorSeq = it.errorSeq + 1,
+                            )
+                        }
                     }
-                    is Result.Failure -> _state.update {
-                        it.copy(
-                            isLoading = false,
-                            loadFailed = true,
-                            errorKey = result.error.userFacingKeyOrGeneric(),
-                            errorSeq = it.errorSeq + 1,
-                        )
-                    }
+                }
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Exception) {
+                _state.update {
+                    if (it.deleted) it else it.copy(isLoading = false, loadFailed = true)
                 }
             }
         }

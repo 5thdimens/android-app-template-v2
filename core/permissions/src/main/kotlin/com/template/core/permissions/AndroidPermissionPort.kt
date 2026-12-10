@@ -15,12 +15,14 @@ import com.template.domain.permission.model.PermissionState
 import com.template.domain.permission.port.PermissionPort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * [PermissionPort] backed by Android runtime permissions.
@@ -70,29 +72,51 @@ class AndroidPermissionPort(
     @Volatile
     private var lastKnownRationale: Boolean = false
 
-    @Volatile
-    private var closed = false
+    private val closed = AtomicBoolean(false)
+
+    /** Guards [resumedActivity] assignment vs close()'s nulling (no leak race). */
+    private val activityLock = Any()
 
     private val lifecycleCallbacks = object : Application.ActivityLifecycleCallbacks {
         override fun onActivityResumed(activity: Activity) {
-            resumedActivity = activity
+            synchronized(activityLock) {
+                // An in-flight callback racing close() must not resurrect a
+                // strong Activity ref after close() nulled it (callbacks are
+                // unregistered by then, so nothing would ever clear it).
+                if (!closed.get()) resumedActivity = activity
+            }
         }
 
         override fun onActivityPaused(activity: Activity) {
-            if (resumedActivity === activity) resumedActivity = null
+            synchronized(activityLock) {
+                if (resumedActivity === activity) resumedActivity = null
+            }
         }
 
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
         override fun onActivityStarted(activity: Activity) = Unit
         override fun onActivityStopped(activity: Activity) = Unit
         override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-        override fun onActivityDestroyed(activity: Activity) = Unit
+        override fun onActivityDestroyed(activity: Activity) {
+            synchronized(activityLock) {
+                if (resumedActivity === activity) resumedActivity = null
+            }
+        }
     }
+
+    // Owned warm-up scope (cancelled by close()): an untracked leaked scope
+    // per test/preview instance is exactly what close() exists to prevent.
+    private val warmupScope = CoroutineScope(SupervisorJob() + dispatchers.io)
 
     init {
         (appContext as? Application)?.registerActivityLifecycleCallbacks(lifecycleCallbacks)
         // Warm the preferences on IO so later main-thread reads hit memory.
-        CoroutineScope(SupervisorJob() + dispatchers.io).launch { prefs }
+        // NOTE: warm-up alone is not a guarantee (a fast first check() can
+        // still win the race) — checkLocked() awaits the load on IO first.
+        // Touching the lazy only CONSTRUCTS SharedPreferencesImpl (the disk
+        // load is still async); a key READ is what awaits the load, so the
+        // warm-up performs one.
+        warmupScope.launch { runCatching { prefs.getBoolean(WARM_KEY, false) } }
     }
 
     override suspend fun check(permission: AppPermission): PermissionState =
@@ -102,11 +126,15 @@ class AndroidPermissionPort(
 
     override suspend fun recordRequestOutcome(permission: AppPermission, granted: Boolean) {
         refreshMutex.withLock {
+            checkOpen()
             // Record BEFORE re-checking, inside the same lock: a concurrent
             // resume check can only run before or after the whole recording,
             // never observe the half-recorded state.
             withContext(dispatchers.io) {
-                prefs.edit {
+                // commit=true (already on IO): the flag must survive process
+                // death immediately — an async apply() flush lost to a kill
+                // would misread a permanent denial as NotDetermined.
+                prefs.edit(commit = true) {
                     if (granted) {
                         // Grant clears "requested": if the user later revokes
                         // in Settings, rationale=false + requested=false maps
@@ -121,20 +149,40 @@ class AndroidPermissionPort(
         }
     }
 
+    /**
+     * Terminal: rejects later check/record (callers contain the
+     * [IllegalStateException] as a typed failure), unregisters callbacks,
+     * cancels the warm-up scope, and drops the resumed-Activity ref.
+     * [observe] keeps emitting the last cached state (no authoritative
+     * updates after close). The production singleton is never closed.
+     */
     override fun close() {
-        if (closed) return
-        closed = true
+        if (!closed.compareAndSet(false, true)) return
+        warmupScope.cancel()
         (appContext as? Application)?.unregisterActivityLifecycleCallbacks(lifecycleCallbacks)
-        resumedActivity = null
+        synchronized(activityLock) { resumedActivity = null }
+    }
+
+    private fun checkOpen() {
+        check(!closed.get()) { "AndroidPermissionPort is closed" }
     }
 
     /** Assigns the flow value inside the main block, under [refreshMutex]. */
-    private suspend fun checkLocked(permission: AppPermission): PermissionState =
-        withContext(dispatchers.main) {
+    private suspend fun checkLocked(permission: AppPermission): PermissionState {
+        checkOpen()
+        // Guarantee the SharedPreferences LOAD completes on IO, never as a
+        // blocking first-load on the main thread inside query(): merely
+        // touching the lazy only constructs SharedPreferencesImpl (load is
+        // async); the first KEY READ awaits the load (awaitLoadedLocked),
+        // so perform that read on IO. Afterwards query()'s getBoolean on
+        // Main hits loaded memory. The warm-up alone races a fast check.
+        withContext(dispatchers.io) { prefs.getBoolean(WARM_KEY, false) }
+        return withContext(dispatchers.main) {
             val state = query(permission)
             flowFor(permission).value = state
             state
         }
+    }
 
     private fun query(permission: AppPermission): PermissionState {
         val granted = ContextCompat.checkSelfPermission(
@@ -168,14 +216,35 @@ class AndroidPermissionPort(
     // ViewModel at startup and on every resume — immediately replaces the
     // seed with the authoritative main-thread query result. The feature
     // gates its UI on a resolved flag so the seed never flashes purpose UI.
-    private fun flowFor(permission: AppPermission): MutableStateFlow<PermissionState> =
-        synchronized(statesLock) {
-            states.getOrPut(permission) { MutableStateFlow(PermissionState.NotDetermined) }
+    private fun flowFor(permission: AppPermission): MutableStateFlow<PermissionState> {
+        val created: Boolean
+        val flow = synchronized(statesLock) {
+            val existing = states[permission]
+            if (existing != null) {
+                created = false
+                existing
+            } else {
+                created = true
+                MutableStateFlow<PermissionState>(PermissionState.NotDetermined)
+                    .also { states[permission] = it }
+            }
         }
+        if (created && !closed.get()) {
+            // Seed asynchronously with the authoritative state so an
+            // observe() collector that never calls check() first does not
+            // sit on the NotDetermined seed forever (checkLocked is
+            // mutex-serialized and main-confines the query itself).
+            warmupScope.launch { runCatching { checkLocked(permission) } }
+        }
+        return flow
+    }
 
     private fun requestedKey(permission: AppPermission) = "requested_${permission.name}"
 
     private companion object {
         const val PREFS_NAME = "permission_state"
+
+        /** Never-written key read purely to await the preferences load on IO. */
+        const val WARM_KEY = "__warm__"
     }
 }

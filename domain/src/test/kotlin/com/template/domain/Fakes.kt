@@ -15,6 +15,8 @@ import com.template.domain.permission.model.PermissionState
 import com.template.domain.permission.port.PermissionPort
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import java.io.InputStream
 import java.time.Instant
 
@@ -50,8 +52,12 @@ class FakeCameraPort : CameraPort {
     /** When set, [capture] throws this instead of returning. */
     var captureThrowable: Throwable? = null
 
+    /** When set, [updateConfig] throws this instead of returning. */
+    var updateThrowable: Throwable? = null
+
     override suspend fun updateConfig(config: CameraConfig): AppResult<Unit> {
         lastConfig = config
+        updateThrowable?.let { throw it }
         updateFailure?.let { return it }
         _state.value = CameraState.Bound(config)
         return Result.Success(Unit)
@@ -133,6 +139,19 @@ class FakeMediaRepositoryPort : MediaRepositoryPort {
 
     /** When set, [observeLibrary] returns this flow instead of [_library]. */
     var observeOverride: Flow<AppResult<List<MediaItem>>>? = null
+
+    /** When set, [observeById] throws this instead of emitting. */
+    var observeByIdThrowable: Throwable? = null
+
+    override fun observeById(id: String): Flow<AppResult<MediaItem?>> {
+        observeByIdThrowable?.let { t -> return flow { throw t } }
+        return observeLibrary().map { result ->
+            when (result) {
+                is Result.Success -> Result.Success(result.value.firstOrNull { it.id == id })
+                is Result.Failure -> result
+            }
+        }
+    }
 
     override suspend fun getById(id: String): AppResult<MediaItem> =
         items.firstOrNull { it.id == id }?.let { Result.Success(it) }

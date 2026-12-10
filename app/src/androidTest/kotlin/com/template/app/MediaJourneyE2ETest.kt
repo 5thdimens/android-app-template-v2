@@ -1,6 +1,7 @@
 package com.template.app
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -50,6 +51,22 @@ class MediaJourneyE2ETest {
         // 2. Open in-app camera (permission pre-granted)
         composeRule.onNodeWithText("Take photo").performClick()
         composeRule.onNodeWithText("Camera").assertIsDisplayed()
+        // Permission resolution now completes on the IO dispatcher (prefs
+        // load is never a blocking main-thread read), which Compose idle
+        // synchronization does not track: wait for the granted UI instead
+        // of asserting immediately after the click settles.
+        // The Capture node exists as soon as permission resolves — but it is
+        // only *enabled* once prefs first emit, which is also when the
+        // preview attaches. Wait for an enabled Flash button (enabling
+        // requires the same prefsLoaded gate) so the tap below cannot race
+        // the NOT_BOUND window.
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            composeRule.onAllNodesWithText("Flash: Off").fetchSemanticsNodes().isNotEmpty() &&
+                runCatching {
+                    composeRule.onNodeWithText("Flash: Off").assertIsEnabled()
+                    true
+                }.getOrDefault(false)
+        }
         composeRule.onNodeWithText("Capture").assertIsDisplayed()
         composeRule.onNodeWithText("Flash: Off").assertIsDisplayed()
         composeRule.onNodeWithText("Switch camera").assertIsDisplayed()

@@ -18,6 +18,15 @@ interface MediaRepositoryPort {
     /** Newest-first stream of the whole library (single source of truth). */
     fun observeLibrary(): Flow<AppResult<List<MediaItem>>>
 
+    /**
+     * Stream of a single library item by [id]: `Success(null)` means the item
+     * does not exist (never existed, was deleted, or its row is corrupt and
+     * quarantined — mirroring [observeLibrary]'s corrupt-row skipping). This
+     * is the single-item counterpart of [observeLibrary] so detail screens
+     * don't map the whole library on every emission.
+     */
+    fun observeById(id: String): Flow<AppResult<MediaItem?>>
+
     suspend fun getById(id: String): AppResult<MediaItem>
 
     /** Registers a just-captured [StoredFile] (already in private storage). */

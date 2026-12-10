@@ -12,9 +12,16 @@ import com.template.domain.media.port.FileStorePort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -31,7 +38,17 @@ private class FakeDao : MediaDao {
     /** When true, the insert commits the row and then throws CancellationException. */
     var commitThenCancelInsert = false
 
-    override fun observeAll(): Flow<List<MediaEntity>> = MutableStateFlow(rows.toList())
+    /** Backing flow for [observeById] tests (replay-latest, like Room). */
+    val byIdFlow = MutableStateFlow<MediaEntity?>(null)
+
+    /** When set, [observeAll] returns this flow instead (failure injection). */
+    var observeAllOverride: Flow<List<MediaEntity>>? = null
+
+    override fun observeAll(): Flow<List<MediaEntity>> =
+        observeAllOverride ?: MutableStateFlow(rows.toList())
+
+    override fun observeById(id: String): Flow<MediaEntity?> =
+        byIdFlow.map { entity -> entity?.takeIf { it.id == id } ?: rows.firstOrNull { it.id == id } }
 
     override suspend fun selectAllOldestFirst(): List<MediaEntity> = rows.toList()
 
@@ -361,5 +378,103 @@ class MediaRepositoryImplImportTest {
 
         assertTrue(result is Result.Success)
         assertEquals(listOf("ok"), (result as Result.Success).value.map { it.id })
+    }
+
+    @Test
+    fun observeById_emits_item_then_null_after_row_removal() = runTest {
+        val dao = FakeDao()
+        dao.rows += MediaEntity(
+            id = "one", ref = "private://media/one.jpg", mimeType = "image/jpeg",
+            widthPx = 1, heightPx = 1, sizeBytes = 1, createdAtEpochMs = 1, source = "CAMERA",
+        )
+        val repository = repository(dao, FakeFileStore())
+
+        val present = repository.observeById("one").first()
+        assertTrue(present is Result.Success)
+        assertEquals("one", (present as Result.Success).value?.id)
+
+        dao.rows.clear()
+        val gone = repository.observeById("one").first()
+        assertTrue(gone is Result.Success)
+        assertEquals(null, (gone as Result.Success).value)
+    }
+
+    @Test
+    fun observeById_quarantines_corrupt_row_to_null() = runTest {
+        val dao = FakeDao()
+        dao.rows += MediaEntity(
+            id = "bad", ref = "private://media/bad.jpg", mimeType = "video/mp4",
+            widthPx = 1, heightPx = 1, sizeBytes = 1, createdAtEpochMs = 2, source = "PICKED",
+        )
+        val repository = repository(dao, FakeFileStore())
+
+        val result = repository.observeById("bad").first()
+
+        assertTrue(result is Result.Success)
+        assertEquals(null, (result as Result.Success).value)
+    }
+
+    @Test
+    fun observeLibrary_retry_budget_resets_after_successful_emission() = runTest {
+        // Regression: retryWhen's attempt counter is monotonic per
+        // collection — without a reset, the 4th lifetime failure (here:
+        // successes interleaved with failures) surfaces a terminal Failure
+        // and completes. Each restart re-emits then throws once; with the
+        // reset, every emission is a Success forever.
+        val dao = FakeDao().apply {
+            observeAllOverride = flow {
+                emit(emptyList())
+                throw IOException("transient db failure")
+            }
+        }
+        val repository = repository(dao, FakeFileStore())
+
+        val results = repository.observeLibrary().take(5).toList()
+
+        assertEquals(5, results.size)
+        assertTrue(results.all { it is Result.Success })
+    }
+
+    @Test
+    fun observeById_single_collection_reacts_to_row_removal() = runTest {
+        // One collection, two emissions: item present, then null after the
+        // row disappears (proves reactive invalidation, not re-collection).
+        val dao = FakeDao()
+        val entity = MediaEntity(
+            id = "one", ref = "private://media/one.jpg", mimeType = "image/jpeg",
+            widthPx = 1, heightPx = 1, sizeBytes = 1, createdAtEpochMs = 1, source = "CAMERA",
+        )
+        dao.rows += entity
+        dao.byIdFlow.value = entity
+        val repository = repository(dao, FakeFileStore())
+
+        val deferred = async { repository.observeById("one").take(2).toList() }
+        runCurrent()
+        dao.rows.clear()
+        dao.byIdFlow.value = null
+
+        val results = deferred.await()
+        assertEquals(2, results.size)
+        assertEquals("one", (results[0] as Result.Success).value?.id)
+        assertEquals(null, (results[1] as Result.Success).value)
+    }
+
+    @Test
+    fun observeLibrary_concurrent_collectors_share_one_sweep() = runTest {
+        // Regression: with the old CAS flag, a second collector arriving
+        // while the first sweep was cancelled/skipped could pass the sweep
+        // point without it ever running. Both collectors must trigger the
+        // sweep exactly once between them (serialized by the sweep mutex).
+        val dao = FakeDao()
+        val files = FakeFileStore()
+        val repository = repository(dao, files)
+
+        val first = async { repository.observeLibrary().first() }
+        val second = async { repository.observeLibrary().first() }
+        advanceUntilIdle()
+
+        assertTrue(first.await() is Result.Success)
+        assertTrue(second.await() is Result.Success)
+        assertEquals(1, files.cleanupCalls)
     }
 }

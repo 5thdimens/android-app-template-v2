@@ -16,6 +16,7 @@ import com.template.domain.media.port.MediaRepositoryPort
 import com.template.core.foundation.error.AppError
 import com.template.domain.media.usecase.DeleteMediaUseCase
 import com.template.domain.media.usecase.ImportPickedImageUseCase
+import com.template.domain.media.usecase.ObserveMediaByIdUseCase
 import com.template.domain.media.usecase.ObserveMediaLibraryUseCase
 import com.template.domain.permission.model.AppPermission
 import com.template.domain.permission.model.PermissionState
@@ -24,8 +25,16 @@ import com.template.domain.permission.usecase.EnsureCameraPermissionUseCase
 import com.template.feature.media.camera.CameraViewModel
 import com.template.feature.media.detail.MediaDetailViewModel
 import com.template.feature.media.home.MediaHomeViewModel
+import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -46,11 +55,15 @@ import java.time.Instant
 private class FakePermissionPort : PermissionPort {
     val state = MutableStateFlow<PermissionState>(PermissionState.NotDetermined)
     var checkThrowable: Throwable? = null
+    var activeCollectors = 0
     override suspend fun check(permission: AppPermission): PermissionState {
         checkThrowable?.let { throw it }
         return state.value
     }
-    override fun observe(permission: AppPermission): Flow<PermissionState> = state
+    override fun observe(permission: AppPermission): Flow<PermissionState> =
+        state
+            .onStart { activeCollectors++ }
+            .onCompletion { activeCollectors-- }
     override suspend fun recordRequestOutcome(permission: AppPermission, granted: Boolean) {
         state.value = if (granted) PermissionState.Granted else PermissionState.Denied(canAskAgain = true)
     }
@@ -62,7 +75,38 @@ private class FakeRepo : MediaRepositoryPort {
     var deleteCalls = 0
     var deleteFailure: AppResult<Unit>? = null
 
-    override fun observeLibrary() = library
+    var activeCollectors = 0
+    var maxActiveCollectors = 0
+
+    /** When true, [observeLibrary] completes right after a Failure emission
+     *  (like the real repository flow), so collectors actually terminate. */
+    var completeAfterFailure = false
+
+    override fun observeLibrary(): Flow<AppResult<List<MediaItem>>> {
+        val base: Flow<AppResult<List<MediaItem>>> = if (completeAfterFailure) {
+            flow {
+                val initial = library.value
+                emit(initial)
+                if (initial is Result.Success) emitAll(library)
+            }
+        } else {
+            library
+        }
+        return base
+            .onStart {
+                activeCollectors++
+                if (activeCollectors > maxActiveCollectors) maxActiveCollectors = activeCollectors
+            }
+            .onCompletion { activeCollectors-- }
+    }
+
+    override fun observeById(id: String): Flow<AppResult<MediaItem?>> =
+        observeLibrary().map { result ->
+            when (result) {
+                is Result.Success -> Result.Success(result.value.firstOrNull { it.id == id })
+                is Result.Failure -> result
+            }
+        }
 
     override suspend fun getById(id: String): AppResult<MediaItem> =
         items.firstOrNull { it.id == id }?.let { Result.Success(it) }
@@ -100,9 +144,26 @@ private class FakeRepo : MediaRepositoryPort {
 
 private class FakeCameraPort : CameraPort {
     val cameraState = MutableStateFlow<CameraState>(CameraState.Unbound)
-    override val state: Flow<CameraState> = cameraState
+    var activeStateCollectors = 0
+
+    /** When set, the next [state] access returns a flow that throws it (once). */
+    var stateThrowable: Throwable? = null
+
+    override val state: Flow<CameraState>
+        get() {
+            stateThrowable?.let { t ->
+                stateThrowable = null
+                return flow { throw t }
+            }
+            return cameraState
+                .onStart { activeStateCollectors++ }
+                .onCompletion { activeStateCollectors-- }
+        }
     var captureResult: AppResult<StoredFile> = Result.Success(StoredFile("private://media/1.jpg", "image/jpeg", 10))
     var capturedConfig: CameraConfig? = null
+
+    /** When set, [capture] suspends on it (in-flight capture simulation). */
+    var captureBarrier: CompletableDeferred<Unit>? = null
 
     override suspend fun updateConfig(config: CameraConfig): AppResult<Unit> {
         cameraState.value = CameraState.Bound(config)
@@ -111,20 +172,56 @@ private class FakeCameraPort : CameraPort {
 
     override suspend fun capture(config: CameraConfig): AppResult<StoredFile> {
         capturedConfig = config
+        captureBarrier?.await()
         return captureResult
     }
 }
 
 private class FakePrefs : CameraPreferencesPort {
     val configFlow = MutableStateFlow(CameraConfig())
-    override val config: Flow<CameraConfig> = configFlow
+    var activeConfigCollectors = 0
+
+    /** When true, [config] never emits (prefs not yet loaded). */
+    var holdConfigFlow = false
+
+    /** When set, the next [config] access returns a flow that throws it (once). */
+    var configThrowable: Throwable? = null
+
+    override val config: Flow<CameraConfig>
+        get() {
+            configThrowable?.let { t ->
+                configThrowable = null
+                return flow { throw t }
+            }
+            val source: Flow<CameraConfig> = if (holdConfigFlow) {
+                flow { awaitCancellation() }
+            } else {
+                configFlow
+            }
+            return source
+                .onStart { activeConfigCollectors++ }
+                .onCompletion { activeConfigCollectors-- }
+        }
     val attempted = mutableListOf<CameraConfig>()
     var updateFailure: AppResult<Unit>? = null
 
     /** When true, persisting succeeds but the flow emission is held (simulates DataStore lag). */
     var holdEmission = false
+
+    /** When set, the FIRST update suspends on it (worker-in-flight simulation). */
+    var firstUpdateBarrier: CompletableDeferred<Unit>? = null
+
+    /** Result the first (barrier-released) update returns instead of Success. */
+    var firstUpdateFailure: AppResult<Unit>? = null
+    private var updateCalls = 0
+
     override suspend fun updateConfig(config: CameraConfig): AppResult<Unit> {
         attempted += config
+        updateCalls++
+        if (updateCalls == 1) {
+            firstUpdateBarrier?.await()
+            firstUpdateFailure?.let { return it }
+        }
         updateFailure?.let { return it }
         if (!holdEmission) configFlow.value = config
         return Result.Success(Unit)
@@ -216,7 +313,7 @@ class MediaViewModelsTest {
             sizeBytes = 10, createdAt = Instant.EPOCH, source = MediaSource.CAMERA,
         )
         repo.library.value = Result.Success(listOf(item))
-        val vm = MediaDetailViewModel("id-9", ObserveMediaLibraryUseCase(repo), DeleteMediaUseCase(repo))
+        val vm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo))
         advanceUntilIdle()
         assertEquals("id-9", vm.state.first().item?.id)
 
@@ -249,7 +346,7 @@ class MediaViewModelsTest {
             sizeBytes = 10, createdAt = Instant.EPOCH, source = MediaSource.CAMERA,
         )
         repo.library.value = Result.Success(listOf(item))
-        val vm = MediaDetailViewModel("id-9", ObserveMediaLibraryUseCase(repo), DeleteMediaUseCase(repo))
+        val vm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo))
         advanceUntilIdle()
 
         vm.onDeleteConfirmed()
@@ -364,6 +461,9 @@ class MediaViewModelsTest {
         vm.onFlipLensClicked()
         advanceUntilIdle()
         assertEquals(listOf(CameraConfig().flippedLens()), prefs.attempted)
+        // Successful apply reflects in UI state immediately, without waiting
+        // for the (held) prefs echo.
+        assertEquals(CameraConfig().flippedLens(), vm.state.first().config)
 
         vm.onCaptureClicked()
         advanceUntilIdle()
@@ -457,7 +557,7 @@ class MediaViewModelsTest {
                 subsystem = AppError.Subsystem.MEDIA,
             ),
         )
-        val vm = MediaDetailViewModel("id-9", ObserveMediaLibraryUseCase(repo), DeleteMediaUseCase(repo))
+        val vm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo))
         advanceUntilIdle()
 
         assertTrue(vm.state.first().loadFailed)
@@ -473,6 +573,336 @@ class MediaViewModelsTest {
 
         assertTrue(!vm.state.first().loadFailed)
         assertEquals("id-9", vm.state.first().item?.id)
+        assertEquals(null, vm.state.first().errorKey)
+    }
+
+    @Test
+    fun home_retry_joins_previous_collector() = runTest {
+        val repo = FakeRepo()
+        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo))
+        advanceUntilIdle()
+        assertEquals(1, repo.activeCollectors)
+
+        vm.retry()
+        advanceUntilIdle()
+
+        // cancelAndJoin: the old collector fully stops before the new one
+        // starts, so concurrent collectors never exceed one.
+        assertEquals(1, repo.maxActiveCollectors)
+        assertEquals(1, repo.activeCollectors)
+        assertTrue(!vm.state.first().isLoading)
+    }
+
+    @Test
+    fun vm_clear_cancels_home_and_detail_collectors() = runTest {
+        val repo = FakeRepo()
+        val item = MediaItem(
+            "id-9", "private://media/9.jpg", "image/jpeg",
+            sizeBytes = 10, createdAt = Instant.EPOCH, source = MediaSource.CAMERA,
+        )
+        repo.library.value = Result.Success(listOf(item))
+        val store = ViewModelStore()
+        val homeVm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo))
+        val detailVm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo))
+        advanceUntilIdle()
+        assertEquals(2, repo.activeCollectors)
+
+        store.put("home", homeVm)
+        store.put("detail", detailVm)
+        store.clear()
+        advanceUntilIdle()
+
+        assertEquals(0, repo.activeCollectors)
+    }
+
+    @Test
+    fun camera_vm_clear_cancels_all_collectors() = runTest {
+        val permission = FakePermissionPort().apply {
+            state.value = PermissionState.Granted
+        }
+        val camera = FakeCameraPort()
+        val prefs = FakePrefs()
+        val vm = CameraViewModel(
+            ensurePermission = EnsureCameraPermissionUseCase(permission),
+            capturePhoto = CapturePhotoUseCase(camera, FakeRepo(), prefs, FakeFileStore()),
+            updateCameraConfig = UpdateCameraConfigUseCase(camera, prefs),
+            cameraPreferences = prefs,
+            cameraPort = camera,
+            cameraControllerProvider = { error("must not be resolved in JVM tests") },
+        )
+        advanceUntilIdle()
+        assertEquals(1, permission.activeCollectors)
+        assertEquals(1, prefs.activeConfigCollectors)
+        assertEquals(1, camera.activeStateCollectors)
+
+        val store = ViewModelStore()
+        store.put("camera", vm)
+        store.clear()
+        advanceUntilIdle()
+
+        assertEquals(0, permission.activeCollectors)
+        assertEquals(0, prefs.activeConfigCollectors)
+        assertEquals(0, camera.activeStateCollectors)
+
+        // The conflated config worker is quiescent too: a tap after clear
+        // enqueues into the orphaned channel and applies nothing.
+        vm.onFlipLensClicked()
+        advanceUntilIdle()
+        assertTrue(prefs.attempted.isEmpty())
+    }
+
+    @Test
+    fun camera_retry_bind_before_prefs_load_is_noop() = runTest {
+        val permission = FakePermissionPort().apply {
+            state.value = PermissionState.Granted
+        }
+        val camera = FakeCameraPort()
+        val prefs = FakePrefs().apply { holdConfigFlow = true }
+        val vm = CameraViewModel(
+            ensurePermission = EnsureCameraPermissionUseCase(permission),
+            capturePhoto = CapturePhotoUseCase(camera, FakeRepo(), prefs, FakeFileStore()),
+            updateCameraConfig = UpdateCameraConfigUseCase(camera, prefs),
+            cameraPreferences = prefs,
+            cameraPort = camera,
+            cameraControllerProvider = { error("must not be resolved in JVM tests") },
+        )
+        advanceUntilIdle()
+        assertTrue(!vm.state.first().prefsLoaded)
+
+        vm.onRetryBindClicked()
+        advanceUntilIdle()
+
+        // The default config must not be persisted/applied over the saved one.
+        assertTrue(prefs.attempted.isEmpty())
+        assertEquals(CameraConfig(), vm.state.first().config)
+    }
+
+    @Test
+    fun camera_state_flow_failure_surfaces_failed_and_recovers_on_restart() = runTest {
+        val permission = FakePermissionPort().apply {
+            state.value = PermissionState.Granted
+        }
+        val camera = FakeCameraPort().apply { stateThrowable = IOException("hal stream died") }
+        val vm = cameraViewModel(permission, camera, FakeRepo())
+        advanceUntilIdle()
+
+        // Collector restarted (backoff skipped by the test scheduler) and
+        // resubscribed: a later bind is reflected again.
+        vm.onFlipLensClicked()
+        advanceUntilIdle()
+
+        assertEquals(CameraState.Bound(CameraConfig().flippedLens()), vm.state.first().camera)
+        assertTrue(vm.state.first().errorSeq > 0)
+    }
+
+    @Test
+    fun camera_prefs_flow_failure_restarts_and_loads() = runTest {
+        val permission = FakePermissionPort().apply {
+            state.value = PermissionState.Granted
+        }
+        val prefs = FakePrefs().apply { configThrowable = IOException("prefs locked") }
+        val camera = FakeCameraPort()
+        val vm = CameraViewModel(
+            ensurePermission = EnsureCameraPermissionUseCase(permission),
+            capturePhoto = CapturePhotoUseCase(camera, FakeRepo(), prefs, FakeFileStore()),
+            updateCameraConfig = UpdateCameraConfigUseCase(camera, prefs),
+            cameraPreferences = prefs,
+            cameraPort = camera,
+            cameraControllerProvider = { error("must not be resolved in JVM tests") },
+        )
+        advanceUntilIdle()
+
+        assertTrue(vm.state.first().prefsLoaded)
+        vm.onFlipLensClicked()
+        advanceUntilIdle()
+        assertEquals(CameraConfig().flippedLens(), vm.state.first().config)
+    }
+
+    @Test
+    fun detail_item_deleted_elsewhere_shows_gone_not_load_failure() = runTest {
+        val repo = FakeRepo()
+        val item = MediaItem(
+            "id-9", "private://media/9.jpg", "image/jpeg",
+            sizeBytes = 10, createdAt = Instant.EPOCH, source = MediaSource.CAMERA,
+        )
+        repo.library.value = Result.Success(listOf(item))
+        val vm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo))
+        advanceUntilIdle()
+        assertEquals("id-9", vm.state.first().item?.id)
+
+        repo.library.value = Result.Success(emptyList())
+        advanceUntilIdle()
+
+        assertEquals(null, vm.state.first().item)
+        assertTrue(!vm.state.first().loadFailed)
+        assertTrue(!vm.state.first().isLoading)
+    }
+
+    @Test
+    fun camera_worker_failure_does_not_clobber_newer_conflated_tap() = runTest {
+        // Regression: tap1 in flight fails while tap2/tap3 already composed
+        // into lastRequestedConfig. The failure handler must NOT overwrite
+        // the newer request with the still-old applied config.
+        val permission = FakePermissionPort().apply { state.value = PermissionState.Granted }
+        val camera = FakeCameraPort()
+        val repo = FakeRepo()
+        val prefs = FakePrefs().apply {
+            firstUpdateBarrier = CompletableDeferred()
+            firstUpdateFailure = Result.Failure(
+                AppError.System(
+                    code = "ERR_PREFS_CAMERA_UPDATE_FAILED",
+                    message = "disk full",
+                    subsystem = AppError.Subsystem.PERSISTENCE,
+                ),
+            )
+        }
+        val vm = CameraViewModel(
+            ensurePermission = EnsureCameraPermissionUseCase(permission),
+            capturePhoto = CapturePhotoUseCase(camera, repo, prefs, FakeFileStore()),
+            updateCameraConfig = UpdateCameraConfigUseCase(camera, prefs),
+            cameraPreferences = prefs,
+            cameraPort = camera,
+            cameraControllerProvider = { error("must not be resolved in JVM tests") },
+        )
+        advanceUntilIdle()
+
+        val first = CameraConfig().flippedLens() // FRONT/OFF (in flight)
+        vm.onFlipLensClicked()
+        vm.onCycleFlashClicked() // FRONT/ON (buffered)
+        val latest = first.cycledFlash().flippedLens() // BACK/ON (conflated)
+        vm.onFlipLensClicked()
+
+        prefs.firstUpdateBarrier?.complete(Unit)
+        advanceUntilIdle()
+
+        // Conflated intermediate (FRONT/ON) never persisted; latest applied.
+        assertEquals(listOf(first, latest), prefs.attempted)
+        assertEquals(latest, vm.state.first().config)
+        assertTrue(vm.state.first().errorSeq > 0)
+
+        // Next tap composes from the truth (latest), not the clobbered state.
+        prefs.firstUpdateFailure = null
+        vm.onCycleFlashClicked()
+        advanceUntilIdle()
+        assertEquals(latest.cycledFlash(), prefs.attempted.last())
+        assertEquals(latest.cycledFlash(), vm.state.first().config)
+    }
+
+    @Test
+    fun camera_worker_success_conflates_intermediate_taps() = runTest {
+        val permission = FakePermissionPort().apply { state.value = PermissionState.Granted }
+        val camera = FakeCameraPort()
+        val prefs = FakePrefs().apply { firstUpdateBarrier = CompletableDeferred() }
+        val vm = CameraViewModel(
+            ensurePermission = EnsureCameraPermissionUseCase(permission),
+            capturePhoto = CapturePhotoUseCase(camera, FakeRepo(), prefs, FakeFileStore()),
+            updateCameraConfig = UpdateCameraConfigUseCase(camera, prefs),
+            cameraPreferences = prefs,
+            cameraPort = camera,
+            cameraControllerProvider = { error("must not be resolved in JVM tests") },
+        )
+        advanceUntilIdle()
+
+        val first = CameraConfig().flippedLens()
+        vm.onFlipLensClicked()
+        vm.onCycleFlashClicked()
+        val latest = first.cycledFlash().flippedLens()
+        vm.onFlipLensClicked()
+
+        prefs.firstUpdateBarrier?.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf(first, latest), prefs.attempted)
+        assertEquals(latest, vm.state.first().config)
+    }
+
+    @Test
+    fun camera_capture_in_flight_is_reflected_synchronously() = runTest {
+        val permission = FakePermissionPort().apply { state.value = PermissionState.Granted }
+        val camera = FakeCameraPort().apply { captureBarrier = CompletableDeferred() }
+        val vm = cameraViewModel(permission, camera, FakeRepo())
+        advanceUntilIdle()
+
+        vm.onCaptureClicked()
+        // Before the capture settles (or even emits Capturing), the UI state
+        // must already report in-flight so Back cannot cancel the shot.
+        assertTrue(vm.state.first().isCaptureInFlight)
+
+        camera.captureBarrier?.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(!vm.state.first().isCaptureInFlight)
+        assertEquals("id-1", vm.state.first().capturedMediaId)
+    }
+
+    @Test
+    fun home_triple_retry_keeps_single_collector() = runTest {
+        val repo = FakeRepo()
+        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo))
+        advanceUntilIdle()
+
+        vm.retry()
+        vm.retry()
+        vm.retry()
+        advanceUntilIdle()
+
+        assertEquals(1, repo.maxActiveCollectors)
+        assertEquals(1, repo.activeCollectors)
+    }
+
+    @Test
+    fun home_import_after_terminal_load_failure_restarts_observation() = runTest {
+        val repo = FakeRepo().apply {
+            completeAfterFailure = true
+            library.value = Result.Failure(
+                AppError.System(
+                    code = "ERR_MEDIA_OBSERVE_FAILED",
+                    message = "db down",
+                    subsystem = AppError.Subsystem.MEDIA,
+                ),
+            )
+        }
+        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo))
+        advanceUntilIdle()
+        assertTrue(vm.state.first().loadFailed)
+        // The collector terminated after the terminal Failure emission.
+        assertEquals(0, repo.activeCollectors)
+
+        vm.importPicked({ ByteArrayInputStream(byteArrayOf(1, 2, 3)) }, "image/jpeg")
+        advanceUntilIdle()
+
+        // Observation restarted: the imported item appears without manual retry.
+        assertTrue(!vm.state.first().loadFailed)
+        assertEquals(1, vm.state.first().items.size)
+        assertEquals(1, repo.activeCollectors)
+    }
+
+    @Test
+    fun detail_failure_after_delete_does_not_flash_retry_ui() = runTest {
+        val repo = FakeRepo()
+        val item = MediaItem(
+            "id-9", "private://media/9.jpg", "image/jpeg",
+            sizeBytes = 10, createdAt = Instant.EPOCH, source = MediaSource.CAMERA,
+        )
+        repo.library.value = Result.Success(listOf(item))
+        val vm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo))
+        advanceUntilIdle()
+
+        vm.onDeleteConfirmed()
+        advanceUntilIdle()
+        assertTrue(vm.state.first().deleted)
+
+        // A failure emission racing the pop must respect the deleted latch.
+        repo.library.value = Result.Failure(
+            AppError.System(
+                code = "ERR_MEDIA_OBSERVE_FAILED",
+                message = "db down",
+                subsystem = AppError.Subsystem.MEDIA,
+            ),
+        )
+        advanceUntilIdle()
+
+        assertTrue(vm.state.first().deleted)
+        assertTrue(!vm.state.first().loadFailed)
         assertEquals(null, vm.state.first().errorKey)
     }
 

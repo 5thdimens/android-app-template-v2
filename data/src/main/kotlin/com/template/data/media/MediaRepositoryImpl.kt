@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -30,7 +31,7 @@ import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * [MediaRepositoryPort] implementation: Room rows (`:core:persistence`) +
@@ -52,7 +53,17 @@ class MediaRepositoryImpl(
     private val logger: Logger? = null,
 ) : MediaRepositoryPort {
 
-    private val tempCleaned = AtomicBoolean(false)
+    /**
+     * Once-per-process sweep state, serialized on [sweepMutex]: concurrent
+     * collectors await the in-flight sweep instead of skipping it (the old
+     * CAS-and-reset flag let a second collector sail past a cancelled sweep,
+     * and unconditional resets could clobber a concurrent winner). A waiter
+     * that acquires the mutex after a failed/cancelled sweep re-runs it.
+     */
+    private val sweepMutex = Mutex()
+
+    @Volatile
+    private var sweepCompleted = false
 
     /**
      * Serializes row/file mutations (register insert, delete, prune) so two
@@ -65,44 +76,78 @@ class MediaRepositoryImpl(
 
     override fun observeLibrary(): Flow<AppResult<List<MediaItem>>> = flow {
         cleanupStaleTempFilesOnce()
+        // Per-collection retry budget, reset on every successful emission:
+        // retryWhen's own attempt counter never resets, so a long-lived
+        // collector would surface a terminal Failure after its 3rd lifetime
+        // transient error however far apart they were.
+        val retryAttempts = AtomicLong(0)
         emitAll(
             dao.observeAll()
                 .map { entities ->
                     // Quarantine corrupt rows instead of failing the whole
                     // library: one bad row (e.g. after a future migration)
                     // must not hide every valid photo.
-                    Result.Success<List<MediaItem>>(
-                        entities.mapNotNull { entity ->
-                            runCatching { entity.toDomain() }
-                                .onFailure { t ->
-                                    logger?.warn(
-                                        TAG,
-                                        "Skipping corrupt media row ${entity.id}: ${t.javaClass.simpleName}",
-                                    )
-                                }
-                                .getOrNull()
-                        },
-                    )
+                    Result.Success<List<MediaItem>>(entities.mapNotNull { it.toDomainOrNull() })
                 }
+                .onEach { retryAttempts.set(0) }
                 // A transient DB failure must not permanently terminate
                 // collectors: retry a few times before surfacing Failure.
-                .retryWhen { cause, attempt ->
-                    if (cause is CancellationException) throw cause
+                .retryWhen { cause, _ ->
+                    if (cause is CancellationException || cause is Error) throw cause
+                    val attempt = retryAttempts.get()
                     if (attempt >= MAX_OBSERVE_RETRIES) {
                         false
                     } else {
+                        retryAttempts.incrementAndGet()
                         logger?.warn(
                             TAG,
                             "Retrying media library observation (attempt ${attempt + 1}) " +
                                 "after ${cause.javaClass.simpleName}",
                         )
-                        delay(OBSERVE_RETRY_BASE_DELAY_MS * (1L shl attempt.toInt()))
+                        delay(OBSERVE_RETRY_BASE_DELAY_MS * (1L shl attempt.toInt()) + attempt * 13)
                         true
                     }
                 }
                 .catch { t ->
-                    if (t is CancellationException) throw t
+                    if (t is CancellationException || t is Error) throw t
                     logger?.error(TAG, "Failed to observe media library", t)
+                    emit(Result.Failure(mediaError("ERR_MEDIA_OBSERVE_FAILED", t)))
+                },
+        )
+    }.flowOn(dispatchers.io)
+
+    override fun observeById(id: String): Flow<AppResult<MediaItem?>> = flow {
+        // Same once-per-process sweep trigger as observeLibrary (a restored
+        // detail entry can be the first collector after process death).
+        cleanupStaleTempFilesOnce()
+        val retryAttempts = AtomicLong(0)
+        emitAll(
+            dao.observeById(id)
+                .map { entity ->
+                    // Corrupt row for this id: quarantine to "gone" exactly
+                    // like observeLibrary skips corrupt rows, with a log.
+                    Result.Success<MediaItem?>(entity?.toDomainOrNull())
+                }
+                .onEach { retryAttempts.set(0) }
+                .retryWhen { cause, _ ->
+                    if (cause is CancellationException || cause is Error) throw cause
+                    val attempt = retryAttempts.get()
+                    if (attempt >= MAX_OBSERVE_RETRIES) {
+                        false
+                    } else {
+                        retryAttempts.incrementAndGet()
+                        logger?.warn(
+                            TAG,
+                            "Retrying media item observation (attempt ${attempt + 1}) " +
+                                "after ${cause.javaClass.simpleName}",
+                        )
+                        delay(OBSERVE_RETRY_BASE_DELAY_MS * (1L shl attempt.toInt()) + attempt * 13)
+                        true
+                    }
+                }
+                .catch { t ->
+                    if (t is CancellationException || t is Error) throw t
+                    logger?.error(TAG, "Failed to observe media item", t)
                     emit(Result.Failure(mediaError("ERR_MEDIA_OBSERVE_FAILED", t)))
                 },
         )
@@ -124,8 +169,11 @@ class MediaRepositoryImpl(
     ): AppResult<MediaItem> = withContext(dispatchers.io) {
         val stream = try {
             openStream()
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Error) {
+            throw t
+        } catch (t: Exception) {
             logger?.warn(TAG, "Opening picked stream failed", t)
             null
         } ?: return@withContext Result.Failure(
@@ -154,7 +202,11 @@ class MediaRepositoryImpl(
             // it best-effort before propagating (mirrors CapturePhotoUseCase).
             deletePromotedFileQuietly(stored.ref)
             throw t
-        } catch (t: Throwable) {
+        } catch (t: Error) {
+            // Errors propagate per the kernel contract, after cleanup.
+            deletePromotedFileQuietly(stored.ref)
+            throw t
+        } catch (t: Exception) {
             deletePromotedFileQuietly(stored.ref)
             return@withContext Result.Failure(mediaError("ERR_MEDIA_REGISTER_FAILED", t))
         }
@@ -250,15 +302,37 @@ class MediaRepositoryImpl(
                     // The insert may have committed just before cancellation
                     // landed: roll the row back so no row is left pointing
                     // at a file the caller deletes during its cleanup.
+                    // Bounded retry: a single best-effort attempt that fails
+                    // (DB locked) would leave that dangling row behind; if
+                    // every attempt fails the startup sweep reconciles
+                    // rows whose files no longer exist.
                     insertedId?.let { id ->
                         withContext(NonCancellable) {
-                            runCatching { dao.deleteById(id) }
-                                .onFailure { t ->
+                            var rolledBack = false
+                            var rollbackAttempt = 0
+                            while (!rolledBack && rollbackAttempt < MAX_ROLLBACK_ATTEMPTS) {
+                                try {
+                                    dao.deleteById(id)
+                                    rolledBack = true
+                                } catch (t: Exception) {
+                                    rollbackAttempt++
                                     logger?.warn(
                                         TAG,
-                                        "Register rollback delete failed: ${t.javaClass.simpleName}",
+                                        "Register rollback delete failed " +
+                                            "(attempt $rollbackAttempt): ${t.javaClass.simpleName}",
                                     )
+                                    if (rollbackAttempt < MAX_ROLLBACK_ATTEMPTS) {
+                                        delay(ROLLBACK_BASE_DELAY_MS * (1L shl rollbackAttempt))
+                                    }
                                 }
+                            }
+                            if (!rolledBack) {
+                                logger?.error(
+                                    TAG,
+                                    "Register rollback exhausted; row $id may dangle " +
+                                        "until the next startup sweep",
+                                )
+                            }
                         }
                     }
                     throw t
@@ -267,46 +341,91 @@ class MediaRepositoryImpl(
         }
 
     private suspend fun cleanupStaleTempFilesOnce() {
-        if (!tempCleaned.compareAndSet(false, true)) return
-
+        if (sweepCompleted) return
+        // Serialize sweeps: concurrent collectors await the in-flight one
+        // (Mutex lock suspends) and only the lock holder decides completion.
+        // A cancelled/failed sweep leaves sweepCompleted=false, so the next
+        // collector to acquire the mutex re-runs it — no lost orphans, no
+        // unconditional-reset clobbering of a concurrent winner.
+        sweepMutex.lock()
         try {
-            // 1) Stale temp captures from crashes/cancellations. A Failure
-            //    result (not just a thrown exception) must not consume the
-            //    once-flag: reset it so a later collection retries.
+            if (sweepCompleted) return
+            if (runSweep()) sweepCompleted = true
+        } finally {
+            sweepMutex.unlock()
+        }
+    }
+
+    /**
+     * One startup sweep. Returns true only when every phase fully succeeded
+     * (the once-flag may then be consumed); false means a later collection
+     * must retry. Cancellation propagates (completed=false); Errors too.
+     */
+    private suspend fun runSweep(): Boolean {
+        var success = true
+
+        // 1) Stale temp captures from crashes/cancellations. A Failure
+        //    RESULT (not just a thrown exception) also fails the sweep.
+        try {
             val staleBefore = clock.now().minusSeconds(TEMP_MAX_AGE_SECONDS)
             val tempResult = fileStore.cleanupTempFiles(staleBefore)
             if (tempResult is Result.Failure) {
                 logger?.warn(TAG, "Temp cleanup failed: ${tempResult.error.code}")
-                tempCleaned.set(false)
+                success = false
             }
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Exception) {
+            logger?.warn(TAG, "Temp cleanup threw: ${t.javaClass.simpleName}")
+            success = false
+        }
 
-            // 2) Orphan sweep: permanent files with no *valid* metadata row
-            //    (e.g. a delete that removed the row but failed on the file,
-            //    or a quarantined corrupt row whose file now lingers). Best
-            //    effort — failures are logged, never surfaced to the library.
-            //
-            //    The whole snapshot+delete runs under [mutationMutex]:
-            //    register() inserts under the same mutex, so no new row can
-            //    land between the refs snapshot and the deletes (the old
-            //    re-read-before-delete still had that TOCTOU window). The
-            //    file store's 60 s grace period remains as a second guard.
-            mutationMutex.withLock {
-                when (val listed = fileStore.listMediaRefs()) {
-                    is Result.Failure -> {
-                        logger?.warn(TAG, "Orphan sweep listing failed: ${listed.error.code}")
-                        tempCleaned.set(false)
+        // 2) Orphan sweep + dangling-row reconciliation. Best effort —
+        //    failures are logged, never surfaced to the library.
+        //
+        //    The whole snapshot+delete runs under [mutationMutex]:
+        //    register() inserts under the same mutex, so no new row can
+        //    land between the refs snapshot and the deletes (the old
+        //    re-read-before-delete still had that TOCTOU window). The
+        //    file store's 60 s grace period remains as a second guard.
+        mutationMutex.withLock {
+            val listed = try {
+                fileStore.listMediaRefs()
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Exception) {
+                logger?.warn(TAG, "Orphan sweep listing threw: ${t.javaClass.simpleName}")
+                success = false
+                null
+            }
+            when (listed) {
+                null -> Unit // already logged + marked failed above
+                is Result.Failure -> {
+                    logger?.warn(TAG, "Orphan sweep listing failed: ${listed.error.code}")
+                    success = false
+                }
+                is Result.Success -> {
+                    val entities = try {
+                        dao.selectAllOldestFirst()
+                    } catch (t: CancellationException) {
+                        throw t
+                    } catch (t: Exception) {
+                        logger?.warn(TAG, "Orphan sweep row snapshot threw: ${t.javaClass.simpleName}")
+                        success = false
+                        null
                     }
-                    is Result.Success -> {
-                        val knownRefs = dao.selectAllOldestFirst()
-                            .mapNotNull { entity -> runCatching { entity.toDomain() }.getOrNull()?.ref }
-                            .toSet()
-                        var anyDeleteFailed = false
+                    if (entities != null) {
+                        val valid = entities.mapNotNull { entity ->
+                            entity.toDomainOrNull()?.let { entity to it }
+                        }
+                        val knownRefs = valid.map { it.second.ref }.toSet()
+                        val listedRefs = listed.value.toSet()
                         for (ref in listed.value) {
                             if (ref in knownRefs) continue
                             try {
                                 val deleted = withContext(NonCancellable) { fileStore.delete(ref) }
                                 if (deleted is Result.Failure) {
-                                    anyDeleteFailed = true
+                                    success = false
                                     logger?.warn(
                                         TAG,
                                         "Orphan sweep delete failed: ${deleted.error.code}",
@@ -314,30 +433,46 @@ class MediaRepositoryImpl(
                                 }
                             } catch (t: CancellationException) {
                                 throw t
-                            } catch (t: Throwable) {
-                                anyDeleteFailed = true
+                            } catch (t: Exception) {
+                                success = false
                                 logger?.warn(
                                     TAG,
                                     "Orphan sweep delete threw: ${t.javaClass.simpleName}",
                                 )
                             }
                         }
-                        if (anyDeleteFailed) tempCleaned.set(false)
+                        // Reconcile the mirror image: a valid row older than
+                        // the grace period whose file is absent from the
+                        // (grace-filtered) listing is dangling — e.g. a
+                        // register rollback that exhausted its retries while
+                        // the caller deleted the file. Its file, had it
+                        // existed, would necessarily have been listed (file
+                        // mtime <= row time < cutoff), so absence = missing.
+                        val graceCutoff = clock.now().toEpochMilli() - ORPHAN_GRACE_MS
+                        for ((entity, item) in valid) {
+                            if (entity.createdAtEpochMs >= graceCutoff) continue
+                            if (item.ref in listedRefs) continue
+                            try {
+                                dao.deleteById(entity.id)
+                                logger?.warn(
+                                    TAG,
+                                    "Removed dangling media row ${entity.id} (file missing)",
+                                )
+                            } catch (t: CancellationException) {
+                                throw t
+                            } catch (t: Exception) {
+                                success = false
+                                logger?.warn(
+                                    TAG,
+                                    "Dangling-row reconcile failed: ${t.javaClass.simpleName}",
+                                )
+                            }
+                        }
                     }
                 }
             }
-        } catch (t: CancellationException) {
-            // The first collector was cancelled mid-sweep: do not consume the
-            // once-per-process flag, or the sweep would never run again in
-            // this process and orphans would leak until process restart.
-            tempCleaned.set(false)
-            throw t
-        } catch (t: Throwable) {
-            // Let a later collection retry the sweep instead of leaking
-            // orphans until the next process start.
-            tempCleaned.set(false)
-            logger?.warn(TAG, "Orphan sweep failed: ${t.javaClass.simpleName}")
         }
+        return success
     }
 
     /**
@@ -355,7 +490,11 @@ class MediaRepositoryImpl(
                     "$operation removed row but file cleanup failed: ${deleted.error.code}",
                 )
             }
-        } catch (t: Throwable) {
+        } catch (t: Error) {
+            // Errors propagate per the kernel contract (logged first).
+            logger?.error(TAG, "$operation file cleanup threw Error: ${t.javaClass.simpleName}", t)
+            throw t
+        } catch (t: Exception) {
             logger?.warn(TAG, "$operation file cleanup threw: ${t.javaClass.simpleName}")
         }
     }
@@ -367,9 +506,24 @@ class MediaRepositoryImpl(
             if (deleted is Result.Failure) {
                 logger?.warn(TAG, "Promoted-file cleanup failed: ${deleted.error.code}")
             }
-        } catch (t: Throwable) {
+        } catch (t: Error) {
+            logger?.error(TAG, "Promoted-file cleanup threw Error: ${t.javaClass.simpleName}", t)
+            throw t
+        } catch (t: Exception) {
             logger?.warn(TAG, "Promoted-file cleanup threw: ${t.javaClass.simpleName}")
         }
+    }
+
+    /**
+     * Maps a row or returns null (quarantine) for corrupt rows. Only
+     * [Exception]s quarantine — an [Error] (OOM etc.) propagates instead of
+     * being misread as a corrupt row.
+     */
+    private fun MediaEntity.toDomainOrNull(): MediaItem? = try {
+        toDomain()
+    } catch (t: Exception) {
+        logger?.warn(TAG, "Skipping corrupt media row $id: ${t.javaClass.simpleName}")
+        null
     }
 
     private fun MediaEntity.toDomain(): MediaItem = MediaItem(
@@ -412,5 +566,11 @@ class MediaRepositoryImpl(
         const val TEMP_MAX_AGE_SECONDS = 60 * 60L
         const val MAX_OBSERVE_RETRIES = 3L
         const val OBSERVE_RETRY_BASE_DELAY_MS = 100L
+        const val MAX_ROLLBACK_ATTEMPTS = 3
+        const val ROLLBACK_BASE_DELAY_MS = 100L
+
+        /** Mirrors AppFileStore's orphan grace: rows younger than this are
+         *  never reconciled as dangling (their file may be unlisted). */
+        const val ORPHAN_GRACE_MS = 60_000L
     }
 }

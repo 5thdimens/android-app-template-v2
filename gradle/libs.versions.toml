@@ -19,6 +19,11 @@ ksp = "2.3.15"
 kotlinxSerialization = "1.13.0"
 junit = "4.13.2"
 androidxJunit = "1.3.0"
+# Runner family version (androidx.test:runner/core/monitor move together).
+# Declared explicitly: ext:junit no longer brings runner transitively, and
+# without it the declared AndroidJUnitRunner is missing from library test
+# APKs (instrumentation crashes at startup — and AGP still reports success).
+androidxTestRunner = "1.7.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -67,6 +72,7 @@ androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-
 # Tests
 junit4 = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxJunit" }
+androidx-test-runner = { group = "androidx.test", name = "runner", version.ref = "androidxTestRunner" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -153,6 +153,16 @@ fun MediaDetailScreen(
                         .padding(spacing.md),
                     verticalArrangement = Arrangement.spacedBy(spacing.md),
                 ) {
+                    if (state.loadFailed) {
+                        // Retained item stays visible; surface the stale-load
+                        // failure + retry instead of only a transient snackbar.
+                        AppErrorCard(
+                            message = stringResource(R.string.media_load_error),
+                            onRetry = viewModel::retry,
+                            retryLabel = stringResource(R.string.media_retry),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     AppImage(
                         model = File(item.ref),
                         contentDescription = stringResource(R.string.media_photo_description),

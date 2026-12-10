@@ -177,11 +177,23 @@ fun MediaHomeScreen(
                 state.isLoading && state.items.isEmpty() -> AppLoadingState(modifier = Modifier.weight(1f))
                 // A transient observation failure must not hide an already
                 // loaded grid (mirrors the detail screen retaining its item).
-                state.items.isNotEmpty() -> MediaGrid(
-                    items = state.items,
-                    onOpenDetail = onOpenDetail,
-                    modifier = Modifier.weight(1f),
-                )
+                state.items.isNotEmpty() -> Column(modifier = Modifier.weight(1f)) {
+                    // Retained grid stays visible on a load failure, but the
+                    // failure must not be silent: banner + retry above it.
+                    if (state.loadFailed) {
+                        AppErrorCard(
+                            message = stringResource(R.string.media_load_error),
+                            onRetry = viewModel::retry,
+                            retryLabel = stringResource(R.string.media_retry),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    MediaGrid(
+                        items = state.items,
+                        onOpenDetail = onOpenDetail,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 state.loadFailed -> AppErrorCard(
                     message = stringResource(R.string.media_load_error),
                     onRetry = viewModel::retry,

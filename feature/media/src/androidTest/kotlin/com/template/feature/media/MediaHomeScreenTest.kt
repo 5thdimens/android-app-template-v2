@@ -23,6 +23,9 @@ private class EmptyRepo : MediaRepositoryPort {
     override fun observeLibrary(): Flow<AppResult<List<MediaItem>>> =
         MutableStateFlow(Result.Success(emptyList()))
 
+    override fun observeById(id: String): Flow<AppResult<MediaItem?>> =
+        MutableStateFlow(Result.Success(null))
+
     override suspend fun getById(id: String): AppResult<MediaItem> = Result.Failure(
         com.template.core.foundation.error.AppError.Business(
             code = "ERR_MEDIA_NOT_FOUND",

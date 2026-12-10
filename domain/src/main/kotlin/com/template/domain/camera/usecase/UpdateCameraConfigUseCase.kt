@@ -11,6 +11,8 @@ import com.template.domain.camera.port.CameraPreferencesPort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -22,20 +24,28 @@ import kotlinx.coroutines.withContext
  * silently disagree. If applying to the live camera then fails, the previous
  * persisted config is rolled back (and re-applied best-effort) so persisted
  * and live config are restored to agreement before the failure is reported.
- * Only [CancellationException] propagates; other port throwables become
- * typed failures.
+ * [CancellationException] propagates (after the same rollback — a cancel
+ * landing during apply must not leave persisted ≠ live); [Error]s likewise
+ * roll back and then propagate, per the kernel contract; other port
+ * throwables become typed failures. Invocations are serialized on a mutex:
+ * the read-persist-apply sequence is not atomic across concurrent calls.
  */
 class UpdateCameraConfigUseCase(
     private val cameraPort: CameraPort,
     private val cameraPreferences: CameraPreferencesPort,
     private val logger: Logger = NoOpLogger,
 ) {
-    suspend operator fun invoke(config: CameraConfig): AppResult<Unit> {
+    private val invokeMutex = Mutex()
+
+    suspend operator fun invoke(config: CameraConfig): AppResult<Unit> =
+        invokeMutex.withLock { invokeLocked(config) }
+
+    private suspend fun invokeLocked(config: CameraConfig): AppResult<Unit> {
         val previous = try {
             cameraPreferences.config.first()
         } catch (t: CancellationException) {
             throw t
-        } catch (t: Throwable) {
+        } catch (t: Exception) {
             return Result.Failure(prefsError(t))
         }
 
@@ -43,7 +53,7 @@ class UpdateCameraConfigUseCase(
             cameraPreferences.updateConfig(config)
         } catch (t: CancellationException) {
             throw t
-        } catch (t: Throwable) {
+        } catch (t: Exception) {
             return Result.Failure(prefsError(t))
         }
         if (persisted is Result.Failure) return persisted
@@ -51,8 +61,14 @@ class UpdateCameraConfigUseCase(
         val applied = try {
             cameraPort.updateConfig(config)
         } catch (t: CancellationException) {
+            // Persist already happened: roll back before propagating so the
+            // persisted config never diverges from the live camera.
+            rollbackTo(previous)
             throw t
-        } catch (t: Throwable) {
+        } catch (t: Error) {
+            rollbackTo(previous)
+            throw t
+        } catch (t: Exception) {
             Result.Failure(
                 AppError.System(
                     code = "ERR_CAMERA_CONFIG_APPLY_FAILED",

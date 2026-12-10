@@ -126,8 +126,11 @@ fun CameraScreen(
 
     // While a capture is in flight, system Back is swallowed: leaving now
     // would cancel the shot mid-write and silently lose the photo. The
-    // toolbar back button is likewise disabled in this state.
-    BackHandler(enabled = state.isCapturing) { }
+    // toolbar back button is likewise disabled in this state. Keyed on the
+    // VM's synchronous in-flight flag as well as the port state: during
+    // bind, isCapturing still lags behind the tap.
+    val captureBusy = state.isCapturing || state.isCaptureInFlight
+    BackHandler(enabled = captureBusy) { }
 
     // Clear BEFORE showing, keyed by the failure sequence: rotation or
     // leaving/re-entering can no longer replay a stale snackbar, and two
@@ -155,7 +158,7 @@ fun CameraScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.camera_title)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack, enabled = !state.isCapturing) {
+                    IconButton(onClick = onBack, enabled = !captureBusy) {
                         Icon(
                             imageVector = Icons.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.media_back),
@@ -191,11 +194,18 @@ fun CameraScreen(
                 }
             } else when (val permission = state.permission) {
                 is PermissionState.Granted -> {
-                    CameraPreview(
-                        controller = viewModel.cameraController,
-                        config = state.config,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    // Gate the preview bind on prefsLoaded: binding with the
+                    // state default before the first persisted config arrives
+                    // would briefly bind (and could capture with) the wrong
+                    // lens/flash, then rebind. The empty Box surface shows
+                    // only for the brief first-emission window.
+                    if (state.prefsLoaded) {
+                        CameraPreview(
+                            controller = viewModel.cameraController,
+                            config = state.config,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
 
                     if (state.camera is CameraState.Failed) {
                         // Error-toned scrim: raw text over the live preview
@@ -241,20 +251,23 @@ fun CameraScreen(
                         // would rebind (unbind) the in-flight ImageCapture.
                         TextButton(
                             onClick = viewModel::onCycleFlashClicked,
-                            enabled = state.prefsLoaded && !state.isCapturing,
+                            enabled = state.prefsLoaded && !captureBusy,
                         ) {
                             Text(stringResource(R.string.camera_flash, flashLabel(state.config.flashMode)))
                         }
 
-                        // Disabled only in Failed state, where a capture could
-                        // only fail (flash/lens stay enabled there — flipping
-                        // lens is the recovery path when e.g. the selected lens
-                        // does not exist). While Unbound (binding in progress)
-                        // it stays enabled: capture() itself awaits the bind
-                        // via updateConfig, so an early tap still works.
+                        // Disabled in Failed state, where a capture could only
+                        // fail (flash/lens stay enabled there — flipping lens
+                        // is the recovery path when e.g. the selected lens does
+                        // not exist), and until prefs first emit: before that
+                        // nothing is attached, so a tap could only produce a
+                        // spurious NOT_BOUND (whose Retry then no-ops pre-load).
+                        // While Unbound (binding in progress, prefs loaded) it
+                        // stays enabled: capture() itself awaits the bind.
                         Button(
                             onClick = viewModel::onCaptureClicked,
-                            enabled = !state.isCapturing && state.camera !is CameraState.Failed,
+                            enabled = state.prefsLoaded && !captureBusy &&
+                                state.camera !is CameraState.Failed,
                             // Minimum size only: the label must be able to
                             // GROW at large font scales instead of clipping
                             // inside a fixed square.
@@ -268,7 +281,7 @@ fun CameraScreen(
 
                         TextButton(
                             onClick = viewModel::onFlipLensClicked,
-                            enabled = state.prefsLoaded && !state.isCapturing,
+                            enabled = state.prefsLoaded && !captureBusy,
                         ) {
                             Text(stringResource(R.string.camera_switch_lens))
                         }

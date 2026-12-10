@@ -8,8 +8,8 @@ import kotlinx.coroutines.CancellationException
 
 /**
  * Deletes a library item: metadata row and its private file.
- * Port throwables are contained as typed failures; only
- * [CancellationException] propagates. Returned failures pass through
+ * Port [Exception]s are contained as typed failures; only
+ * [CancellationException] (and [Error]s) propagate. Returned failures pass through
  * unchanged (code/user-facing key preserved).
  */
 class DeleteMediaUseCase(
@@ -19,7 +19,7 @@ class DeleteMediaUseCase(
         mediaRepository.delete(id)
     } catch (t: CancellationException) {
         throw t
-    } catch (t: Throwable) {
+    } catch (t: Exception) {
         Result.Failure(
             AppError.System(
                 code = "ERR_MEDIA_DELETE_FAILED",

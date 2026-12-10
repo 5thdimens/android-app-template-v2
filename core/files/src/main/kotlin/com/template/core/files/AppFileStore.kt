@@ -13,6 +13,7 @@ import com.template.core.foundation.time.Clock
 import com.template.domain.media.model.StoredFile
 import com.template.domain.media.port.FileStorePort
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -60,8 +61,20 @@ class AppFileStore(
     // Created lazily on first use: every public operation already runs on the
     // IO dispatcher, so directory creation never happens on the main thread
     // that typically constructs this singleton (Koin resolution).
-    private val mediaDir: File by lazy { File(privateRoot, MEDIA_DIR).apply { mkdirs() } }
-    private val tmpDir: File by lazy { File(privateRoot, TMP_DIR).apply { mkdirs() } }
+    // mkdirs() results are verified: a silently non-created directory would
+    // surface later as inexplicable empty listings / failed writes.
+    private val mediaDir: File by lazy {
+        File(privateRoot, MEDIA_DIR).apply {
+            mkdirs()
+            check(isDirectory) { "Cannot create media directory" }
+        }
+    }
+    private val tmpDir: File by lazy {
+        File(privateRoot, TMP_DIR).apply {
+            mkdirs()
+            check(isDirectory) { "Cannot create temp directory" }
+        }
+    }
 
     override suspend fun saveImageStream(
         input: InputStream,
@@ -79,9 +92,15 @@ class AppFileStore(
                 // run the copy inside a cancellable continuation whose hook
                 // closes the source, unblocking a wedged read promptly; the
                 // loop also re-checks activity between reads. The partial
-                // temp file is removed on every failure path below.
+                // temp file is removed on every failure path below. The
+                // close runs on its own daemon thread: it can block, and
+                // the cancelling thread must not wait for it.
                 suspendCancellableCoroutine<Unit> { continuation ->
-                    continuation.invokeOnCancellation { runCatching { input.close() } }
+                    continuation.invokeOnCancellation {
+                        Thread { runCatching { input.close() } }
+                            .apply { isDaemon = true; name = "ImportStreamClose" }
+                            .start()
+                    }
                     try {
                         temp.outputStream().use { out ->
                             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -107,6 +126,10 @@ class AppFileStore(
                 throw t
             }
 
+            // Blocking validation does not observe cancellation between
+            // steps: re-check before promoting (a cancel here discards the
+            // temp via the caller's sweep) and again right after (below).
+            currentCoroutineContext().ensureActive()
             val info = readImageInfo(temp)
                 ?: run {
                     temp.delete()
@@ -116,6 +139,15 @@ class AppFileStore(
                 promote(temp, info.mimeType)
             } catch (t: Throwable) {
                 temp.delete()
+                throw t
+            }
+            // Cancelled during decode/promote: execution reached completion
+            // anyway, but the result is discarded — remove the promoted dest
+            // (callers only know the temp ref, which no longer exists).
+            try {
+                currentCoroutineContext().ensureActive()
+            } catch (t: CancellationException) {
+                promoted.delete()
                 throw t
             }
             StoredFile(
@@ -132,7 +164,7 @@ class AppFileStore(
         withContext(dispatchers.io) {
             runCatchingAppErrorAsync(errorFactory = ::filesError) {
                 val temp = File(tmpDir, "capture_${UUID.randomUUID()}.tmp")
-                temp.createNewFile()
+                check(temp.createNewFile()) { "Cannot create temp capture file" }
                 temp.absolutePath
             }
         }
@@ -159,7 +191,17 @@ class AppFileStore(
                 // would register a permanently broken library item. The
                 // temp file is left for the caller to delete on Failure.
                 val info = readImageInfo(temp) ?: throw NotAnImageException()
+                // Same cancel-after-promote protocol as saveImageStream: the
+                // caller (camera) only knows the temp ref, so a dest promoted
+                // into a discarded result must be removed here.
+                currentCoroutineContext().ensureActive()
                 val promoted = promote(temp, info.mimeType)
+                try {
+                    currentCoroutineContext().ensureActive()
+                } catch (t: CancellationException) {
+                    promoted.delete()
+                    throw t
+                }
                 StoredFile(
                     ref = promoted.absolutePath,
                     mimeType = info.mimeType,
@@ -181,9 +223,21 @@ class AppFileStore(
                     // Refused (outside media/tmp, incl. symlink escapes):
                     // the file deliberately survives. Logged without the
                     // path (only the bare file name is safe to record).
+                    // Idempotent Success: the refusal is the contract.
                     logger?.warn(TAG, "Refusing delete outside media/tmp: ${File(ref).name}")
-                } else if (target.isFile && !target.delete()) {
+                } else if (!target.exists()) {
+                    // Already gone: idempotent Success.
+                } else if (!target.isFile) {
+                    // Inside media/tmp but not a file (a directory ref):
+                    // never delete recursively — surface as Failure so the
+                    // caller's sweep/retry logic does not read it as healed.
+                    throw IllegalStateException("Refusing to delete non-file ref: ${target.name}")
+                } else if (!target.delete()) {
+                    // A real file we were asked to remove but could not:
+                    // Failure, not masked Success — callers (orphan sweep)
+                    // retry on Failure instead of consuming their retry flag.
                     logger?.warn(TAG, "Delete returned false for media/tmp file: ${target.name}")
+                    throw IllegalStateException("Delete failed for media/tmp file: ${target.name}")
                 }
                 Unit
             }
@@ -196,19 +250,29 @@ class AppFileStore(
                 // not been inserted yet must never look like an orphan to a
                 // concurrent repository sweep.
                 val cutoff = clock.now().toEpochMilli() - ORPHAN_GRACE_MS
-                mediaDir.listFiles()
-                    ?.filter { it.isFile && it.lastModified() < cutoff }
-                    ?.map { it.absolutePath }
-                    ?: emptyList()
+                // listFiles()==null is an IO failure, not "no orphans":
+                // masking it as an empty success would consume the sweep's
+                // retry flag while orphans leak process after process.
+                val files = mediaDir.listFiles()
+                    ?: throw IllegalStateException("Cannot list media directory")
+                files
+                    .filter { it.isFile && it.lastModified() < cutoff }
+                    .map { it.absolutePath }
             }
         }
 
     override suspend fun cleanupTempFiles(olderThan: Instant): AppResult<Unit> =
         withContext(dispatchers.io) {
             runCatchingAppErrorAsync(errorFactory = ::filesError) {
-                tmpDir.listFiles()?.forEach { file ->
-                    if (file.lastModified() < olderThan.toEpochMilli() && !file.delete()) {
+                val files = tmpDir.listFiles()
+                    ?: throw IllegalStateException("Cannot list temp directory")
+                for (file in files) {
+                    if (file.lastModified() >= olderThan.toEpochMilli()) continue
+                    if (file.isFile && !file.delete()) {
+                        // Genuine stale file we could not remove: Failure so
+                        // the repository sweep retries on a later collection.
                         logger?.warn(TAG, "Stale temp delete returned false: ${file.name}")
+                        throw IllegalStateException("Stale temp delete failed: ${file.name}")
                     }
                 }
                 Unit
@@ -244,8 +308,14 @@ class AppFileStore(
         }
         // Measure the orphan grace from *promotion* time, not from when the
         // temp bytes were written (a slow encode could otherwise make a
-        // just-promoted file look sweepable before its row lands).
-        dest.setLastModified(clock.now().toEpochMilli())
+        // just-promoted file look sweepable before its row lands). If the
+        // timestamp cannot be set, fail the promotion (deleting dest): an
+        // old mtime would make this file look sweepable while its row
+        // insert is still in flight.
+        if (!dest.setLastModified(clock.now().toEpochMilli())) {
+            runCatching { dest.delete() }
+            throw IllegalStateException("Cannot set promotion timestamp")
+        }
         return dest
     }
 
@@ -301,7 +371,10 @@ class AppFileStore(
         val mime = bounds.outMimeType ?: "image/jpeg"
         var width = bounds.outWidth
         var height = bounds.outHeight
-        runCatching {
+        // Exception-only containment: an Error (OOM) parsing crafted EXIF
+        // must propagate per the kernel contract, not silently report
+        // un-swapped dimensions.
+        try {
             val exif = ExifInterface(file)
             val orientation = exif.getAttributeInt(
                 ExifInterface.TAG_ORIENTATION,
@@ -316,6 +389,8 @@ class AppFileStore(
                 width = height
                 height = swap
             }
+        } catch (t: Exception) {
+            // EXIF unreadable: report un-swapped dimensions (best effort).
         }
         return ImageInfo(mime, width, height)
     }
@@ -367,5 +442,6 @@ class AppFileStore(
 
         /** Files younger than this are never reported as sweepable orphans. */
         const val ORPHAN_GRACE_MS = 60_000L
+
     }
 }

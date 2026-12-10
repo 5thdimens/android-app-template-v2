@@ -19,8 +19,9 @@ import java.io.InputStream
  * copied into private app storage — the original stays in the user's gallery
  * and is never modified or referenced afterwards.
  *
- * Port throwables are contained: only [CancellationException] propagates;
- * anything else becomes a typed [AppResult.Failure]. A failed prune never
+ * Port throwables are contained: [CancellationException] and [Error]s
+ * propagate (kernel contract); other [Exception]s become a typed
+ * [AppResult.Failure]. A failed prune never
  * fails a successful import (logged instead), and the just-imported item is
  * sacred during pruning.
  */
@@ -47,7 +48,7 @@ class ImportPickedImageUseCase(
             mediaRepository.importPicked(openStream, mimeType)
         } catch (t: CancellationException) {
             throw t
-        } catch (t: Throwable) {
+        } catch (t: Exception) {
             return Result.Failure(
                 AppError.System(
                     code = "ERR_MEDIA_IMPORT_FAILED",
@@ -72,7 +73,7 @@ class ImportPickedImageUseCase(
                 }
             } catch (t: CancellationException) {
                 throw t
-            } catch (t: Throwable) {
+            } catch (t: Exception) {
                 logger.warn(TAG, "Prune after import threw: ${t.javaClass.simpleName}")
             }
         }

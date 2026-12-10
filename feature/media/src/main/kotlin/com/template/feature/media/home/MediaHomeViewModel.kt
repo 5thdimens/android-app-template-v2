@@ -7,6 +7,7 @@ import com.template.domain.media.model.MediaItem
 import com.template.domain.media.usecase.ImportPickedImageUseCase
 import com.template.domain.media.usecase.ObserveMediaLibraryUseCase
 import com.template.feature.media.common.userFacingKeyOrGeneric
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -65,7 +66,13 @@ class MediaHomeViewModel(
             try {
                 _state.update { it.copy(isImporting = true, errorKey = null) }
                 when (val result = importPickedImage(openStream, mimeType)) {
-                    is Result.Success -> _state.update { it.copy(isImporting = false) }
+                    is Result.Success -> {
+                        _state.update { it.copy(isImporting = false) }
+                        // If observation terminated after a load failure, a
+                        // successful import must restart it — otherwise the
+                        // new item never appears until manual retry.
+                        if (observeJob?.isActive != true) startObserving()
+                    }
                     is Result.Failure -> _state.update {
                         it.copy(
                             isImporting = false,
@@ -85,17 +92,31 @@ class MediaHomeViewModel(
     }
 
     private fun startObserving() {
-        observeJob?.cancel()
+        val previous = observeJob
+        // Cancel synchronously BEFORE launch, join inside (see CameraVM):
+        // requesting the cancel from within the new job lets rapid retries
+        // orphan a collector.
+        previous?.cancel()
         observeJob = viewModelScope.launch {
-            observeLibrary().collect { result ->
-                when (result) {
-                    is Result.Success -> _state.update {
-                        it.copy(isLoading = false, items = result.value, loadFailed = false)
-                    }
-                    is Result.Failure -> _state.update {
-                        it.copy(isLoading = false, loadFailed = true)
+            previous?.join()
+            try {
+                observeLibrary().collect { result ->
+                    when (result) {
+                        is Result.Success -> _state.update {
+                            it.copy(isLoading = false, items = result.value, loadFailed = false)
+                        }
+                        is Result.Failure -> _state.update {
+                            it.copy(isLoading = false, loadFailed = true)
+                        }
                     }
                 }
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Exception) {
+                // A throwing flow (not a Failure emission) must surface as a
+                // retryable load failure, not kill the collector silently
+                // with the UI stuck in loading.
+                _state.update { it.copy(isLoading = false, loadFailed = true) }
             }
         }
     }

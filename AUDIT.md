@@ -433,3 +433,220 @@ askable purpose, DataStore corruption recovery, Photo Picker valid import
 process-death persistence, privacy (`0600` private files, no public
 `/sdcard/Android/media/com.template.app`). Minified release APK additionally
 driven end-to-end on device (capture/detail/force-stop/delete).
+
+## Sixth-pass audit — Dec 9, 2026 (ViewModel resources + SDK + false-green fix)
+
+Fresh pass focused on ViewModel/resource lifecycle and build honesty, plus
+`targetSdk` 37 → **36** (`compileSdk` stays 37/minor 1: only android-37
+platforms are installed on this host, and compile ≥ target needs no new
+platform download).
+
+### P2 — fixed
+
+1. **Camera retry-bind overwrote saved config**: `onRetryBindClicked()` had
+   no `prefsLoaded` guard (flip/flash did), so a retry before the first
+   DataStore emission persisted the DEFAULT config over the user's saved
+   lens/flash. Guarded; `CameraPreview` is also no longer composed until
+   prefs first emit (no wrong-lens bind/flicker window).
+2. **Prefs collector could die permanently**: the DataStore `catch` emitted
+   defaults once and *completed*, freezing UI config updates. The flow now
+   retries transient read failures (3×, backoff) before degrading; the VM
+   collectors (prefs + `cameraPort.state`) additionally restart with backoff
+   and surface failures as state instead of escaping/freezing. Successful
+   config applies now update UI state directly instead of relying solely on
+   the prefs echo.
+3. **Un-conflated event queues**: every flip/resume launched a new
+   mutex-queued persist/check. Config applies now run through a single
+   `Channel.CONFLATED` worker (taps already compose onto
+   `lastRequestedConfig`, so skipping intermediates loses nothing);
+   permission refreshes coalesce into at most one follow-up pass.
+4. **Detail observed the whole library** (deferred since pass 2): new
+   `observeById` port + DAO `Flow<MediaEntity?>` + `ObserveMediaByIdUseCase`;
+   the detail VM maps one row per emission. Corrupt rows quarantine to
+   "gone" exactly like the library path; deleted latch unchanged.
+5. **Permission prefs main-thread race**: the IO warm-up was fire-and-forget,
+   so a fast first `check()` could still block Main on first-load disk IO.
+   `checkLocked` now awaits the prefs load on IO before the Main query.
+
+### False-green device suites — fixed (important)
+
+Library connected suites (`:core:files`, `:core:persistence`, `:data`,
+`:core:camera`) were **not actually running**: their test APKs miss
+`androidx.test:runner` (previously supplied transitively via espresso,
+pruned in pass 5), so instrumentation crashed at startup
+(`ClassNotFoundException: AndroidJUnitRunner`) — while AGP still reported
+BUILD SUCCESSFUL with a synthetic `testRunFailed` XML. Declared
+`androidx.test:runner:1.7.0` explicitly in all six library modules and
+re-verified by **result-XML counts**, not exit codes. Lesson recorded:
+always parse the connected-test XMLs; a green Gradle exit alone is not
+evidence. (Pass-5's table likely reflected cached/stale APK results.)
+
+### P3 — fixed
+
+Retry restarts now `cancelAndJoin` the old collector first (all 3 VMs);
+`AndroidCameraController` is `Closeable` (cancels scope, shuts down a
+named daemon executor thread, guards the cancellation-hook `execute`,
+idempotent; production singleton still process-lifetime by design) with a
+device test; `AndroidPermissionPort`'s warm-up scope is owned and cancelled
+by `close()`; home/detail show a persistent load-failed banner + Retry
+above retained content instead of failing silently; domain port containment
+narrowed from `catch (Throwable)` to `catch (Exception)` (Errors propagate,
+matching the foundation contract; guarded cleanup blocks still catch all);
+E2E waits for the Capture node (permission resolution is IO-async now, which
+Compose idle sync doesn't track); VM-clear tests prove all collectors cancel
+on `ViewModelStore.clear()`.
+
+Verification: JVM suites **74/74** (foundation 9, domain 22, permissions 5,
+camera 3, data 14, feature 21 — 10 new); `verifyModuleDag` OK; `lintDebug`
+clean; `:app:assembleDebug` + signed `:app:assembleRelease` (R8) succeed.
+On-device (SM-A015F, verified via XMLs): `:core:camera` 1/1 (new close
+test), `:core:files` 12/12, `:core:persistence` 5/5, `:data` 6/6,
+`:feature:media` 1/1, `:app` E2E 1/1. Manual matrix on the minified
+release APK: landscape capture (3264×2448) → detail → force-stop →
+relaunch persistence; camera open/close ×3 PSS flat (~62 MB closed /
+~68 MB open, no growth trend); permission deny×1 → rationale screen →
+system dialog → denied screen; re-grant + resume → live preview; corrupted
+DataStore prefs → defaults rendered, capture OK, file replaced. Host VM:
+single Gradle invocation per gate, daemon stopped between heavy gates
+(5.7 GiB RAM; ~3.8 GiB available after `--stop`).
+
+## Seventh-pass audit — Dec 10, 2026 (review of the uncommitted sixth pass)
+
+The sixth pass was still uncommitted, so this pass reviewed its diff
+line-by-line against its own `AUDIT.md` claims (three independent angles:
+ViewModel lifecycle, sixth-pass diff, data/camera/files concurrency) and
+fixed everything found — including bugs in pre-sixth-pass code the earlier
+passes had missed. Corrections to sixth-pass claims, up front:
+
+* **Claim #5 was false**: "touching `prefs` on IO" only constructs
+  `SharedPreferencesImpl`; the disk load is awaited by the first KEY READ,
+  which still ran on Main. Fixed for real: `checkLocked` performs a key read
+  on IO before the Main query (same in the warm-up launch).
+* **"All six library modules" missed the seventh**: `:feature:media` (and
+  `:app`) still relied on transitive espresso for the test runner. Runner
+  now declared explicitly in both; there are seven Android library modules.
+* **E2E wait claim was insufficient**: waiting for the Capture node does not
+  prove prefs loaded/attached. Capture is now disabled until `prefsLoaded`
+  (mirroring flip/flash) and the E2E waits for an *enabled* Flash button.
+
+### P1/P2 — fixed
+
+1. **Detach could clobber a newer attach** (`AndroidCameraController`):
+   identity/generation were checked, then the code suspended in
+   `cameraProvider()` while `attach()` (off-mutex) replaced view/owner;
+   the resumed detach nulled the new attach → dead preview. Identity is
+   now re-validated after every provider suspension in both detach and
+   bind; capture's bind-if-needed and `maybeRebindAfterCapture` are
+   identity-aware (view+owner, not config-only), closing the lost-bind
+   race where a same-config re-attach was silently dropped.
+2. **Conflated config worker clobbered newer taps** (`CameraViewModel`):
+   failure unconditionally overwrote `lastRequestedConfig`; success/UI
+   state could regress to an intermediate or unapplied config (which the
+   preview effect then bound directly). Now `lastAppliedConfig` (persisted
+   + applied truth) is tracked separately: UI shows applied-only, rollback
+   happens only when the failed config is still the latest request, and
+   prefs echoes never move UI state after a user request. The worker also
+   gained a per-item guard (an escaping Exception can no longer orphan the
+   channel), plus `trySend` semantics unchanged. Deterministic tap-tap-fail
+   and tap-tap-succeed JVM tests added.
+3. **Monotonic `retryWhen` counters froze long-lived collectors**
+   (repository ×2, DataStore, permission use case): attempts are now reset
+   on every successful emission (per-collection `AtomicLong` + `onEach`),
+   with jittered backoff. The DataStore source also gained a `Logger`
+   (retry + terminal-degrade are now visible instead of silent defaults).
+   Regression tests: failures interspersed with successes no longer
+   terminate the flow. Camera VM collector loops: capped exponential
+   backoff (500 ms → 5 s), reset on emission, identical failures surfaced
+   once (no 500 ms snackbar spam).
+4. **`close()` was not terminal** (camera controller + permission port):
+   both now CAS-idempotent, gate attach/updateConfig/check/record on the
+   closed flag (typed failures), the controller unbinds + clears
+   binding/state synchronously, and the permission port can no longer leak
+   a destroyed Activity via an in-flight lifecycle callback racing close
+   (lock-guarded ref + cleared on destroy). Production singletons are still
+   never closed — this makes the contract real for tests/previews.
+5. **Startup sweep-once flag race** (`MediaRepositoryImpl`): CAS losers
+   skipped a cancelled sweep and unconditional resets could clobber a
+   concurrent winner. Replaced with a `Mutex`-serialized state machine —
+   concurrent collectors await the in-flight sweep; a failed/cancelled
+   sweep is re-run by the next acquirer. The sweep also reconciles the
+   mirror image (rows whose files are missing past the grace period are
+   removed), covering the exhausted-rollback dangling-row case.
+6. **Cancel-after-promote leaks** (`AppFileStore` + callers): blocking
+   decode/promote now `ensureActive()`-checked before and after, with the
+   promoted dest deleted on cancellation (callers only know the temp ref).
+   `promote()` fails (deleting dest) if `setLastModified` fails, instead of
+   silently defeating the orphan grace. Register rollback retries (bounded,
+   backed-off) and logs at error level when exhausted.
+7. **CAMERA capture-in-flight lag**: `isCaptureInFlight` flips synchronously
+   in UI state at tap time; Back/toolbar/Capture/flip/flash all key off it
+   (previously Back during bind cancelled the shot silently). Flip/flash
+   also guard on it at VM level.
+8. **Retry-restart orphaning** (all 3 VMs): cancel is now requested
+   synchronously before launch, `join()` inside (a third rapid retry can
+   no longer orphan the first collector). Home/Detail collectors catch
+   flow escapes as retryable `loadFailed`; Home restarts observation after
+   a successful import if it terminated; Detail's failure branch respects
+   the `deleted` latch; Detail retry no longer blanks retained content.
+9. **Domain hardening**: `UpdateCameraConfigUseCase` rolls back on
+   cancellation AND on `Error` during apply (previously CE bypassed
+   rollback → persisted ≠ live), serializes invocations on a mutex, and
+   KDocs corrected. `CapturePhotoUseCase`/repository register paths clean
+   up then rethrow `Error`s (kernel contract) instead of skipping cleanup
+   or mapping them as business failures. Observe use cases contain
+   synchronously-throwing port *construction* too (`flow{ emitAll }`).
+10. **File-store failure honesty**: delete-of-real-file failures,
+    `listFiles()==null`, and stale-temp delete failures are now typed
+    `Failure`s (sweep retries) instead of masked `Success`es; lazy dirs
+    verify `mkdirs()`; EXIF containment narrowed to `Exception`.
+
+### P3 — fixed / consciously traded
+
+* Permission refresh coalescing: lock-guarded flags with an atomic drain
+  decision (no unstated Main-confinement reliance, no lost pending pass);
+  `recordRequestOutcome` uses `commit=true` (already on IO) so the
+  "requested before" flag survives process death.
+* Permission flows seed asynchronously: first `observe()` creation launches
+  one authoritative check, so observe-without-check no longer sits on the
+  `NotDetermined` seed forever.
+* Camera capture robustness: file-store calls under `bindMutex` are bounded
+  by a 15 s timeout (typed `ERR_CAMERA_FILE_TIMEOUT`); a capture timeout
+  abandons+replaces the wedged single-thread executor and forgets the use
+  cases so the next bind is fresh; provider-future listeners release their
+  continuation on timeout/cancel. A whole-import timeout in
+  `AppFileStore.saveImageStream` was tried and **reverted**: under
+  `runTest` virtual time a 60 s `withTimeout` fires before the real IO copy
+  finishes, and a blocking read cannot be interrupted by coroutine
+  cancellation anyway (residual: a picker stream whose `close()` does not
+  unblock `read()` pins one IO worker until it returns — accepted,
+  documented in code; the cancellation close now runs on a daemon thread so
+  the canceller never blocks).
+* Tests: `observeById` reactive single-collection proof (JVM fake + new
+  instrumented DAO test), VM-clear config-worker quiescence, triple-retry,
+  capture-in-flight synchronicity, home import-restart, detail
+  deleted-latch failure guard, sweep sharing under concurrency, close()-terminality
+  instrumented test.
+
+Verification: JVM suites **87/87** (foundation 9, domain 26, permissions 5,
+camera 3, data 17, feature 27 — 13 new); `verifyModuleDag` OK; `lintDebug`
+clean; `:app:assembleDebug` + signed `:app:assembleRelease` (R8) succeed.
+On-device (SM-A015F, XML-verified): `:core:files` 12/12,
+`:core:persistence` 6/6 (incl. new `observeById` reactivity),
+`:data` 6/6, `:core:camera` 2/2 (incl. close-terminality),
+`:feature:media` 1/1, `:app` E2E 1/1. Manual matrix: flash enabled at
+camera open (prefsLoaded gate); rapid flash/flip/flash taps compose to
+`Flash: Auto`; capture → detail; camera open/close ×3 PSS flat
+(137→145 MB incl. camera pipeline, no growth trend); rapid exit/re-enter ×3
+→ capture still works (detach race surface); truly-corrupted DataStore
+(garbage bytes pushed and copied in) → defaults rendered, capture OK,
+store self-healed and persisted the next write validly; media files
+`-rw-------`; MediaStore count 54→54; nothing under public
+`/sdcard/Android/media`. Minified release APK driven end-to-end on device
+(capture → detail → force-stop → relaunch persistence, thumbnail present).
+
+Deferred (unchanged): R8 stays as-is (verified), HEIC import on API 26–27,
+`:ui-kit` snapshot tests, Detekt/convention plugin, targetSdk-37
+behaviour (no API 36/37 emulator run this pass — host VM has 5.7 GiB RAM
+with swap pressure; physical SM-A015F/API 31 remains the device gate),
+import-stream wedged-read thread abandonment (above), executor replacement
+beyond the timeout path.

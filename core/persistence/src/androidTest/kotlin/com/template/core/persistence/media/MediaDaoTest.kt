@@ -4,8 +4,15 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -111,6 +118,24 @@ class MediaDaoTest {
 
         assertNull(dao.getById("id-1"))
         assertEquals(listOf("id-2"), dao.selectAllRefs().map { dao.getById("id-2")!!.ref.removePrefix("private://media/").removeSuffix(".jpg") })
+    }
+
+    @Test
+    fun observeById_emits_entity_then_null_after_delete_in_one_collection() {
+        // Regression coverage for the detail screen's single-item flow: ONE
+        // collection must reactively emit null when the row is deleted
+        // (Room Flow<MediaEntity?>), not only on re-collection.
+        runBlocking {
+            dao.insert(entity("id-1", createdAt = 100))
+
+            val deferred = async(Dispatchers.IO) { dao.observeById("id-1").take(2).toList() }
+            delay(500) // in-memory Room: first emission lands well within this
+            dao.deleteById("id-1")
+
+            val rows = withTimeout(5_000) { deferred.await() }
+            assertEquals("id-1", rows[0]?.id)
+            assertNull(rows[1])
+        }
     }
 
     @Test

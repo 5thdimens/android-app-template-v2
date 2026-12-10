@@ -18,6 +18,7 @@ import com.template.domain.media.port.FileStorePort
 import com.template.domain.media.port.MediaRepositoryPort
 import com.template.domain.media.usecase.DeleteMediaUseCase
 import com.template.domain.media.usecase.ImportPickedImageUseCase
+import com.template.domain.media.usecase.ObserveMediaByIdUseCase
 import com.template.domain.media.usecase.ObserveMediaLibraryUseCase
 import com.template.domain.permission.port.PermissionPort
 import com.template.domain.permission.usecase.EnsureCameraPermissionUseCase
@@ -50,7 +51,7 @@ fun appModule(appContext: Context) = module {
     // Persistence (:core:persistence): Room + DataStore camera prefs
     single<MediaDatabase> { MediaDatabase.create(appContext) }
     single { get<MediaDatabase>().mediaDao() }
-    single<CameraPreferencesPort> { CameraPreferencesDataSource(appContext) }
+    single<CameraPreferencesPort> { CameraPreferencesDataSource(appContext, get()) }
 
     // Camera (:core:camera): controller is a singleton (one bound camera);
     // the port view is what use cases/ViewModels depend on.
@@ -74,6 +75,7 @@ fun appModule(appContext: Context) = module {
     single { UpdateCameraConfigUseCase(get(), get(), get()) }
     single { ImportPickedImageUseCase(get(), get()) }
     single { ObserveMediaLibraryUseCase(get()) }
+    single { ObserveMediaByIdUseCase(get()) }
     single { DeleteMediaUseCase(get()) }
 
     // Feature ViewModels (:feature:media)

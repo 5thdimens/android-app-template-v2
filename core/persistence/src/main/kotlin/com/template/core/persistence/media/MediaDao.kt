@@ -20,6 +20,10 @@ interface MediaDao {
     @Query("SELECT * FROM media_items WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): MediaEntity?
 
+    /** Reactive single-row observation (detail screen); emits null once the row is gone. */
+    @Query("SELECT * FROM media_items WHERE id = :id LIMIT 1")
+    fun observeById(id: String): Flow<MediaEntity?>
+
     /** All stored file refs (orphan-sweep comparison set). */
     @Query("SELECT ref FROM media_items")
     suspend fun selectAllRefs(): List<String>

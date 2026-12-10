@@ -8,6 +8,8 @@ import com.template.domain.media.port.MediaRepositoryPort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 
 /**
  * Single source of truth for the media library grid (newest first).
@@ -18,9 +20,11 @@ import kotlinx.coroutines.flow.catch
 class ObserveMediaLibraryUseCase(
     private val mediaRepository: MediaRepositoryPort,
 ) {
+    // Construction inside flow{}: a synchronously-throwing port impl is
+    // contained by the catch just like a mid-collection failure.
     operator fun invoke(): Flow<AppResult<List<MediaItem>>> =
-        mediaRepository.observeLibrary().catch { t ->
-            if (t is CancellationException) throw t
+        flow { emitAll(mediaRepository.observeLibrary()) }.catch { t ->
+            if (t is CancellationException || t is Error) throw t
             emit(
                 Result.Failure(
                     AppError.System(

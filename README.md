@@ -8,7 +8,7 @@ library**: in-app CameraX capture + system Photo Picker import, with every
 file confined to app-private internal storage (never MediaStore, never
 external storage, no `FileProvider`, backup fully excluded).
 
-`AUDIT.md` is the running record of five deep-audit passes (privacy,
+`AUDIT.md` is the running record of seven deep-audit passes (privacy,
 concurrency, lifecycle, release hardening).
 
 ## Modules

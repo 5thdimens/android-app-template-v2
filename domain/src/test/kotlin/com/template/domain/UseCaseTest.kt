@@ -11,12 +11,15 @@ import com.template.domain.media.model.MediaSource
 import com.template.domain.media.model.StoredFile
 import com.template.domain.media.usecase.DeleteMediaUseCase
 import com.template.domain.media.usecase.ImportPickedImageUseCase
+import com.template.domain.media.usecase.ObserveMediaByIdUseCase
 import com.template.domain.media.usecase.ObserveMediaLibraryUseCase
 import com.template.domain.permission.model.PermissionState
 import com.template.domain.permission.usecase.EnsureCameraPermissionUseCase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -357,6 +360,107 @@ class UseCaseTest {
         val observed = ObserveMediaLibraryUseCase(repo)().first()
         assertTrue(observed is Result.Failure)
         assertEquals("ERR_MEDIA_OBSERVE_FAILED", (observed as Result.Failure).error.code)
+    }
+
+    @Test
+    fun `observe by id emits item, null when gone, and contains throwables`() = runTest {
+        val repo = FakeMediaRepositoryPort()
+        val item = (repo.registerCaptured(
+            StoredFile("private://media/1.jpg", "image/jpeg", sizeBytes = 10),
+        ) as Result.Success).value
+
+        val found = ObserveMediaByIdUseCase(repo)("id-1").first()
+        assertEquals(item, (found as Result.Success).value)
+
+        val gone = ObserveMediaByIdUseCase(repo)("missing").first()
+        assertTrue(gone is Result.Success)
+        assertEquals(null, (gone as Result.Success).value)
+
+        repo.observeByIdThrowable = IOException("db gone")
+        val failed = ObserveMediaByIdUseCase(repo)("id-1").first()
+        assertTrue(failed is Result.Failure)
+        assertEquals("ERR_MEDIA_OBSERVE_FAILED", (failed as Result.Failure).error.code)
+    }
+
+    @Test
+    fun `permission observe retry budget resets after successful emission`() = runTest {
+        // Regression: retryWhen's attempt counter never resets, so the 4th
+        // lifetime failure would surface a terminal Failure. Here failures
+        // are interspersed with successes (each retry re-emits then throws
+        // once) — 5 successes must arrive with no Failure among them.
+        val port = FakePermissionPort().apply {
+            observeFlowOverride = flow {
+                emit(PermissionState.Granted)
+                throw IOException("transient")
+            }
+        }
+        val useCase = EnsureCameraPermissionUseCase(port)
+
+        val results = useCase.observe().take(5).toList()
+
+        assertEquals(5, results.size)
+        assertTrue(results.all { it is Result.Success })
+    }
+
+    @Test
+    fun `update config cancellation during apply rolls back persisted config`() = runTest {
+        // Regression: cancellation in the apply phase used to propagate
+        // WITHOUT rollback, leaving persisted != live config.
+        val camera = FakeCameraPort().apply {
+            updateThrowable = CancellationException("cancelled during apply")
+        }
+        val prefs = FakeCameraPreferencesPort()
+        val useCase = UpdateCameraConfigUseCase(camera, prefs)
+
+        var propagated = false
+        try {
+            useCase(CameraConfig().flippedLens())
+        } catch (t: CancellationException) {
+            propagated = true
+        }
+
+        assertTrue(propagated)
+        // Persisted config restored to the previous value by the rollback.
+        assertEquals(CameraConfig(), prefs.config.first())
+    }
+
+    @Test
+    fun `update config error during apply rolls back and propagates`() = runTest {
+        val camera = FakeCameraPort().apply {
+            updateThrowable = AssertionError("simulated Error")
+        }
+        val prefs = FakeCameraPreferencesPort()
+        val useCase = UpdateCameraConfigUseCase(camera, prefs)
+
+        var propagated = false
+        try {
+            useCase(CameraConfig().flippedLens())
+        } catch (t: AssertionError) {
+            propagated = true
+        }
+
+        assertTrue(propagated)
+        assertEquals(CameraConfig(), prefs.config.first())
+    }
+
+    @Test
+    fun `capture registration error deletes promoted file and propagates`() = runTest {
+        val camera = FakeCameraPort()
+        val repo = FakeMediaRepositoryPort().apply {
+            registerThrowable = AssertionError("simulated Error")
+        }
+        val files = FakeFileStorePort()
+        val useCase = CapturePhotoUseCase(camera, repo, FakeCameraPreferencesPort(), files)
+
+        var propagated = false
+        try {
+            useCase(CameraConfig())
+        } catch (t: AssertionError) {
+            propagated = true
+        }
+
+        assertTrue(propagated)
+        assertEquals(listOf("private://media/1.jpg"), files.deletedRefs)
     }
 
     @Test
