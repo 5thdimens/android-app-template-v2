@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material3.CheckableDropdownMenuItem
 import androidx.compose.material3.DropdownMenu as MaterialDropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -18,6 +19,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,10 +103,12 @@ fun ExposedDropdownMenu(
     label: String? = null,
     enabled: Boolean = true,
     placeholder: String? = null,
+    supportingText: String? = null,
     isError: Boolean = false,
     testTag: String? = null,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    // Saveable so an open menu survives rotation like the media dialogs.
+    var expanded by rememberSaveable { mutableStateOf(false) }
     val colors = Theme.colors
     Column(modifier = modifier) {
         if (label != null) {
@@ -124,7 +128,14 @@ fun ExposedDropdownMenu(
                 .fillMaxWidth()
                 .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled)
             if (testTag != null) chain = chain.testTag(testTag)
-            FieldShell(modifier = chain, active = expanded, isError = isError) {
+            val anchorValue = options.getOrNull(selectedIndex) ?: ""
+            val anchorState = rememberSyncedTextFieldState(anchorValue) {}
+            FieldShell(
+                modifier = chain,
+                active = expanded && enabled,
+                isError = isError,
+                enabled = enabled,
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -138,8 +149,7 @@ fun ExposedDropdownMenu(
                             .defaultMinSize(minHeight = 48.dp)
                             .padding(vertical = 12.dp),
                     ) {
-                        val value = options.getOrElse(selectedIndex) { "" }
-                        if (value.isEmpty() && !placeholder.isNullOrEmpty()) {
+                        if (anchorValue.isEmpty() && !placeholder.isNullOrEmpty()) {
                             Text(
                                 text = placeholder,
                                 role = TextRole.BODY_MEDIUM,
@@ -148,13 +158,12 @@ fun ExposedDropdownMenu(
                             )
                         }
                         BasicTextField(
-                            value = value,
-                            onValueChange = {},
+                            state = anchorState,
                             enabled = enabled,
                             readOnly = true,
-                            singleLine = true,
+                            lineLimits = TextFieldLineLimits.SingleLine,
                             textStyle = Theme.typography.bodyMedium.copy(
-                                color = colors.onSurface,
+                                color = if (enabled) colors.onSurface else colors.onSurfaceVariant,
                             ),
                             cursorBrush = SolidColor(colors.primary),
                             modifier = Modifier.fillMaxWidth(),
@@ -208,6 +217,14 @@ fun ExposedDropdownMenu(
                     )
                 }
             }
+        }
+        if (supportingText != null) {
+            Text(
+                text = supportingText,
+                role = TextRole.BODY_SMALL,
+                color = if (isError) TextColor.ERROR else TextColor.ON_SURFACE_VARIANT,
+                modifier = Modifier.padding(top = 4.dp),
+            )
         }
     }
 }

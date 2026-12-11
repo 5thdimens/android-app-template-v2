@@ -4,7 +4,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,11 +17,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox as MaterialCheckbox
 import androidx.compose.material3.RangeSlider as MaterialRangeSlider
+import androidx.compose.material3.RangeSliderState
 import androidx.compose.material3.RadioButton as MaterialRadioButton
 import androidx.compose.material3.Slider as MaterialSlider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Switch as MaterialSwitch
 import androidx.compose.material3.TriStateCheckbox as MaterialTriStateCheckbox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.tooling.preview.Preview
@@ -138,13 +143,22 @@ fun Slider(
     steps: Int = 0,
     onValueChangeFinished: (() -> Unit)? = null,
 ) {
+    // State-based slider (the value-based overload is deprecated in
+    // Material3 1.5): the remembered state is the drag source of truth,
+    // external [value] changes are pushed in when they differ.
+    val sliderState = remember(valueRange, steps) {
+        SliderState(value.coerceIn(valueRange), steps, valueRange)
+    }
+    LaunchedEffect(value, valueRange, steps) {
+        if (sliderState.value != value) {
+            sliderState.value = value.coerceIn(valueRange)
+        }
+    }
     MaterialSlider(
-        value = value,
+        state = sliderState,
         onValueChange = onValueChange,
         modifier = modifier,
         enabled = enabled,
-        valueRange = valueRange,
-        steps = steps,
         onValueChangeFinished = onValueChangeFinished,
     )
 }
@@ -180,7 +194,12 @@ fun RadioTileOption(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = enabled, onClick = onClick),
+            .selectable(
+                selected = selected,
+                onClick = onClick,
+                enabled = enabled,
+                role = Role.RadioButton,
+            ),
         color = SurfaceColor.SURFACE,
         shape = com.template.uikit.theme.ShapeToken.MEDIUM,
         content = {
@@ -203,12 +222,20 @@ fun RadioTileOption(
                         .clip(CircleShape)
                         .border(
                             width = if (selected) 6.dp else 1.5.dp,
-                            color = if (selected) colors.primary else colors.outline,
+                            color = when {
+                                !enabled -> colors.outline.copy(alpha = 0.5f)
+                                selected -> colors.primary
+                                else -> colors.outline
+                            },
                             shape = CircleShape,
                         )
                         .background(colors.surface),
                 )
-                Text(text = label, role = TextRole.BODY_MEDIUM)
+                Text(
+                    text = label,
+                    role = TextRole.BODY_MEDIUM,
+                    color = if (enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
+                )
             }
         },
     )
@@ -244,7 +271,12 @@ fun CheckboxTileOption(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = enabled) { onCheckedChange(!checked) },
+            .toggleable(
+                value = checked,
+                onValueChange = onCheckedChange,
+                enabled = enabled,
+                role = Role.Checkbox,
+            ),
         color = SurfaceColor.SURFACE,
         shape = com.template.uikit.theme.ShapeToken.MEDIUM,
         content = {
@@ -266,10 +298,20 @@ fun CheckboxTileOption(
                     modifier = Modifier
                         .size(20.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (checked) colors.primary else colors.surface)
+                        .background(
+                            if (checked) {
+                                if (enabled) colors.primary else colors.primary.copy(alpha = 0.5f)
+                            } else {
+                                colors.surface
+                            },
+                        )
                         .border(
                             width = 1.5.dp,
-                            color = if (checked) colors.primary else colors.outline,
+                            color = when {
+                                !enabled -> colors.outline.copy(alpha = 0.5f)
+                                checked -> colors.primary
+                                else -> colors.outline
+                            },
                             shape = RoundedCornerShape(6.dp),
                         ),
                 ) {
@@ -282,7 +324,11 @@ fun CheckboxTileOption(
                         )
                     }
                 }
-                Text(text = label, role = TextRole.BODY_MEDIUM)
+                Text(
+                    text = label,
+                    role = TextRole.BODY_MEDIUM,
+                    color = if (enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
+                )
             }
         },
     )
@@ -299,13 +345,25 @@ fun RangeSlider(
     steps: Int = 0,
     onValueChangeFinished: (() -> Unit)? = null,
 ) {
+    val rangeState = remember(valueRange, steps) {
+        RangeSliderState(
+            value.start.coerceIn(valueRange),
+            value.endInclusive.coerceIn(valueRange),
+            steps,
+            valueRange,
+        )
+    }
+    LaunchedEffect(value, valueRange, steps) {
+        if (rangeState.startValue != value.start || rangeState.endValue != value.endInclusive) {
+            rangeState.startValue = value.start.coerceIn(valueRange)
+            rangeState.endValue = value.endInclusive.coerceIn(valueRange)
+        }
+    }
     MaterialRangeSlider(
-        value = value,
+        state = rangeState,
         onValueChange = onValueChange,
         modifier = modifier,
         enabled = enabled,
-        valueRange = valueRange,
-        steps = steps,
         onValueChangeFinished = onValueChangeFinished,
     )
 }

@@ -13,12 +13,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.DockedSearchBar as MaterialDockedSearchBar
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.material3.ExpandedDockedSearchBar
+import androidx.compose.material3.ExpandedFullScreenSearchBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SearchBar as MaterialSearchBar
 import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.SearchBarValue
+import androidx.compose.material3.rememberSearchBarState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +37,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -103,10 +114,10 @@ fun SearchField(
                     .fillMaxWidth()
                     .onFocusChanged { isFocused = it.isFocused }
                 if (focusRequester != null) fieldModifier = fieldModifier.focusRequester(focusRequester)
+                val queryState = rememberSyncedTextFieldState(query, onQueryChange)
                 BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
+                    state = queryState,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     textStyle = Theme.typography.bodyMedium.copy(color = colors.onSurface),
                     cursorBrush = SolidColor(colors.primary),
                     modifier = fieldModifier,
@@ -116,8 +127,14 @@ fun SearchField(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(44.dp)
-                        .clickable { onQueryChange("") },
+                        .size(48.dp)
+                        .semantics {
+                            role = Role.Button
+                            if (clearContentDescription != null) {
+                                contentDescription = clearContentDescription
+                            }
+                        }
+                        .clickable(role = Role.Button) { onQueryChange("") },
                 ) {
                     Icon(
                         icon = Icons.Close,
@@ -134,6 +151,9 @@ fun SearchField(
 /**
  * Expanding search bar (full-screen search UI in [content] while active).
  * Owns no query state — UDF: the caller/ViewModel holds the query.
+ * Internally state-based (`SearchBarState` + expanded full-screen bar);
+ * the external `active`/`onActiveChange` contract is preserved by
+ * syncing the two (expand/collapse animations run inside Material3).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -149,28 +169,64 @@ fun SearchBar(
     trailingIcon: Icons? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val searchBarState = rememberSearchBarState(
+        initialValue = if (active) SearchBarValue.Expanded else SearchBarValue.Collapsed,
+    )
+    val textState = rememberSyncedTextFieldState(query, onQueryChange)
+    val currentActive by rememberUpdatedState(active)
+    val currentOnActiveChange by rememberUpdatedState(onActiveChange)
+    LaunchedEffect(active, searchBarState) {
+        val expanded = searchBarState.targetValue == SearchBarValue.Expanded
+        if (active && !expanded) {
+            searchBarState.animateToExpanded()
+        } else if (!active && expanded) {
+            searchBarState.animateToCollapsed()
+        }
+    }
+    LaunchedEffect(searchBarState) {
+        snapshotFlow { searchBarState.currentValue }.collect { value ->
+            val isExpanded = value == SearchBarValue.Expanded
+            if (isExpanded != currentActive) currentOnActiveChange(isExpanded)
+        }
+    }
+    val inputField: @Composable () -> Unit = {
+        SearchBarDefaults.InputField(
+            textFieldState = textState,
+            searchBarState = searchBarState,
+            onSearch = onSearch,
+            placeholder = placeholder?.let { text -> { Text(text = text, role = null) } },
+            leadingIcon = leadingIcon?.let { glyph ->
+                { Icon(icon = glyph, contentDescription = null) }
+            },
+            trailingIcon = trailingIcon?.let { glyph ->
+                { Icon(icon = glyph, contentDescription = null) }
+            },
+        )
+    }
     // Breeze searchbar: pill (9999px) on surface-2 — pinned here.
     MaterialSearchBar(
-        query = query,
-        onQueryChange = onQueryChange,
-        onSearch = onSearch,
-        active = active,
-        onActiveChange = onActiveChange,
+        state = searchBarState,
         modifier = modifier,
         shape = CircleShape,
         colors = SearchBarDefaults.colors(containerColor = Theme.statusColors.surface3),
-        placeholder = placeholder?.let { text -> { Text(text = text, role = null) } },
-        leadingIcon = leadingIcon?.let { glyph ->
-            { Icon(icon = glyph, contentDescription = null) }
-        },
-        trailingIcon = trailingIcon?.let { glyph ->
-            { Icon(icon = glyph, contentDescription = null) }
-        },
-        content = content,
+        inputField = inputField,
     )
+    if (searchBarState.currentValue == SearchBarValue.Expanded ||
+        searchBarState.targetValue == SearchBarValue.Expanded
+    ) {
+        ExpandedFullScreenSearchBar(
+            state = searchBarState,
+            modifier = modifier,
+            collapsedShape = CircleShape,
+            colors = SearchBarDefaults.colors(containerColor = Theme.statusColors.surface3),
+            inputField = inputField,
+        ) {
+            content()
+        }
+    }
 }
 
-/** Docked (inline-results) search bar. Material3 1.5 also requires active state here. */
+/** Docked (inline-results) search bar, state-based like [SearchBar]. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DockedSearchBar(
@@ -185,24 +241,60 @@ fun DockedSearchBar(
     trailingIcon: Icons? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    MaterialDockedSearchBar(
-        query = query,
-        onQueryChange = onQueryChange,
-        onSearch = onSearch,
-        active = active,
-        onActiveChange = onActiveChange,
+    val searchBarState = rememberSearchBarState(
+        initialValue = if (active) SearchBarValue.Expanded else SearchBarValue.Collapsed,
+    )
+    val textState = rememberSyncedTextFieldState(query, onQueryChange)
+    val currentActive by rememberUpdatedState(active)
+    val currentOnActiveChange by rememberUpdatedState(onActiveChange)
+    LaunchedEffect(active, searchBarState) {
+        val expanded = searchBarState.targetValue == SearchBarValue.Expanded
+        if (active && !expanded) {
+            searchBarState.animateToExpanded()
+        } else if (!active && expanded) {
+            searchBarState.animateToCollapsed()
+        }
+    }
+    LaunchedEffect(searchBarState) {
+        snapshotFlow { searchBarState.currentValue }.collect { value ->
+            val isExpanded = value == SearchBarValue.Expanded
+            if (isExpanded != currentActive) currentOnActiveChange(isExpanded)
+        }
+    }
+    val inputField: @Composable () -> Unit = {
+        SearchBarDefaults.InputField(
+            textFieldState = textState,
+            searchBarState = searchBarState,
+            onSearch = onSearch,
+            placeholder = placeholder?.let { text -> { Text(text = text, role = null) } },
+            leadingIcon = leadingIcon?.let { glyph ->
+                { Icon(icon = glyph, contentDescription = null) }
+            },
+            trailingIcon = trailingIcon?.let { glyph ->
+                { Icon(icon = glyph, contentDescription = null) }
+            },
+        )
+    }
+    MaterialSearchBar(
+        state = searchBarState,
         modifier = modifier,
         shape = CircleShape,
         colors = SearchBarDefaults.colors(containerColor = Theme.statusColors.surface3),
-        placeholder = placeholder?.let { text -> { Text(text = text, role = null) } },
-        leadingIcon = leadingIcon?.let { glyph ->
-            { Icon(icon = glyph, contentDescription = null) }
-        },
-        trailingIcon = trailingIcon?.let { glyph ->
-            { Icon(icon = glyph, contentDescription = null) }
-        },
-        content = content,
+        inputField = inputField,
     )
+    if (searchBarState.currentValue == SearchBarValue.Expanded ||
+        searchBarState.targetValue == SearchBarValue.Expanded
+    ) {
+        ExpandedDockedSearchBar(
+            state = searchBarState,
+            modifier = modifier,
+            shape = CircleShape,
+            colors = SearchBarDefaults.colors(containerColor = Theme.statusColors.surface3),
+            inputField = inputField,
+        ) {
+            content()
+        }
+    }
 }
 
 @Preview(showBackground = true)

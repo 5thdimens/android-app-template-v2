@@ -1,5 +1,6 @@
 package com.template.uikit.component
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -25,6 +26,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -186,13 +192,15 @@ private fun PillAction(
     icon: Icons,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .defaultMinSize(minHeight = 48.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .semantics(mergeDescendants = true) { role = Role.Button }
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     ) {
         Surface(
             color = SurfaceColor.SURFACE,
@@ -242,6 +250,10 @@ fun ImageField(
     onImagePicked: (Any) -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    // Invoked when a launcher cannot start (no camera/activity found):
+    // features surface this (e.g. snackbar) instead of a silent no-op tap.
+    onLaunchError: (() -> Unit)? = null,
     placeholderModel: Any? = null,
     emptyTitle: String,
     emptySubtitle: String,
@@ -274,7 +286,7 @@ fun ImageField(
             Spacer(modifier = Modifier.height(5.dp))
             Box(modifier = Modifier.fillMaxWidth()) {
                 Image(
-                    model = model ?: placeholderModel,
+                    model = model,
                     contentDescription = previewContentDescription,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -285,9 +297,11 @@ fun ImageField(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(8.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .clip(CircleShape)
                         .background(Theme.colors.inverseSurface.copy(alpha = 0.82f))
-                        .clickable(onClick = onRemove),
+                        .semantics(mergeDescendants = true) { role = Role.Button }
+                        .clickable(enabled = enabled, role = Role.Button, onClick = onRemove),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -309,6 +323,17 @@ fun ImageField(
                 }
             }
         }
+        if (!attached && placeholderModel != null) {
+            Spacer(modifier = Modifier.height(5.dp))
+            Image(
+                model = placeholderModel,
+                contentDescription = null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(128.dp)
+                    .clip(RoundedCornerShape(10.dp)),
+            )
+        }
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -316,14 +341,17 @@ fun ImageField(
             PillAction(
                 label = takePhotoLabel,
                 icon = Icons.PhotoCamera,
+                enabled = enabled,
                 onClick = {
                     runCatching { takePhotoLauncher.launch(null) }
+                        .onFailure { onLaunchError?.invoke() }
                 },
                 modifier = Modifier.weight(1f),
             )
             PillAction(
                 label = chooseFileLabel,
                 icon = Icons.FolderOpen,
+                enabled = enabled,
                 onClick = {
                     runCatching {
                         choosePhotoLauncher.launch(
@@ -331,7 +359,7 @@ fun ImageField(
                                 ActivityResultContracts.PickVisualMedia.ImageOnly,
                             ),
                         )
-                    }
+                    }.onFailure { onLaunchError?.invoke() }
                 },
                 modifier = Modifier.weight(1f),
             )
@@ -351,6 +379,9 @@ fun FileField(
     onFilePicked: (Uri) -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    // Invoked when the document picker cannot start (see ImageField).
+    onLaunchError: (() -> Unit)? = null,
     emptyTitle: String,
     emptySubtitle: String,
     chooseFileLabel: String,
@@ -358,11 +389,23 @@ fun FileField(
     attachedSubtitle: String? = null,
     mimeTypes: Array<String> = arrayOf("*/*"),
 ) {
+    val context = LocalContext.current
     val attached = !fileName.isNullOrBlank()
     val documentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null) onFilePicked(uri)
+        if (uri != null) {
+            // Persist the read grant so the caller's stored reference
+            // survives process death/reboot (best-effort: providers that
+            // refuse persistable grants still deliver a session-scoped Uri).
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            onFilePicked(uri)
+        }
     }
 
     DropzoneShell(attached = attached, modifier = modifier) {
@@ -382,8 +425,10 @@ fun FileField(
             PillAction(
                 label = chooseFileLabel,
                 icon = Icons.FolderOpen,
+                enabled = enabled,
                 onClick = {
                     runCatching { documentLauncher.launch(mimeTypes) }
+                        .onFailure { onLaunchError?.invoke() }
                 },
                 modifier = Modifier.weight(1f),
             )
@@ -391,10 +436,56 @@ fun FileField(
                 PillAction(
                     label = removeLabel,
                     icon = Icons.Close,
+                    enabled = enabled,
                     onClick = onRemove,
                     modifier = Modifier.weight(1f),
                 )
             }
+        }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun FieldInputsPreview() {
+    Theme {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(Theme.spacing.md),
+            verticalArrangement = Arrangement.spacedBy(Theme.spacing.md),
+        ) {
+            ImageField(
+                model = null,
+                onImagePicked = {},
+                onRemove = {},
+                emptyTitle = "No photo attached",
+                emptySubtitle = "JPG or PNG, up to 25 MB",
+                attachedTitle = "Photo attached",
+                attachedSubtitle = "Tap remove to clear",
+                takePhotoLabel = "Take photo",
+                chooseFileLabel = "Choose file",
+                removeLabel = "Remove",
+            )
+            FileField(
+                fileName = null,
+                onFilePicked = {},
+                onRemove = {},
+                emptyTitle = "No document attached",
+                emptySubtitle = "PDF up to 25 MB",
+                chooseFileLabel = "Choose file",
+                removeLabel = "Remove",
+            )
+            FileField(
+                fileName = "transect_notes.pdf",
+                onFilePicked = {},
+                onRemove = {},
+                emptyTitle = "No document attached",
+                emptySubtitle = "PDF up to 25 MB",
+                attachedSubtitle = "Attached document",
+                chooseFileLabel = "Choose file",
+                removeLabel = "Remove",
+            )
         }
     }
 }

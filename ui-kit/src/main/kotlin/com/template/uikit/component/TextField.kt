@@ -11,17 +11,29 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicSecureTextField
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.byValue
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.input.then
 import androidx.compose.material3.OutlinedTextField as MaterialOutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -67,6 +79,83 @@ internal fun ImeAction.toMaterial(): UiImeAction = when (this) {
 }
 
 /**
+ * Controlled adapter between the ui-kit's public `String` value API and the
+ * state-based `BasicTextField`/`BasicSecureTextField` (foundation 1.13):
+ * the internal [TextFieldState] owns cursor/selection/composition, external
+ * changes are pushed in only when they differ (typing therefore never
+ * resets the cursor), and internal edits are forwarded to [onValueChange].
+ * Callers must accept forwarded edits into [value] (all in-repo consumers
+ * do; rejections should be expressed as an [InputTransformation] instead).
+ */
+@Composable
+internal fun rememberSyncedTextFieldState(
+    value: String,
+    onValueChange: (String) -> Unit,
+): TextFieldState {
+    val state = rememberTextFieldState(initialText = value)
+    val currentValue by rememberUpdatedState(value)
+    val currentOnChange by rememberUpdatedState(onValueChange)
+    LaunchedEffect(value) {
+        if (state.text.toString() != value) {
+            state.setTextAndPlaceCursorAtEnd(value)
+        }
+    }
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() }.collect { next ->
+            if (next != currentValue) currentOnChange(next)
+        }
+    }
+    return state
+}
+
+/** Bridges the wrapper's single IME callback to the state-based handler. */
+@Composable
+internal fun rememberKeyboardActionHandler(
+    onImeAction: (() -> Unit)?,
+): KeyboardActionHandler? {
+    val current by rememberUpdatedState(onImeAction)
+    val present = onImeAction != null
+    return remember(present) {
+        if (!present) {
+            null
+        } else {
+            object : KeyboardActionHandler {
+                override fun onKeyboardAction(performDefaultAction: () -> Unit) {
+                    current?.invoke()
+                }
+            }
+        }
+    }
+}
+
+/** Keeps digits and at most one decimal separator (normalised to `.`). */
+internal val DecimalInputTransformation: InputTransformation =
+    InputTransformation.byValue { proposed, _ ->
+        var seenSeparator = false
+        buildString(proposed.length) {
+            for (char in proposed) {
+                when {
+                    char.isDigit() -> append(char)
+                    (char == '.' || char == ',') && !seenSeparator -> {
+                        seenSeparator = true
+                        append('.')
+                    }
+                }
+            }
+        }
+    }
+
+/** Keeps digits only (whole-number fields). */
+internal val NumberInputTransformation: InputTransformation =
+    InputTransformation.byValue { proposed, _ -> proposed.filter { it.isDigit() } }
+
+/** Rejects edits that would exceed [maxLength] (previous text wins). */
+internal fun rejectBeyondLength(maxLength: Int): InputTransformation =
+    InputTransformation.byValue { proposed, original ->
+        if (proposed.length <= maxLength) proposed else original
+    }
+
+/**
  * Shared Breeze field chrome behind every text-entry component in this
  * library (text, number, search, dropdown, date/time). Idle fill is the
  * deepest neutral (surface-3); focus lifts it one step (surface-2) and
@@ -81,6 +170,7 @@ internal fun FieldShell(
     shape: Shape = RoundedCornerShape(14.dp),
     active: Boolean,
     isError: Boolean = false,
+    enabled: Boolean = true,
     minHeight: androidx.compose.ui.unit.Dp = 48.dp,
     containerOverride: Color? = null,
     content: @Composable () -> Unit,
@@ -90,6 +180,7 @@ internal fun FieldShell(
     val motionMs = Theme.motion.stateChangeMs
     val container by animateColorAsState(
         targetValue = when {
+            !enabled -> colors.surfaceVariant.copy(alpha = 0.55f)
             containerOverride != null -> containerOverride
             active || isError -> colors.surfaceVariant
             else -> status.surface3
@@ -183,6 +274,10 @@ fun TextField(
     // placeholders (stitch `placeholderInk3`).
     placeholderInk3: Boolean = false,
     tabularNums: Boolean = false,
+    // Input-level filtering (decimal/number sanitising, length caps):
+    // rejected edits never reach [onValueChange], unlike callback filtering.
+    inputTransformation: InputTransformation? = null,
+    maxLength: Int? = null,
     // Dropdown/menu anchors force the focused chrome while expanded.
     forceFocusedStyle: Boolean = false,
     // Date/time-pair fields sit tighter to their leading glyph.
@@ -190,6 +285,16 @@ fun TextField(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val active = isFocused || forceFocusedStyle
+    val textFieldState = rememberSyncedTextFieldState(value, onValueChange)
+    val keyboardActionHandler = rememberKeyboardActionHandler(onImeAction)
+    val effectiveTransformation = remember(inputTransformation, maxLength) {
+        val lengthGuard = maxLength?.let(::rejectBeyondLength)
+        when {
+            inputTransformation == null -> lengthGuard
+            lengthGuard == null -> inputTransformation
+            else -> inputTransformation.then(lengthGuard)
+        }
+    }
     val colors = Theme.colors
     val status = Theme.statusColors
 
@@ -218,6 +323,7 @@ fun TextField(
             shape = shape.resolve(),
             active = active,
             isError = isError,
+            enabled = enabled,
             containerOverride = containerColor.takeIf { it != Color.Unspecified },
         ) {
             Row(
@@ -257,34 +363,54 @@ fun TextField(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    BasicTextField(
-                        value = value,
-                        onValueChange = onValueChange,
-                        enabled = enabled,
-                        readOnly = readOnly,
-                        singleLine = singleLine,
-                        minLines = minLines,
-                        maxLines = if (singleLine) 1 else maxLines,
-                        textStyle = textStyle,
-                        visualTransformation = if (isPassword && !passwordVisible) {
-                            PasswordVisualTransformation()
-                        } else {
-                            VisualTransformation.None
-                        },
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = keyboardType.toMaterial(),
-                            imeAction = imeAction.toMaterial(),
-                        ),
-                        keyboardActions = if (onImeAction != null) {
-                            KeyboardActions(onAny = { onImeAction() })
-                        } else {
-                            KeyboardActions.Default
-                        },
-                        cursorBrush = SolidColor(colors.primary),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onFocusChanged { isFocused = it.isFocused },
-                    )
+                    // Password masking uses the secure flavor (its own
+                    // obfuscation transformation); plain text uses the
+                    // regular state-based field. Toggling visibility swaps
+                    // the node, which also drops IME focus — acceptable at
+                    // the trailing-icon tap that causes the toggle.
+                    val fieldModifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { isFocused = it.isFocused }
+                    val lineLimits = if (singleLine) {
+                        TextFieldLineLimits.SingleLine
+                    } else {
+                        TextFieldLineLimits.MultiLine(
+                            minHeightInLines = minLines,
+                            maxHeightInLines = maxLines,
+                        )
+                    }
+                    if (isPassword && !passwordVisible) {
+                        BasicSecureTextField(
+                            state = textFieldState,
+                            modifier = fieldModifier,
+                            enabled = enabled,
+                            readOnly = readOnly,
+                            inputTransformation = effectiveTransformation,
+                            textStyle = textStyle,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = keyboardType.toMaterial(),
+                                imeAction = imeAction.toMaterial(),
+                            ),
+                            onKeyboardAction = keyboardActionHandler,
+                            cursorBrush = SolidColor(colors.primary),
+                        )
+                    } else {
+                        BasicTextField(
+                            state = textFieldState,
+                            modifier = fieldModifier,
+                            enabled = enabled,
+                            readOnly = readOnly,
+                            inputTransformation = effectiveTransformation,
+                            textStyle = textStyle,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = keyboardType.toMaterial(),
+                                imeAction = imeAction.toMaterial(),
+                            ),
+                            onKeyboardAction = keyboardActionHandler,
+                            lineLimits = lineLimits,
+                            cursorBrush = SolidColor(colors.primary),
+                        )
+                    }
                 }
                 if (trailingIcon != null) {
                     Box(
@@ -349,6 +475,9 @@ fun DecimalField(
         imeAction = imeAction,
         onImeAction = onImeAction,
         tabularNums = true,
+        // Paste/hardware-keyboard input is sanitised here, not just the
+        // soft keyboard: digits + one normalised decimal separator.
+        inputTransformation = DecimalInputTransformation,
     )
 }
 
@@ -385,6 +514,7 @@ fun NumberField(
         imeAction = imeAction,
         onImeAction = onImeAction,
         tabularNums = true,
+        inputTransformation = NumberInputTransformation,
     )
 }
 
@@ -411,10 +541,13 @@ fun TextAreaField(
     onImeAction: (() -> Unit)? = null,
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val textFieldState = rememberSyncedTextFieldState(value, onValueChange)
+    val keyboardActionHandler = rememberKeyboardActionHandler(onImeAction)
+    val lengthGuard = remember(maxLength) { maxLength?.let(::rejectBeyondLength) }
     val colors = Theme.colors
     Column(modifier = modifier) {
         if (label != null) FieldLabelLine(label)
-        FieldShell(active = isFocused, isError = isError, minHeight = 96.dp) {
+        FieldShell(active = isFocused, isError = isError, enabled = enabled, minHeight = 96.dp) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 Box(
                     modifier = Modifier
@@ -429,26 +562,20 @@ fun TextAreaField(
                         )
                     }
                     BasicTextField(
-                        value = value,
-                        onValueChange = { next ->
-                            if (maxLength == null || next.length <= maxLength) {
-                                onValueChange(next)
-                            }
-                        },
+                        state = textFieldState,
                         enabled = enabled,
+                        inputTransformation = lengthGuard,
                         textStyle = Theme.typography.bodyMedium.copy(color = colors.onSurface),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = keyboardType.toMaterial(),
                             imeAction = imeAction.toMaterial(),
                         ),
-                        keyboardActions = if (onImeAction != null) {
-                            KeyboardActions(onAny = { onImeAction() })
-                        } else {
-                            KeyboardActions.Default
-                        },
+                        onKeyboardAction = keyboardActionHandler,
                         cursorBrush = SolidColor(colors.primary),
-                        minLines = minLines,
-                        maxLines = maxLines,
+                        lineLimits = TextFieldLineLimits.MultiLine(
+                            minHeightInLines = minLines,
+                            maxHeightInLines = maxLines,
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .onFocusChanged { isFocused = it.isFocused },
@@ -471,7 +598,17 @@ fun TextAreaField(
     }
 }
 
-/** Outlined counterpart of [TextField]; identical token contract. */
+/**
+ * Outlined counterpart of [TextField]; identical token contract.
+ *
+ * Deliberately stays on Material's value-based outlined API: the M3
+ * state-based outlined overloads changed the label-position contract
+ * ([androidx.compose.material3.TextFieldLabelPosition]), so migrating
+ * this legacy variant is a separate, visual-diff-reviewed step. The
+ * deprecated `VisualTransformation` password masking is therefore
+ * suppressed here (and only here) until that migration.
+ */
+@Suppress("DEPRECATION")
 @Composable
 fun OutlinedTextField(
     value: String,

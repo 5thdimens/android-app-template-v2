@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import android.text.format.DateFormat
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,7 +28,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Icons
@@ -224,9 +231,12 @@ fun DateField(
     formatValue: (Long) -> String,
     confirmLabel: String,
     dismissLabel: String? = null,
+    // When set and a date is present, a trailing clear glyph clears the
+    // value to null (picker confirm also delivers null on clear).
+    clearLabel: String? = null,
     testTag: String? = null,
 ) {
-    var showPicker by remember { mutableStateOf(false) }
+    var showPicker by rememberSaveable { mutableStateOf(false) }
     val colors = Theme.colors
     Column(modifier = modifier) {
         if (label != null) {
@@ -239,42 +249,73 @@ fun DateField(
         }
         var chain: Modifier = Modifier.fillMaxWidth()
         if (testTag != null) chain = chain.testTag(testTag)
-        FieldShell(modifier = chain, active = showPicker, isError = isError) {
+        FieldShell(
+            modifier = chain,
+            active = showPicker,
+            isError = isError,
+            enabled = enabled,
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = enabled) { showPicker = true }
-                    .padding(start = 2.dp, end = 10.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(width = 36.dp, height = 48.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = enabled) { showPicker = true },
-                ) {
-                    Icon(
-                        icon = Icons.CalendarToday,
-                        contentDescription = null,
-                        tint = IconTint.ON_SURFACE_VARIANT,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                Box(
-                    contentAlignment = Alignment.CenterStart,
+                // One merged button node (glyph + value) instead of nested
+                // clickables TalkBack would focus twice.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(vertical = 12.dp),
+                        .semantics(mergeDescendants = true) { role = Role.Button }
+                        .clickable(enabled = enabled, role = Role.Button) { showPicker = true }
+                        .padding(start = 2.dp, end = 10.dp),
                 ) {
-                    val text = valueMillis?.let(formatValue)
-                    Text(
-                        text = text ?: placeholder ?: "",
-                        role = TextRole.BODY_MEDIUM,
-                        color = if (text != null) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
-                        tabularNums = true,
-                        maxLines = 1,
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(width = 36.dp, height = 48.dp),
+                    ) {
+                        Icon(
+                            icon = Icons.CalendarToday,
+                            contentDescription = null,
+                            tint = IconTint.ON_SURFACE_VARIANT,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 12.dp),
+                    ) {
+                        val text = valueMillis?.let(formatValue)
+                        Text(
+                            text = text ?: placeholder ?: "",
+                            role = TextRole.BODY_MEDIUM,
+                            color = if (text != null) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
+                            tabularNums = true,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (valueMillis != null && clearLabel != null) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = clearLabel
+                            }
+                            .clickable(enabled = enabled, role = Role.Button) {
+                                onValueChange(null)
+                            },
+                    ) {
+                        Icon(
+                            icon = Icons.Close,
+                            contentDescription = clearLabel,
+                            tint = IconTint.ON_SURFACE_VARIANT,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }
@@ -322,9 +363,14 @@ fun TimeField(
     confirmLabel: String,
     dismissLabel: String? = null,
     dialogTitle: String? = null,
+    // Null follows the device setting (DateFormat.is24HourFormat).
+    is24Hour: Boolean? = null,
     testTag: String? = null,
 ) {
-    var showPicker by remember { mutableStateOf(false) }
+    var showPicker by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val systemIs24Hour = remember(context) { DateFormat.is24HourFormat(context) }
+    val use24Hour = is24Hour ?: systemIs24Hour
     Column(modifier = modifier) {
         if (label != null) {
             Text(
@@ -336,20 +382,23 @@ fun TimeField(
         }
         var chain: Modifier = Modifier.fillMaxWidth()
         if (testTag != null) chain = chain.testTag(testTag)
-        FieldShell(modifier = chain, active = showPicker, isError = isError) {
+        FieldShell(
+            modifier = chain,
+            active = showPicker,
+            isError = isError,
+            enabled = enabled,
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = enabled) { showPicker = true }
+                    .semantics(mergeDescendants = true) { role = Role.Button }
+                    .clickable(enabled = enabled, role = Role.Button) { showPicker = true }
                     .padding(start = 2.dp, end = 10.dp),
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(width = 36.dp, height = 48.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = enabled) { showPicker = true },
+                    modifier = Modifier.size(width = 36.dp, height = 48.dp),
                 ) {
                     Icon(
                         icon = Icons.ScheduleOutlined,
@@ -365,7 +414,13 @@ fun TimeField(
                         .padding(vertical = 12.dp),
                 ) {
                     val text = if (hour != null && minute != null) {
-                        String.format(java.util.Locale.US, "%02d:%02d", hour, minute)
+                        if (use24Hour) {
+                            String.format(java.util.Locale.US, "%02d:%02d", hour, minute)
+                        } else {
+                            java.time.format.DateTimeFormatter
+                                .ofPattern("h:mm a", java.util.Locale.getDefault())
+                                .format(java.time.LocalTime.of(hour, minute))
+                        }
                     } else {
                         null
                     }
@@ -392,7 +447,7 @@ fun TimeField(
         val timeState = rememberTimePickerState(
             initialHour = hour ?: 12,
             initialMinute = minute ?: 0,
-            is24Hour = true,
+            is24Hour = use24Hour,
         )
         TimePickerDialog(
             confirmLabel = confirmLabel,

@@ -6,7 +6,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet as MaterialModalBottomSheet
 import androidx.compose.material3.SheetState
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -118,12 +119,14 @@ class BottomSheetState internal constructor(
 @Composable
 fun rememberBottomSheetState(): BottomSheetState {
     val scope = rememberCoroutineScope()
-    // Modal sheet state (not the standard sheet state): the standard
-    // state only enables PartiallyExpanded/Expanded, so an initial
-    // Hidden value crashes ("initial value must be one of the enabled
-    // values") — caught on-device when the alerts sheet first opened.
-    val delegate = rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
+    // State-based sheet state starting Hidden with PartiallyExpanded
+    // disabled (the old skipPartiallyExpanded modal flavour, now on the
+    // non-deprecated API): the pre-migration standard state crashed with
+    // Hidden ("initial value must be one of the enabled values") when the
+    // alerts sheet first opened on device.
+    val delegate = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
     return remember(delegate, scope) { BottomSheetState(delegate, scope) }
 }

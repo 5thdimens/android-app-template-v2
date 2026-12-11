@@ -67,7 +67,7 @@ import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.CheckCircleOutline
-import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -163,6 +163,6 @@ enum class Icons(
     CalendarToday(MaterialIcons.Outlined.CalendarToday),
     CheckCircleOutlined(MaterialIcons.Outlined.CheckCircleOutline),
     ScheduleOutlined(MaterialIcons.Outlined.Schedule),
-    AttachFile(MaterialIcons.Outlined.InsertDriveFile),
+    AttachFile(MaterialIcons.AutoMirrored.Outlined.InsertDriveFile),
     ImagePlaceholder(MaterialIcons.Outlined.Image),
 }
