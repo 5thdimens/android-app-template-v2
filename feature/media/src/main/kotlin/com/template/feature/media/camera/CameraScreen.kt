@@ -17,20 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.background
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -53,9 +39,17 @@ import com.template.domain.permission.model.AppPermission
 import com.template.domain.permission.model.PermissionState
 import com.template.feature.media.R
 import com.template.feature.media.common.messageKeyToRes
-import com.template.uikit.component.AppLoadingState
-import com.template.uikit.component.AppPermissionRationaleDialog
-import com.template.uikit.theme.LocalAppSpacing
+import com.template.uikit.component.Button
+import com.template.uikit.component.ButtonVariant
+import com.template.uikit.component.ConfirmDialog
+import com.template.uikit.component.ErrorBanner
+import com.template.uikit.component.LoadingState
+import com.template.uikit.component.Scaffold
+import com.template.uikit.component.Text
+import com.template.uikit.component.TextColor
+import com.template.uikit.component.TextRole
+import com.template.uikit.component.rememberSnackbarHostState
+import com.template.uikit.theme.LocalSpacing
 import kotlinx.coroutines.launch
 
 /**
@@ -67,7 +61,6 @@ import kotlinx.coroutines.launch
  * 3. Permanently denied → deep-link to system Settings.
  * Status always refreshes on resume (user may return from Settings).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CameraScreen(
     viewModel: CameraViewModel,
@@ -77,8 +70,8 @@ fun CameraScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val spacing = LocalAppSpacing.current
-    val snackbarHostState = remember { SnackbarHostState() }
+    val spacing = LocalSpacing.current
+    val snackbarHostState = rememberSnackbarHostState()
 
     var showRationale by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -102,7 +95,7 @@ fun CameraScreen(
             permissionLauncher.launch(AppPermission.CAMERA.androidName)
         } catch (t: IllegalStateException) {
             permissionLaunchInFlight = false
-            scope.launch { snackbarHostState.showSnackbar(genericError) }
+            scope.launch { snackbarHostState.show(genericError) }
         }
     }
 
@@ -116,7 +109,7 @@ fun CameraScreen(
         } catch (t: Exception) {
             // No Settings activity (managed/headless device): surface the
             // generic error instead of crashing.
-            scope.launch { snackbarHostState.showSnackbar(genericError) }
+            scope.launch { snackbarHostState.show(genericError) }
         }
     }
 
@@ -140,7 +133,7 @@ fun CameraScreen(
         val text = errorText
         if (text != null) {
             viewModel.onErrorShown()
-            snackbarHostState.showSnackbar(text)
+            snackbarHostState.show(text)
         }
     }
 
@@ -154,20 +147,11 @@ fun CameraScreen(
 
     Scaffold(
         modifier = modifier,
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.camera_title)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack, enabled = !captureBusy) {
-                        Icon(
-                            imageVector = Icons.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.media_back),
-                        )
-                    }
-                },
-            )
-        },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        title = stringResource(R.string.camera_title),
+        onBack = onBack,
+        backContentDescription = stringResource(R.string.media_back),
+        backEnabled = !captureBusy,
+        snackbarHostState = snackbarHostState,
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -182,14 +166,16 @@ fun CameraScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    AppLoadingState(
+                    LoadingState(
                         modifier = Modifier.weight(1f),
                         message = stringResource(R.string.camera_permission_checking),
                     )
                     if (state.permissionFailed) {
-                        TextButton(onClick = viewModel::retryPermission) {
-                            Text(stringResource(R.string.camera_try_again))
-                        }
+                        Button(
+                            text = stringResource(R.string.camera_try_again),
+                            onClick = viewModel::retryPermission,
+                            variant = ButtonVariant.TEXT,
+                        )
                     }
                 }
             } else when (val permission = state.permission) {
@@ -211,26 +197,14 @@ fun CameraScreen(
                         // Error-toned scrim: raw text over the live preview
                         // has no contrast guarantee. Retry re-applies the
                         // current config (bind retry after clearBinding).
-                        Column(
+                        ErrorBanner(
+                            message = stringResource(R.string.camera_unavailable),
+                            retryLabel = stringResource(R.string.camera_try_again),
+                            onRetry = viewModel::onRetryBindClicked,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .padding(spacing.md)
-                                .background(
-                                    MaterialTheme.colorScheme.errorContainer,
-                                    MaterialTheme.shapes.small,
-                                )
                                 .padding(spacing.md),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.camera_unavailable),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                            )
-                            TextButton(onClick = viewModel::onRetryBindClicked) {
-                                Text(stringResource(R.string.camera_try_again))
-                            }
-                        }
+                        )
                     }
 
                     // Labeled controls (material-icons-core has no camera/flash
@@ -249,12 +223,12 @@ fun CameraScreen(
                     ) {
                         // Flash/lens are disabled mid-capture: reconfiguring
                         // would rebind (unbind) the in-flight ImageCapture.
-                        TextButton(
+                        Button(
+                            text = stringResource(R.string.camera_flash, flashLabel(state.config.flashMode)),
                             onClick = viewModel::onCycleFlashClicked,
                             enabled = state.prefsLoaded && !captureBusy,
-                        ) {
-                            Text(stringResource(R.string.camera_flash, flashLabel(state.config.flashMode)))
-                        }
+                            variant = ButtonVariant.TEXT,
+                        )
 
                         // Disabled in Failed state, where a capture could only
                         // fail (flash/lens stay enabled there — flipping lens
@@ -265,6 +239,7 @@ fun CameraScreen(
                         // While Unbound (binding in progress, prefs loaded) it
                         // stays enabled: capture() itself awaits the bind.
                         Button(
+                            text = stringResource(R.string.camera_capture),
                             onClick = viewModel::onCaptureClicked,
                             enabled = state.prefsLoaded && !captureBusy &&
                                 state.camera !is CameraState.Failed,
@@ -275,16 +250,14 @@ fun CameraScreen(
                                 minWidth = spacing.xl * 3,
                                 minHeight = spacing.xl * 3,
                             ),
-                        ) {
-                            Text(stringResource(R.string.camera_capture))
-                        }
+                        )
 
-                        TextButton(
+                        Button(
+                            text = stringResource(R.string.camera_switch_lens),
                             onClick = viewModel::onFlipLensClicked,
                             enabled = state.prefsLoaded && !captureBusy,
-                        ) {
-                            Text(stringResource(R.string.camera_switch_lens))
-                        }
+                            variant = ButtonVariant.TEXT,
+                        )
                     }
                 }
 
@@ -319,7 +292,7 @@ fun CameraScreen(
     }
 
     if (showRationale && state.permission !is PermissionState.Granted) {
-        AppPermissionRationaleDialog(
+        ConfirmDialog(
             title = stringResource(R.string.camera_rationale_title),
             message = stringResource(R.string.camera_rationale_message),
             confirmLabel = stringResource(R.string.camera_continue),
@@ -340,7 +313,7 @@ private fun PermissionPurposeContent(
     primaryLabel: String,
     onPrimary: () -> Unit,
 ) {
-    val spacing = LocalAppSpacing.current
+    val spacing = LocalSpacing.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -349,17 +322,17 @@ private fun PermissionPurposeContent(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(title, style = MaterialTheme.typography.titleLarge)
+        Text(text = title, role = TextRole.TITLE_LARGE)
         Text(
             text = message,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = TextColor.ON_SURFACE_VARIANT,
             modifier = Modifier.padding(top = spacing.sm),
         )
         Button(
+            text = primaryLabel,
             onClick = onPrimary,
             modifier = Modifier.padding(top = spacing.lg),
-        ) { Text(primaryLabel) }
+        )
     }
 }
 

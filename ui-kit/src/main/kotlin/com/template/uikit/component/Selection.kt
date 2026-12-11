@@ -1,0 +1,335 @@
+package com.template.uikit.component
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Checkbox as MaterialCheckbox
+import androidx.compose.material3.RangeSlider as MaterialRangeSlider
+import androidx.compose.material3.RadioButton as MaterialRadioButton
+import androidx.compose.material3.Slider as MaterialSlider
+import androidx.compose.material3.Switch as MaterialSwitch
+import androidx.compose.material3.TriStateCheckbox as MaterialTriStateCheckbox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.tooling.preview.Preview
+import com.template.uikit.theme.Icons
+import com.template.uikit.theme.Theme
+
+enum class ToggleState { ON, OFF, INDETERMINATE }
+
+internal fun ToggleState.toMaterial(): ToggleableState = when (this) {
+    ToggleState.ON -> ToggleableState.On
+    ToggleState.OFF -> ToggleableState.Off
+    ToggleState.INDETERMINATE -> ToggleableState.Indeterminate
+}
+
+/** MaterialCheckbox; [onCheckedChange] = null renders a non-interactive indicator. */
+@Composable
+fun Checkbox(
+    checked: Boolean,
+    onCheckedChange: ((Boolean) -> Unit)?,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    MaterialCheckbox(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = modifier,
+        enabled = enabled,
+    )
+}
+
+/** Tri-state checkbox for parent/child selection trees. */
+@Composable
+fun TriStateCheckbox(
+    state: ToggleState,
+    onCheckedChange: ((Boolean) -> Unit)?,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    MaterialTriStateCheckbox(
+        state = state.toMaterial(),
+        onClick = onCheckedChange?.let { handler ->
+            { handler(state != ToggleState.ON) }
+        },
+        modifier = modifier,
+        enabled = enabled,
+    )
+}
+
+/** Radio button; pair options in a column/row owned by the caller. */
+@Composable
+fun RadioButton(
+    selected: Boolean,
+    onClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    MaterialRadioButton(
+        selected = selected,
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+    )
+}
+
+/**
+ * MaterialSwitch. [thumbIcon], when set, shows in the thumb only while on
+ * (the standard Material checked-thumb treatment).
+ */
+@Composable
+fun Switch(
+    checked: Boolean,
+    onCheckedChange: ((Boolean) -> Unit)?,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    thumbIcon: Icons? = null,
+    thumbIconContentDescription: String? = null,
+) {
+    MaterialSwitch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = modifier,
+        enabled = enabled,
+        thumbContent = if (thumbIcon != null) {
+            {
+                if (checked) {
+                    Icon(
+                        icon = thumbIcon,
+                        contentDescription = thumbIconContentDescription,
+                    )
+                }
+            }
+        } else {
+            null
+        },
+    )
+}
+
+/** Single-value slider. Identify the value with a label/`Text` at the call site. */
+@Composable
+fun Slider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    steps: Int = 0,
+    onValueChangeFinished: (() -> Unit)? = null,
+) {
+    MaterialSlider(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        enabled = enabled,
+        valueRange = valueRange,
+        steps = steps,
+        onValueChangeFinished = onValueChangeFinished,
+    )
+}
+
+/**
+ * Breeze form-tile radio option (stitch New Survey "Exposure Condition"):
+ * a full-width 14dp tile on the idle surface-3 fill that lifts to
+ * surface-2 with a 1.5dp primary outline when selected, carrying a custom
+ * 20dp radio glyph (6dp primary ring when on, hairline ring when off).
+ */
+@Composable
+fun RadioTileOption(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val colors = Theme.colors
+    val status = Theme.statusColors
+    val container by animateColorAsState(
+        targetValue = if (selected) colors.surfaceVariant else status.surface3,
+        animationSpec = tween(Theme.motion.stateChangeMs),
+        label = "radio_tile_bg",
+    )
+    val border by animateColorAsState(
+        targetValue = if (selected) colors.primary else Color.Transparent,
+        animationSpec = tween(Theme.motion.stateChangeMs),
+        label = "radio_tile_border",
+    )
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        color = SurfaceColor.SURFACE,
+        shape = com.template.uikit.theme.ShapeToken.MEDIUM,
+        content = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(container)
+                    .border(
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color = border,
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .border(
+                            width = if (selected) 6.dp else 1.5.dp,
+                            color = if (selected) colors.primary else colors.outline,
+                            shape = CircleShape,
+                        )
+                        .background(colors.surface),
+                )
+                Text(text = label, role = TextRole.BODY_MEDIUM)
+            }
+        },
+    )
+}
+
+/**
+ * Breeze form-tile checkbox option (stitch New Survey sample flags):
+ * same tile chrome as [RadioTileOption] with a 20dp rounded square glyph
+ * that fills primary with a white check when on.
+ */
+@Composable
+fun CheckboxTileOption(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val colors = Theme.colors
+    val status = Theme.statusColors
+    val container by animateColorAsState(
+        targetValue = if (checked) colors.surfaceVariant else status.surface3,
+        animationSpec = tween(Theme.motion.stateChangeMs),
+        label = "checkbox_tile_bg",
+    )
+    val border by animateColorAsState(
+        targetValue = if (checked) colors.primary else Color.Transparent,
+        animationSpec = tween(Theme.motion.stateChangeMs),
+        label = "checkbox_tile_border",
+    )
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled) { onCheckedChange(!checked) },
+        color = SurfaceColor.SURFACE,
+        shape = com.template.uikit.theme.ShapeToken.MEDIUM,
+        content = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(container)
+                    .border(
+                        width = if (checked) 1.5.dp else 1.dp,
+                        color = border,
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (checked) colors.primary else colors.surface)
+                        .border(
+                            width = 1.5.dp,
+                            color = if (checked) colors.primary else colors.outline,
+                            shape = RoundedCornerShape(6.dp),
+                        ),
+                ) {
+                    if (checked) {
+                        Icon(
+                            icon = Icons.Check,
+                            contentDescription = null,
+                            tint = IconTint.ON_PRIMARY,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+                Text(text = label, role = TextRole.BODY_MEDIUM)
+            }
+        },
+    )
+}
+
+/** Two-thumb range slider over [valueRange]. */
+@Composable
+fun RangeSlider(
+    value: ClosedFloatingPointRange<Float>,
+    onValueChange: (ClosedFloatingPointRange<Float>) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    steps: Int = 0,
+    onValueChangeFinished: (() -> Unit)? = null,
+) {
+    MaterialRangeSlider(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        enabled = enabled,
+        valueRange = valueRange,
+        steps = steps,
+        onValueChangeFinished = onValueChangeFinished,
+    )
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun SelectionPreview() {
+    Theme {
+        var checked by remember { mutableStateOf(true) }
+        var volume by remember { mutableFloatStateOf(0.6f) }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(Theme.spacing.md),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Theme.spacing.sm),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = checked, onCheckedChange = { checked = it })
+                Text("MaterialCheckbox")
+                TriStateCheckbox(state = ToggleState.INDETERMINATE, onCheckedChange = {})
+                RadioButton(selected = true, onClick = {})
+                Switch(checked = checked, onCheckedChange = { checked = it }, thumbIcon = Icons.Check)
+            }
+            Slider(value = volume, onValueChange = { volume = it })
+        }
+    }
+}

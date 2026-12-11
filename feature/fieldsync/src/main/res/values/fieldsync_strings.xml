@@ -1,0 +1,195 @@
+<resources>
+    <!-- Sign In -->
+    <string name="fs_signin_hero">FieldSync Authentication</string>
+    <string name="fs_signin_subtitle">Enter credentials for Grid Sector 4, Phase 2</string>
+    <string name="fs_email_label">Email address</string>
+    <string name="fs_email_placeholder">name@example.com</string>
+    <string name="fs_password_label">Password</string>
+    <string name="fs_password_placeholder">••••••••</string>
+    <string name="fs_password_show">Show password</string>
+    <string name="fs_password_hide">Hide password</string>
+    <string name="fs_forgot_password">Forgot your password?</string>
+    <string name="fs_sign_in">Sign in</string>
+    <string name="fs_no_account">New here?</string>
+    <string name="fs_create_account">Create an account</string>
+    <string name="fs_error_invalid_email">Please enter a valid email address.</string>
+    <string name="fs_error_short_password">Password must be at least 4 characters.</string>
+    <string name="fs_error_signin_failed">Sign in failed. Check your credentials and try again.</string>
+    <string name="fs_error_generic">Something went wrong. Please try again.</string>
+    <string name="fs_forgot_dialog_title">Credential Reset</string>
+    <string name="fs_forgot_dialog_message">Password reset instructions for Grid Sector 4 personnel will be dispatched to %1$s.</string>
+    <string name="fs_forgot_dialog_fallback_email">your sector email</string>
+    <string name="fs_collector_name_label">Collector name</string>
+    <string name="fs_collector_name_placeholder">Elena Vance</string>
+    <string name="fs_error_collector_name">Please enter your field collector name.</string>
+    <string name="fs_create_account_title">Create FieldSync Account</string>
+    <string name="fs_create_account_action">Create account</string>
+    <string name="fs_already_assigned">Already assigned?</string>
+    
+
+    <!-- Surveys list -->
+    <string name="fs_surveys_title">Surveys</string>
+    <string name="fs_search_surveys_hint">Search transects, stations, or audit IDs</string>
+    <string name="fs_search_content_description">Search</string>
+    <string name="fs_notifications">Notifications</string>
+
+    <!-- Sync & alerts sheet -->
+    <string name="fs_alerts_title">Sector 4 Sync &amp; Alerts</string>
+    <string name="fs_alerts_signed_in">Signed in as %1$s</string>
+    <string name="fs_alerts_pending">%1$d survey submission(s) queued for transmission</string>
+    <string name="fs_alerts_synced">All Sector 4 logs are synced with central queue</string>
+    <string name="fs_alerts_sync_title">Transmit Pending Queue</string>
+    <string name="fs_alerts_sync_subtitle">Mark queued logs as Synced</string>
+    <string name="fs_alerts_clear_title">Clear Local Templates</string>
+    <string name="fs_alerts_clear_subtitle">Reset downloaded templates to inspect empty state</string>
+    <string name="fs_alerts_signout_title">Sign Out</string>
+    <string name="fs_alerts_signout_subtitle">Return to FieldSync Authentication</string>
+    <string name="fs_filter_all">All Surveys</string>
+    <string name="fs_filter_pending">Pending Sync</string>
+    <string name="fs_filter_flora">Flora</string>
+    <string name="fs_filter_hydrology">Hydrology</string>
+    <string name="fs_submissions_count">%1$d submissions</string>
+    <string name="fs_submissions_total_pill">%1$d</string>
+    <string name="fs_export_all">Export All</string>
+    <string name="fs_export_unavailable">Export isn\'t available — field data stays on this device.</string>
+    <string name="fs_new_survey">New Survey</string>
+    <string name="fs_sort_newest">Newest first</string>
+    <string name="fs_sort_oldest">Oldest first</string>
+    <string name="fs_active_submissions">Active Sector Submissions</string>
+    <string name="fs_status_synced">Synced</string>
+    <string name="fs_status_pending">Pending</string>
+    <string name="fs_status_pending_count">%1$d pending</string>
+    <string name="fs_status_pending_sync">Pending Sync</string>
+    <string name="fs_status_draft">Draft</string>
+    <string name="fs_list_footer_note">All logs timestamped in UTC · Decimal degrees format active</string>
+    <string name="fs_survey_open">Open survey %1$s</string>
+    <string name="fs_load_failed">Couldn\'t load surveys.</string>
+    <string name="fs_retry">Retry</string>
+
+    <!-- No surveys / templates empty state -->
+    <string name="fs_no_templates_title">No Survey Templates Downloaded</string>
+    <string name="fs_no_templates_message">Download your assigned Urban Ecosystem Baseline templates for Grid Sector 4 to begin collecting field data.</string>
+    <string name="fs_download_templates">Download Templates</string>
+    <string name="fs_no_surveys_title">No Surveys Yet</string>
+    <string name="fs_no_results_title">No matching submissions</string>
+    <string name="fs_no_results_message">Try clearing your search or switching category filters.</string>
+
+    <!-- Categories -->
+    <string name="fs_category_flora">Flora Biomass</string>
+    <string name="fs_category_hydrology">Hydrology</string>
+    <string name="fs_category_fauna">Fauna Survey</string>
+    <string name="fs_category_urban">Urban Matrix</string>
+    <string name="fs_category_line_format">%1$s · %2$s</string>
+    <string name="fs_metric_line_format">%1$s · %2$s</string>
+
+    <!-- Guidelines -->
+    <string name="fs_guidelines_title">Guidelines</string>
+    <string name="fs_sop01_label">SOP 01</string>
+    <string name="fs_sop01_title">Coordinate Precision Standards</string>
+    <string name="fs_sop01_body">Record all spatial data using decimal degrees to six decimal places for optimal mapping accuracy. Verify GPS lock stability prior to logging canopy or soil core samples in Grid Sector 4.</string>
+    <string name="fs_sop02_label">SOP 02</string>
+    <string name="fs_sop02_title">Safety and PPE Protocols</string>
+    <string name="fs_sop02_body">Field personnel must wear high-visibility vests and steel-toed boots at all times during urban ecosystem baseline surveys. Maintain active radio check-ins with base camp every two hours while operating near heavy equipment.</string>
+    <string name="fs_sop03_label">SOP 03</string>
+    <string name="fs_sop03_title">Data Sync and Compliance</string>
+    <string name="fs_sop03_body">Ensure all timestamped logs and metric units are verified before triggering manual queue transmission. Pending submissions must be reconciled against the central server within twenty-four hours of capture.</string>
+    <string name="fs_compliance_title">Field Compliance Rules</string>
+    <string name="fs_compliance_1">Use metric units exclusively for all biomass and water quality measurements</string>
+    <string name="fs_compliance_2">Log exact weather conditions and ambient temperature for every ecological observation</string>
+    <string name="fs_compliance_3">Flag any structural anomalies immediately using the high-priority hazard tag</string>
+
+    <!-- Submission Detail -->
+    <string name="fs_detail_title">Submission Detail</string>
+    <string name="fs_back">Back</string>
+    <string name="fs_detail_not_found">Submission not found</string>
+    <string name="fs_edit">Edit</string>
+    <string name="fs_share">Share</string>
+    <string name="fs_share_unavailable">Sharing isn\'t available — field data stays on this device.</string>
+    <string name="fs_delete">Delete</string>
+    <string name="fs_delete_confirm_title">Delete Submission?</string>
+    <string name="fs_delete_confirm_message">Remove \"%1$s\" from local Sector 4 storage? This cannot be undone.</string>
+    <string name="fs_cancel">Cancel</string>
+    <string name="fs_attributes_title">Survey Attributes</string>
+    <string name="fs_attr_latitude">Latitude</string>
+    <string name="fs_attr_longitude">Longitude</string>
+    <string name="fs_attr_elevation">Elevation</string>
+    <string name="fs_attr_timestamp">Timestamp</string>
+    <string name="fs_attr_canopy">Canopy Cover</string>
+    <string name="fs_attr_species">Species ID</string>
+    <string name="fs_attr_dbh">DBH</string>
+    <string name="fs_attr_collector">Collector</string>
+    <string name="fs_notes_title">Observer Notes</string>
+    <string name="fs_value_percent">%1$s %%</string>
+    <string name="fs_value_meters">%1$s m</string>
+    <string name="fs_value_centimeters">%1$s cm</string>
+    <string name="fs_value_not_recorded">Not recorded</string>
+
+    <!-- New Survey form -->
+    <string name="fs_new_title">New Survey</string>
+    <string name="fs_edit_title">Edit Survey</string>
+    <string name="fs_new_subtitle">Grid Sector 4, Phase 2 Entry</string>
+    <string name="fs_section_site">Site &amp; Ecological Metrics</string>
+    <string name="fs_field_location">Survey Location Name *</string>
+    <string name="fs_field_location_hint">Enter the standard identifier for this location</string>
+    <string name="fs_field_location_placeholder">e.g. North Ridge Plot 12</string>
+    <string name="fs_field_canopy">Canopy Cover Estimate *</string>
+    <string name="fs_field_canopy_hint">Percentage of overhead foliage obstruction</string>
+    <string name="fs_field_vegetation">Primary Vegetation Type *</string>
+    <string name="fs_field_vegetation_hint">Select from standardized ecological classification list</string>
+    <string name="fs_veg_deciduous">Deciduous Broadleaf Forest</string>
+    <string name="fs_veg_conifer">Coniferous Evergreen Stand</string>
+    <string name="fs_veg_riparian">Riparian Woodland</string>
+    <string name="fs_veg_urban">Urban Matrix Canopy</string>
+    <string name="fs_field_soil">Soil Moisture Content *</string>
+    <string name="fs_field_soil_hint">Volumetric water content from probe</string>
+    <string name="fs_field_exposure">Exposure Condition *</string>
+    <string name="fs_exposure_full_sun">Full Sun / Open Sky</string>
+    <string name="fs_exposure_partial">Partial Shading</string>
+    <string name="fs_exposure_dense">Dense Canopy Cover</string>
+    <string name="fs_section_flags">Sample Flags &amp; Indicators</string>
+    <string name="fs_flag_standing_water">Standing water detected</string>
+    <string name="fs_flag_erosion">Erosion risk visible</string>
+    <string name="fs_section_stamp">Timestamp &amp; Location</string>
+    <string name="fs_field_date">Collection Date *</string>
+    <string name="fs_field_time">Collection Time *</string>
+    <string name="fs_field_gps">GPS Coordinates</string>
+    <string name="fs_gps_hint">Lat/Long in decimal degrees</string>
+    <string name="fs_section_media">Media &amp; Field Notes</string>
+    <string name="fs_attach_title">Site Photo Attachment</string>
+    <string name="fs_attach_optional">Optional</string>
+    <string name="fs_attach_hint">Attach site photo or document</string>
+    <string name="fs_attach_types">JPEG, PNG, or PDF up to 25MB</string>
+    <string name="fs_take_photo">Take Photo</string>
+    <string name="fs_choose_file">Choose File</string>
+    <string name="fs_photo_attached">Photo attached</string>
+    <string name="fs_photo_attached_title">Site photo attached</string>
+    <string name="fs_photo_attached_subtitle">Tap Remove to clear or replace below</string>
+    <string name="fs_remove_photo_short">Remove</string>
+    <string name="fs_remove_photo">Remove photo</string>
+    <string name="fs_field_notes">Field Technician Notes</string>
+    <string name="fs_notes_hint">Include any anomalies or wildlife sightings</string>
+    <string name="fs_notes_mock_placeholder">Dense understory observed near transect marker B</string>
+    <string name="fs_detail_hero_description">Site photo</string>
+    <string name="fs_save_draft">Save Draft</string>
+    <string name="fs_queue_sync">Queue Sync</string>
+    <string name="fs_error_required">This field is required.</string>
+    <string name="fs_error_number">Enter a number between 0 and 100.</string>
+    <string name="fs_error_save_failed">Couldn\'t save this survey. Please try again.</string>
+    <string name="fs_pick_date">Pick date</string>
+    <string name="fs_date_content_description">Pick date</string>
+    <string name="fs_time_content_description">Pick time</string>
+    <string name="fs_clear_search">Clear search</string>
+    <string name="fs_guidelines_search_hint">Filter SOPs or compliance rules</string>
+    <string name="fs_error_location_required">Survey Location Name is required</string>
+    <string name="fs_error_location_snackbar">Please enter a Survey Location Name.</string>
+    <string name="fs_error_validation">Please complete the required fields.</string>
+    <string name="fs_time_dialog_title">Select Collection Time</string>
+    <string name="fs_dialog_ok">OK</string>
+    <string name="fs_pick_time">Pick time</string>
+    <string name="fs_confirm">OK</string>
+    <string name="fs_dismiss">Cancel</string>
+
+    <!-- Tabs -->
+    <string name="fs_tab_surveys">Surveys</string>
+    <string name="fs_tab_guidelines">Guidelines</string>
+</resources>

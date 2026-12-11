@@ -10,6 +10,8 @@ import com.template.core.permissions.AndroidPermissionPort
 import com.template.core.persistence.camera.CameraPreferencesDataSource
 import com.template.core.persistence.media.MediaDatabase
 import com.template.data.media.MediaRepositoryImpl
+import com.template.data.survey.InMemorySession
+import com.template.data.survey.InMemorySurveyRepository
 import com.template.domain.camera.port.CameraPort
 import com.template.domain.camera.port.CameraPreferencesPort
 import com.template.domain.camera.usecase.CapturePhotoUseCase
@@ -21,7 +23,26 @@ import com.template.domain.media.usecase.ImportPickedImageUseCase
 import com.template.domain.media.usecase.ObserveMediaByIdUseCase
 import com.template.domain.media.usecase.ObserveMediaLibraryUseCase
 import com.template.domain.permission.port.PermissionPort
+import com.template.domain.survey.port.SessionPort
+import com.template.domain.survey.port.SurveyRepositoryPort
+import com.template.domain.survey.usecase.ClearAllSurveysUseCase
+import com.template.domain.survey.usecase.DeleteSurveyUseCase
+import com.template.domain.survey.usecase.DownloadTemplatesUseCase
+import com.template.domain.survey.usecase.ObserveSessionEmailUseCase
+import com.template.domain.survey.usecase.ObserveSessionUseCase
+import com.template.domain.survey.usecase.ObserveSurveyByIdUseCase
+import com.template.domain.survey.usecase.ObserveSurveysUseCase
+import com.template.domain.survey.usecase.ObserveTemplatesDownloadedUseCase
+import com.template.domain.survey.usecase.SaveSurveyUseCase
+import com.template.domain.survey.usecase.SignInUseCase
+import com.template.domain.survey.usecase.SignOutUseCase
+import com.template.domain.survey.usecase.SyncAllPendingUseCase
 import com.template.domain.permission.usecase.EnsureCameraPermissionUseCase
+import com.template.feature.fieldsync.auth.SignInViewModel
+import com.template.feature.fieldsync.detail.SubmissionDetailViewModel
+import com.template.feature.fieldsync.guidelines.GuidelinesViewModel
+import com.template.feature.fieldsync.newsurvey.NewSurveyViewModel
+import com.template.feature.fieldsync.surveys.SurveysViewModel
 import com.template.feature.media.camera.CameraViewModel
 import com.template.feature.media.detail.MediaDetailViewModel
 import com.template.feature.media.home.MediaHomeViewModel
@@ -77,6 +98,32 @@ fun appModule(appContext: Context) = module {
     single { ObserveMediaLibraryUseCase(get()) }
     single { ObserveMediaByIdUseCase(get()) }
     single { DeleteMediaUseCase(get()) }
+
+    // FieldSync (:data in-memory MVP slice behind domain ports)
+    single<SurveyRepositoryPort> { InMemorySurveyRepository() }
+    single<SessionPort> { InMemorySession() }
+    single { ObserveSurveysUseCase(get()) }
+    single { ObserveSurveyByIdUseCase(get()) }
+    single { SaveSurveyUseCase(get()) }
+    single { DeleteSurveyUseCase(get()) }
+    single { DownloadTemplatesUseCase(get()) }
+    single { ObserveTemplatesDownloadedUseCase(get()) }
+    single { ObserveSessionUseCase(get()) }
+    single { SignInUseCase(get()) }
+    single { ObserveSessionEmailUseCase(get()) }
+    single { SignOutUseCase(get()) }
+    single { SyncAllPendingUseCase(get()) }
+    single { ClearAllSurveysUseCase(get()) }
+
+    // Feature ViewModels (:feature:fieldsync)
+    viewModel { SignInViewModel(get()) }
+    viewModel { SurveysViewModel(get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { GuidelinesViewModel(get(), get(), get(), get(), get()) }
+    viewModel {
+        (surveyId: String) ->
+        SubmissionDetailViewModel(surveyId, get(), get(), get(), get(), get(), get(), get())
+    }
+    viewModel { (surveyId: String) -> NewSurveyViewModel(surveyId, get(), get()) }
 
     // Feature ViewModels (:feature:media)
     viewModel { MediaHomeViewModel(get(), get()) }

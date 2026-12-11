@@ -11,22 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -43,11 +27,19 @@ import com.template.domain.media.model.MediaItem
 import com.template.domain.media.model.MediaSource
 import com.template.feature.media.R
 import com.template.feature.media.common.messageKeyToRes
-import com.template.uikit.component.AppEmptyState
-import com.template.uikit.component.AppErrorCard
-import com.template.uikit.component.AppImage
-import com.template.uikit.component.AppLoadingState
-import com.template.uikit.theme.LocalAppSpacing
+import com.template.uikit.component.Button
+import com.template.uikit.component.ButtonVariant
+import com.template.uikit.component.ConfirmDialog
+import com.template.uikit.component.EmptyState
+import com.template.uikit.component.ErrorCard
+import com.template.uikit.component.Image
+import com.template.uikit.component.LoadingState
+import com.template.uikit.component.Scaffold
+import com.template.uikit.component.Text
+import com.template.uikit.component.TextRole
+import com.template.uikit.component.rememberSnackbarHostState
+import com.template.uikit.theme.Icons
+import com.template.uikit.theme.LocalSpacing
 import java.io.File
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -58,7 +50,6 @@ import java.util.Locale
  * Full view of one private photo: image, metadata, delete.
  * Deliberately NO share/export actions — the file stays in the sandbox.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MediaDetailScreen(
     viewModel: MediaDetailViewModel,
@@ -66,8 +57,8 @@ fun MediaDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val spacing = LocalAppSpacing.current
-    val snackbarHostState = remember { SnackbarHostState() }
+    val spacing = LocalSpacing.current
+    val snackbarHostState = rememberSnackbarHostState()
     var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
 
     // Clear BEFORE showing, keyed by the failure sequence (no replay).
@@ -76,7 +67,7 @@ fun MediaDetailScreen(
         val text = errorText
         if (text != null) {
             viewModel.onErrorShown()
-            snackbarHostState.showSnackbar(text)
+            snackbarHostState.show(text)
         }
     }
 
@@ -95,23 +86,14 @@ fun MediaDetailScreen(
 
     Scaffold(
         modifier = modifier,
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.media_detail_title)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack, enabled = !state.isDeleting) {
-                        Icon(
-                            imageVector = Icons.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.media_back),
-                        )
-                    }
-                },
-            )
-        },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        title = stringResource(R.string.media_detail_title),
+        onBack = onBack,
+        backContentDescription = stringResource(R.string.media_back),
+        backEnabled = !state.isDeleting,
+        snackbarHostState = snackbarHostState,
     ) { innerPadding ->
         when {
-            state.isLoading -> AppLoadingState(
+            state.isLoading -> LoadingState(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
@@ -119,7 +101,7 @@ fun MediaDetailScreen(
             item == null -> {
                 if (state.loadFailed) {
                     // Observation failed — distinct from "photo gone": offer Retry.
-                    AppErrorCard(
+                    ErrorCard(
                         message = stringResource(R.string.media_load_error),
                         onRetry = viewModel::retry,
                         retryLabel = stringResource(R.string.media_retry),
@@ -128,7 +110,7 @@ fun MediaDetailScreen(
                             .padding(innerPadding),
                     )
                 } else {
-                    AppEmptyState(
+                    EmptyState(
                         title = stringResource(R.string.media_detail_not_found),
                         actionLabel = stringResource(R.string.media_back),
                         onAction = onBack,
@@ -156,14 +138,14 @@ fun MediaDetailScreen(
                     if (state.loadFailed) {
                         // Retained item stays visible; surface the stale-load
                         // failure + retry instead of only a transient snackbar.
-                        AppErrorCard(
+                        ErrorCard(
                             message = stringResource(R.string.media_load_error),
                             onRetry = viewModel::retry,
                             retryLabel = stringResource(R.string.media_retry),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    AppImage(
+                    Image(
                         model = File(item.ref),
                         contentDescription = stringResource(R.string.media_photo_description),
                         modifier = Modifier
@@ -187,56 +169,39 @@ fun MediaDetailScreen(
                         if (width != null && height != null) {
                             Text(
                                 text = stringResource(R.string.media_dimensions, width, height),
-                                style = MaterialTheme.typography.bodyMedium,
                             )
                         }
                         Text(
                             // Localised by the platform formatter (units + locale).
                             text = sizeText,
-                            style = MaterialTheme.typography.bodyMedium,
                         )
                     }
 
                     Button(
+                        text = stringResource(R.string.media_delete),
                         onClick = { showDeleteConfirm = true },
                         enabled = !state.isDeleting,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                        ),
+                        variant = ButtonVariant.DESTRUCTIVE,
+                        icon = Icons.Delete,
                         modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Delete,
-                            contentDescription = null,
-                        )
-                        Text(
-                            text = stringResource(R.string.media_delete),
-                            modifier = Modifier.padding(start = spacing.sm),
-                        )
-                    }
+                    )
                 }
             }
         }
     }
 
     if (showDeleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            title = { Text(stringResource(R.string.media_delete_confirm_title)) },
-            text = { Text(stringResource(R.string.media_delete_confirm_message)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteConfirm = false
-                        viewModel.onDeleteConfirmed()
-                    },
-                ) { Text(stringResource(R.string.media_delete)) }
+        ConfirmDialog(
+            title = stringResource(R.string.media_delete_confirm_title),
+            message = stringResource(R.string.media_delete_confirm_message),
+            confirmLabel = stringResource(R.string.media_delete),
+            dismissLabel = stringResource(R.string.media_cancel),
+            destructive = true,
+            onConfirm = {
+                showDeleteConfirm = false
+                viewModel.onDeleteConfirmed()
             },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text(stringResource(R.string.media_cancel))
-                }
-            },
+            onDismiss = { showDeleteConfirm = false },
         )
     }
 }
@@ -247,8 +212,8 @@ private fun MetadataRow(label: String, value: String) {
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(label, style = MaterialTheme.typography.labelLarge)
-        Text(value, style = MaterialTheme.typography.bodyMedium)
+        Text(text = label, role = TextRole.LABEL_LARGE)
+        Text(text = value)
     }
 }
 

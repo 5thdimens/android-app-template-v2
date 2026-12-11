@@ -7,7 +7,6 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,16 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -44,11 +33,18 @@ import com.template.domain.media.model.MediaItem
 import com.template.domain.media.model.MediaSource
 import com.template.feature.media.R
 import com.template.feature.media.common.messageKeyToRes
-import com.template.uikit.component.AppEmptyState
-import com.template.uikit.component.AppErrorCard
-import com.template.uikit.component.AppImage
-import com.template.uikit.component.AppLoadingState
-import com.template.uikit.theme.LocalAppSpacing
+import com.template.uikit.component.Button
+import com.template.uikit.component.ButtonVariant
+import com.template.uikit.component.Card
+import com.template.uikit.component.EmptyState
+import com.template.uikit.component.ErrorCard
+import com.template.uikit.component.Image
+import com.template.uikit.component.LinearProgressIndicator
+import com.template.uikit.component.LoadingState
+import com.template.uikit.component.Scaffold
+import com.template.uikit.component.Text
+import com.template.uikit.component.rememberSnackbarHostState
+import com.template.uikit.theme.LocalSpacing
 import java.io.File
 import java.time.Instant
 
@@ -57,7 +53,6 @@ import java.time.Instant
  * Picking uses the system Photo Picker (`PickVisualMedia`, no permission);
  * on devices without it (older API levels) falls back to `GetContent`.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MediaHomeScreen(
     viewModel: MediaHomeViewModel,
@@ -67,8 +62,8 @@ fun MediaHomeScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val spacing = LocalAppSpacing.current
-    val snackbarHostState = remember { SnackbarHostState() }
+    val spacing = LocalSpacing.current
+    val snackbarHostState = rememberSnackbarHostState()
 
     // mimeType is passed as null: resolving it via ContentResolver.getType()
     // here would be a binder IPC on the main thread, and the file store
@@ -123,7 +118,7 @@ fun MediaHomeScreen(
             }
         } catch (t: IllegalStateException) {
             pickerLaunchInFlight = false
-            scope.launch { snackbarHostState.showSnackbar(genericError) }
+            scope.launch { snackbarHostState.show(genericError) }
         }
     }
 
@@ -134,14 +129,14 @@ fun MediaHomeScreen(
         val text = errorText
         if (text != null) {
             viewModel.onErrorShown()
-            snackbarHostState.showSnackbar(text)
+            snackbarHostState.show(text)
         }
     }
 
     Scaffold(
         modifier = modifier,
-        topBar = { TopAppBar(title = { Text(stringResource(R.string.media_home_title)) }) },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        title = stringResource(R.string.media_home_title),
+        snackbarHostState = snackbarHostState,
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -155,14 +150,17 @@ fun MediaHomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(spacing.sm),
             ) {
                 Button(
+                    text = stringResource(R.string.media_take_photo),
                     onClick = onOpenCamera,
                     modifier = Modifier.weight(1f),
-                ) { Text(stringResource(R.string.media_take_photo)) }
-                OutlinedButton(
+                )
+                Button(
+                    text = stringResource(R.string.media_pick_image),
                     onClick = { launchPicker() },
                     modifier = Modifier.weight(1f),
                     enabled = !state.isImporting,
-                ) { Text(stringResource(R.string.media_pick_image)) }
+                    variant = ButtonVariant.OUTLINED,
+                )
             }
 
             if (state.isImporting) {
@@ -174,14 +172,14 @@ fun MediaHomeScreen(
             }
 
             when {
-                state.isLoading && state.items.isEmpty() -> AppLoadingState(modifier = Modifier.weight(1f))
+                state.isLoading && state.items.isEmpty() -> LoadingState(modifier = Modifier.weight(1f))
                 // A transient observation failure must not hide an already
                 // loaded grid (mirrors the detail screen retaining its item).
                 state.items.isNotEmpty() -> Column(modifier = Modifier.weight(1f)) {
                     // Retained grid stays visible on a load failure, but the
                     // failure must not be silent: banner + retry above it.
                     if (state.loadFailed) {
-                        AppErrorCard(
+                        ErrorCard(
                             message = stringResource(R.string.media_load_error),
                             onRetry = viewModel::retry,
                             retryLabel = stringResource(R.string.media_retry),
@@ -194,13 +192,13 @@ fun MediaHomeScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                state.loadFailed -> AppErrorCard(
+                state.loadFailed -> ErrorCard(
                     message = stringResource(R.string.media_load_error),
                     onRetry = viewModel::retry,
                     retryLabel = stringResource(R.string.media_retry),
                     modifier = Modifier.weight(1f),
                 )
-                else -> AppEmptyState(
+                else -> EmptyState(
                     title = stringResource(R.string.media_empty_title),
                     message = stringResource(R.string.media_empty_message),
                     modifier = Modifier.weight(1f),
@@ -224,7 +222,7 @@ private fun MediaGrid(
     onOpenDetail: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val spacing = LocalAppSpacing.current
+    val spacing = LocalSpacing.current
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = spacing.md * 7),
         modifier = modifier,
@@ -247,12 +245,12 @@ private fun MediaGrid(
             )
             val openLabel = stringResource(R.string.media_open_photo)
             Card(
-                modifier = Modifier
-                    .aspectRatio(1f)
-                    .clickable(onClickLabel = openLabel) { onOpenDetail(item.id) },
+                modifier = Modifier.aspectRatio(1f),
+                onClick = { onOpenDetail(item.id) },
+                onClickLabel = openLabel,
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    AppImage(
+                    Image(
                         model = File(item.ref),
                         contentDescription = itemDescription,
                         modifier = Modifier.fillMaxSize(),

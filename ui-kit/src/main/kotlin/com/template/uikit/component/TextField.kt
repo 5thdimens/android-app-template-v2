@@ -1,0 +1,611 @@
+package com.template.uikit.component
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField as MaterialOutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.input.ImeAction as UiImeAction
+import androidx.compose.ui.text.input.KeyboardType as UiKeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.template.uikit.theme.Icons
+import com.template.uikit.theme.ShapeToken
+import com.template.uikit.theme.Theme
+import com.template.uikit.theme.resolve
+
+enum class KeyboardType {
+    TEXT, NUMBER, EMAIL, PASSWORD, PHONE, URI, DECIMAL,
+}
+
+internal fun KeyboardType.toMaterial(): UiKeyboardType = when (this) {
+    KeyboardType.TEXT -> UiKeyboardType.Text
+    KeyboardType.NUMBER -> UiKeyboardType.Number
+    KeyboardType.EMAIL -> UiKeyboardType.Email
+    KeyboardType.PASSWORD -> UiKeyboardType.Password
+    KeyboardType.PHONE -> UiKeyboardType.Phone
+    KeyboardType.URI -> UiKeyboardType.Uri
+    KeyboardType.DECIMAL -> UiKeyboardType.Decimal
+}
+
+enum class ImeAction { UNSPECIFIED, DONE, SEARCH, SEND, NEXT, GO, PREVIOUS }
+
+internal fun ImeAction.toMaterial(): UiImeAction = when (this) {
+    ImeAction.UNSPECIFIED -> UiImeAction.Unspecified
+    ImeAction.DONE -> UiImeAction.Done
+    ImeAction.SEARCH -> UiImeAction.Search
+    ImeAction.SEND -> UiImeAction.Send
+    ImeAction.NEXT -> UiImeAction.Next
+    ImeAction.GO -> UiImeAction.Go
+    ImeAction.PREVIOUS -> UiImeAction.Previous
+}
+
+/**
+ * Shared Breeze field chrome behind every text-entry component in this
+ * library (text, number, search, dropdown, date/time). Idle fill is the
+ * deepest neutral (surface-3); focus lifts it one step (surface-2) and
+ * draws a 1.5dp primary outline, both animated over the 120ms state-change
+ * motion token. Errors keep the lifted fill with an error outline.
+ * Written for `:ui-kit` from the stitch1 spec values — the source repo's
+ * component files were not ported.
+ */
+@Composable
+internal fun FieldShell(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(14.dp),
+    active: Boolean,
+    isError: Boolean = false,
+    minHeight: androidx.compose.ui.unit.Dp = 48.dp,
+    containerOverride: Color? = null,
+    content: @Composable () -> Unit,
+) {
+    val colors = Theme.colors
+    val status = Theme.statusColors
+    val motionMs = Theme.motion.stateChangeMs
+    val container by animateColorAsState(
+        targetValue = when {
+            containerOverride != null -> containerOverride
+            active || isError -> colors.surfaceVariant
+            else -> status.surface3
+        },
+        animationSpec = tween(motionMs),
+        label = "field_container",
+    )
+    val border by animateColorAsState(
+        targetValue = when {
+            isError -> colors.error
+            active -> colors.primary
+            else -> Color.Transparent
+        },
+        animationSpec = tween(motionMs),
+        label = "field_border",
+    )
+    Surface(
+        shape = shape,
+        color = container,
+        border = BorderStroke(if (active || isError) 1.5.dp else 1.dp, border),
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = minHeight),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun FieldLabelLine(label: String) {
+    Text(
+        text = label,
+        role = TextRole.LABEL_MEDIUM,
+        color = TextColor.ON_SURFACE,
+        modifier = Modifier.padding(bottom = 4.dp),
+    )
+}
+
+@Composable
+private fun FieldSupportingLine(text: String, isError: Boolean) {
+    Text(
+        text = text,
+        role = TextRole.BODY_SMALL,
+        color = if (isError) TextColor.ERROR else TextColor.ON_SURFACE_VARIANT,
+        modifier = Modifier.padding(top = 4.dp),
+    )
+}
+
+/**
+ * Breeze filled text field: flat neutral fill, no underline indicator,
+ * 14dp radius, 48dp minimum height. [label] renders as the form label
+ * above the field (the stitch form pattern); [supportingText] renders as
+ * the helper line below it. Icons are [Icons] tokens at 20dp.
+ */
+@Composable
+fun TextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    placeholder: String? = null,
+    supportingText: String? = null,
+    isError: Boolean = false,
+    enabled: Boolean = true,
+    readOnly: Boolean = false,
+    singleLine: Boolean = true,
+    maxLines: Int = 1,
+    minLines: Int = 1,
+    leadingIcon: Icons? = null,
+    trailingIcon: Icons? = null,
+    trailingIconContentDescription: String? = null,
+    // When set, the trailing glyph becomes an icon button (password
+    // visibility toggles, clear-field actions) instead of a static glyph.
+    trailingIconOnClick: (() -> Unit)? = null,
+    // Password masking owned here: callers pass visibility state only,
+    // never raw VisualTransformation types.
+    isPassword: Boolean = false,
+    passwordVisible: Boolean = true,
+    shape: ShapeToken = ShapeToken.MEDIUM,
+    // Optional type-role override (e.g. BODY_MEDIUM for the search field,
+    // whose mock placeholder sets in one line at body-md size).
+    textRole: TextRole? = null,
+    // Legacy Material filled-field knob kept for call-site compatibility;
+    // the Breeze chrome never draws an indicator line.
+    showIndicator: Boolean = true,
+    containerColor: Color = Color.Unspecified,
+    keyboardType: KeyboardType = KeyboardType.TEXT,
+    imeAction: ImeAction = ImeAction.UNSPECIFIED,
+    onImeAction: (() -> Unit)? = null,
+    // Placeholder ink: ink-2 by default, ink-3 for the larger survey-form
+    // placeholders (stitch `placeholderInk3`).
+    placeholderInk3: Boolean = false,
+    tabularNums: Boolean = false,
+    // Dropdown/menu anchors force the focused chrome while expanded.
+    forceFocusedStyle: Boolean = false,
+    // Date/time-pair fields sit tighter to their leading glyph.
+    compactHorizontalPadding: Boolean = false,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val active = isFocused || forceFocusedStyle
+    val colors = Theme.colors
+    val status = Theme.statusColors
+
+    val textStyle = (textRole?.toTextStyle() ?: Theme.typography.bodyMedium).copy(
+        color = if (enabled) colors.onSurface else colors.onSurfaceVariant,
+        fontFeatureSettings = if (tabularNums) "tnum" else null,
+    )
+    val placeholderColor = if (placeholderInk3) status.ink3 else colors.onSurfaceVariant
+
+    val startPadding = when {
+        leadingIcon != null && compactHorizontalPadding -> 2.dp
+        leadingIcon != null -> 4.dp
+        compactHorizontalPadding -> 12.dp
+        else -> 16.dp
+    }
+    val endPadding = when {
+        trailingIcon != null -> 4.dp
+        compactHorizontalPadding -> 10.dp
+        else -> 16.dp
+    }
+    val leadingWidth = if (compactHorizontalPadding) 36.dp else 40.dp
+
+    Column(modifier = modifier) {
+        if (label != null) FieldLabelLine(label)
+        FieldShell(
+            shape = shape.resolve(),
+            active = active,
+            isError = isError,
+            containerOverride = containerColor.takeIf { it != Color.Unspecified },
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = startPadding, end = endPadding),
+            ) {
+                if (leadingIcon != null) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = leadingWidth,
+                            minHeight = 48.dp,
+                        ),
+                    ) {
+                        Icon(
+                            icon = leadingIcon,
+                            contentDescription = null,
+                            tint = IconTint.ON_SURFACE_VARIANT,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 12.dp),
+                ) {
+                    if (value.isEmpty() && !placeholder.isNullOrEmpty()) {
+                        androidx.compose.material3.Text(
+                            text = placeholder,
+                            style = (textRole?.toTextStyle() ?: Theme.typography.bodyMedium)
+                                .copy(color = placeholderColor),
+                            maxLines = if (singleLine) 1 else maxLines,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        enabled = enabled,
+                        readOnly = readOnly,
+                        singleLine = singleLine,
+                        minLines = minLines,
+                        maxLines = if (singleLine) 1 else maxLines,
+                        textStyle = textStyle,
+                        visualTransformation = if (isPassword && !passwordVisible) {
+                            PasswordVisualTransformation()
+                        } else {
+                            VisualTransformation.None
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = keyboardType.toMaterial(),
+                            imeAction = imeAction.toMaterial(),
+                        ),
+                        keyboardActions = if (onImeAction != null) {
+                            KeyboardActions(onAny = { onImeAction() })
+                        } else {
+                            KeyboardActions.Default
+                        },
+                        cursorBrush = SolidColor(colors.primary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { isFocused = it.isFocused },
+                    )
+                }
+                if (trailingIcon != null) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.defaultMinSize(minWidth = 40.dp, minHeight = 48.dp),
+                    ) {
+                        if (trailingIconOnClick != null) {
+                            IconButton(
+                                onClick = trailingIconOnClick,
+                                icon = trailingIcon,
+                                contentDescription = trailingIconContentDescription ?: "",
+                            )
+                        } else {
+                            Icon(
+                                icon = trailingIcon,
+                                contentDescription = trailingIconContentDescription,
+                                tint = IconTint.ON_SURFACE_VARIANT,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (supportingText != null) FieldSupportingLine(supportingText, isError)
+    }
+}
+
+/**
+ * Decimal number input (canopy %, soil moisture, …): decimal keyboard,
+ * tabular figures, optional trailing unit glyph slot via [trailingIcon].
+ */
+@Composable
+fun DecimalField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    placeholder: String? = null,
+    supportingText: String? = null,
+    isError: Boolean = false,
+    enabled: Boolean = true,
+    readOnly: Boolean = false,
+    leadingIcon: Icons? = null,
+    trailingIcon: Icons? = null,
+    imeAction: ImeAction = ImeAction.NEXT,
+    onImeAction: (() -> Unit)? = null,
+) {
+    TextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        label = label,
+        placeholder = placeholder,
+        supportingText = supportingText,
+        isError = isError,
+        enabled = enabled,
+        readOnly = readOnly,
+        leadingIcon = leadingIcon,
+        trailingIcon = trailingIcon,
+        keyboardType = KeyboardType.DECIMAL,
+        imeAction = imeAction,
+        onImeAction = onImeAction,
+        tabularNums = true,
+    )
+}
+
+/** Whole-number input (counts, quantities): number keyboard, tabular figures. */
+@Composable
+fun NumberField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    placeholder: String? = null,
+    supportingText: String? = null,
+    isError: Boolean = false,
+    enabled: Boolean = true,
+    readOnly: Boolean = false,
+    leadingIcon: Icons? = null,
+    trailingIcon: Icons? = null,
+    imeAction: ImeAction = ImeAction.NEXT,
+    onImeAction: (() -> Unit)? = null,
+) {
+    TextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        label = label,
+        placeholder = placeholder,
+        supportingText = supportingText,
+        isError = isError,
+        enabled = enabled,
+        readOnly = readOnly,
+        leadingIcon = leadingIcon,
+        trailingIcon = trailingIcon,
+        keyboardType = KeyboardType.NUMBER,
+        imeAction = imeAction,
+        onImeAction = onImeAction,
+        tabularNums = true,
+    )
+}
+
+/**
+ * Multi-line notes input with the character counter inside the field
+ * (bottom-right, tabular, ink-2) exactly as the stitch form specifies.
+ * Input beyond [maxLength] is rejected at the field.
+ */
+@Composable
+fun TextAreaField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    maxLength: Int? = null,
+    label: String? = null,
+    placeholder: String? = null,
+    supportingText: String? = null,
+    isError: Boolean = false,
+    enabled: Boolean = true,
+    minLines: Int = 3,
+    maxLines: Int = 5,
+    keyboardType: KeyboardType = KeyboardType.TEXT,
+    imeAction: ImeAction = ImeAction.UNSPECIFIED,
+    onImeAction: (() -> Unit)? = null,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val colors = Theme.colors
+    Column(modifier = modifier) {
+        if (label != null) FieldLabelLine(label)
+        FieldShell(active = isFocused, isError = isError, minHeight = 96.dp) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+                ) {
+                    if (value.isEmpty() && !placeholder.isNullOrEmpty()) {
+                        Text(
+                            text = placeholder,
+                            role = TextRole.BODY_MEDIUM,
+                            color = TextColor.ON_SURFACE_VARIANT,
+                        )
+                    }
+                    BasicTextField(
+                        value = value,
+                        onValueChange = { next ->
+                            if (maxLength == null || next.length <= maxLength) {
+                                onValueChange(next)
+                            }
+                        },
+                        enabled = enabled,
+                        textStyle = Theme.typography.bodyMedium.copy(color = colors.onSurface),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = keyboardType.toMaterial(),
+                            imeAction = imeAction.toMaterial(),
+                        ),
+                        keyboardActions = if (onImeAction != null) {
+                            KeyboardActions(onAny = { onImeAction() })
+                        } else {
+                            KeyboardActions.Default
+                        },
+                        cursorBrush = SolidColor(colors.primary),
+                        minLines = minLines,
+                        maxLines = maxLines,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { isFocused = it.isFocused },
+                    )
+                }
+                if (maxLength != null) {
+                    Text(
+                        text = "${value.length}/$maxLength",
+                        role = TextRole.BODY_SMALL,
+                        color = TextColor.ON_SURFACE_VARIANT,
+                        tabularNums = true,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 12.dp, bottom = 8.dp),
+                    )
+                }
+            }
+        }
+        if (supportingText != null) FieldSupportingLine(supportingText, isError)
+    }
+}
+
+/** Outlined counterpart of [TextField]; identical token contract. */
+@Composable
+fun OutlinedTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    placeholder: String? = null,
+    supportingText: String? = null,
+    isError: Boolean = false,
+    enabled: Boolean = true,
+    readOnly: Boolean = false,
+    singleLine: Boolean = true,
+    maxLines: Int = 1,
+    minLines: Int = 1,
+    leadingIcon: Icons? = null,
+    trailingIcon: Icons? = null,
+    trailingIconContentDescription: String? = null,
+    trailingIconOnClick: (() -> Unit)? = null,
+    isPassword: Boolean = false,
+    passwordVisible: Boolean = true,
+    shape: ShapeToken = ShapeToken.MEDIUM,
+    keyboardType: KeyboardType = KeyboardType.TEXT,
+    imeAction: ImeAction = ImeAction.UNSPECIFIED,
+    onImeAction: (() -> Unit)? = null,
+) {
+    val colors = Theme.colors
+    MaterialOutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        enabled = enabled,
+        readOnly = readOnly,
+        label = label?.let { text -> { Text(text = text, role = null) } },
+        placeholder = placeholder?.let { text -> { Text(text = text, role = null) } },
+        leadingIcon = leadingIcon?.let { glyph ->
+            { Icon(icon = glyph, contentDescription = null) }
+        },
+        trailingIcon = trailingIcon?.let { glyph ->
+            {
+                if (trailingIconOnClick != null) {
+                    IconButton(
+                        onClick = trailingIconOnClick,
+                        icon = glyph,
+                        contentDescription = trailingIconContentDescription ?: "",
+                    )
+                } else {
+                    Icon(icon = glyph, contentDescription = trailingIconContentDescription)
+                }
+            }
+        },
+        supportingText = supportingText?.let { text -> { Text(text = text, role = null) } },
+        isError = isError,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = keyboardType.toMaterial(),
+            imeAction = imeAction.toMaterial(),
+        ),
+        keyboardActions = if (onImeAction != null) {
+            KeyboardActions(onAny = { onImeAction() })
+        } else {
+            KeyboardActions.Default
+        },
+        singleLine = singleLine,
+        maxLines = maxLines,
+        minLines = minLines,
+        shape = shape.resolve(),
+        visualTransformation = if (isPassword && !passwordVisible) {
+            PasswordVisualTransformation()
+        } else {
+            VisualTransformation.None
+        },
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = colors.onSurface,
+            unfocusedTextColor = colors.onSurface,
+            disabledTextColor = colors.onSurfaceVariant,
+            errorTextColor = colors.onSurface,
+            focusedContainerColor = colors.surface,
+            unfocusedContainerColor = colors.surface,
+            disabledContainerColor = colors.surfaceVariant,
+            errorContainerColor = colors.surface,
+            cursorColor = colors.primary,
+            focusedBorderColor = colors.primary,
+            unfocusedBorderColor = colors.outline,
+            disabledBorderColor = colors.outlineVariant,
+            errorBorderColor = colors.error,
+            focusedLabelColor = colors.primary,
+            unfocusedLabelColor = colors.onSurfaceVariant,
+            errorLabelColor = colors.error,
+            focusedLeadingIconColor = colors.onSurfaceVariant,
+            unfocusedLeadingIconColor = colors.onSurfaceVariant,
+            focusedTrailingIconColor = colors.onSurfaceVariant,
+            unfocusedTrailingIconColor = colors.onSurfaceVariant,
+            focusedPlaceholderColor = colors.onSurfaceVariant,
+            unfocusedPlaceholderColor = colors.onSurfaceVariant,
+        ),
+    )
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun TextFieldPreview() {
+    Theme {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(Theme.spacing.md),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Theme.spacing.md),
+        ) {
+            TextField(
+                value = "Filled value",
+                onValueChange = {},
+                label = "Name",
+                leadingIcon = Icons.Person,
+            )
+            DecimalField(
+                value = "74.5 %",
+                onValueChange = {},
+                label = "Canopy Cover",
+                supportingText = "Percentage of overhead foliage obstruction",
+            )
+            TextAreaField(
+                value = "",
+                onValueChange = {},
+                maxLength = 280,
+                label = "Notes",
+                placeholder = "Dense understory observed near transect marker B",
+            )
+            OutlinedTextField(
+                value = "",
+                onValueChange = {},
+                label = "Email",
+                placeholder = "you@example.com",
+                supportingText = "We never share it",
+                keyboardType = KeyboardType.EMAIL,
+            )
+        }
+    }
+}

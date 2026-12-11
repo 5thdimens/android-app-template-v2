@@ -1,0 +1,79 @@
+package com.template.feature.fieldsync.common
+
+import androidx.annotation.StringRes
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import com.template.feature.fieldsync.R
+import com.template.feature.fieldsync.SurveysRoute
+import com.template.feature.fieldsync.GuidelinesRoute
+import com.template.feature.fieldsync.SubmissionDetailRoute
+import com.template.feature.fieldsync.NewSurveyRoute
+import com.template.uikit.component.NavItem
+import com.template.uikit.component.NavigationBar
+import com.template.uikit.theme.Icons
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/** Tab indices shared by the bottom bar and Nav3 tab switching in :app. */
+const val TAB_SURVEYS: Int = 0
+const val TAB_GUIDELINES: Int = 1
+
+fun tabRoute(index: Int): Any = if (index == TAB_GUIDELINES) GuidelinesRoute else SurveysRoute
+
+@Composable
+fun FieldsyncBottomBar(selectedIndex: Int, onSelectTab: (Int) -> Unit) {
+    NavigationBar(
+        items = listOf(
+            NavItem(icon = Icons.Clipboard, label = stringResource(R.string.fs_tab_surveys)),
+            NavItem(icon = Icons.GuidelinesBook, label = stringResource(R.string.fs_tab_guidelines)),
+        ),
+        selectedIndex = selectedIndex,
+        onSelect = onSelectTab,
+    )
+}
+
+/** Routes that keep the tab bar visible (Sign In stands alone pre-auth). */
+fun isTabBarRoute(route: Any?): Boolean =
+    route is SurveysRoute || route is GuidelinesRoute ||
+        route is SubmissionDetailRoute || route is NewSurveyRoute
+
+/** Maps domain/UI-state error keys to localised copy (media-slice pattern). */
+@StringRes
+fun surveyErrorKeyToRes(key: String?): Int = when (key) {
+    "survey_error_invalid_credentials" -> R.string.fs_error_signin_failed
+    "survey_error_not_found" -> R.string.fs_detail_not_found
+    "survey_error_location" -> R.string.fs_error_location_snackbar
+    "survey_error_validation" -> R.string.fs_error_validation
+    else -> R.string.fs_error_generic
+}
+
+/** List-row timestamp: "Dec 9, 14:22" (UTC, per Breeze voice rules). */
+private val LIST_TS: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.US).withZone(ZoneOffset.UTC)
+
+/** Detail timestamp: "2026-12-09 14:22 UTC". */
+private val DETAIL_TS: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US).withZone(ZoneOffset.UTC)
+
+fun formatListTimestamp(instant: Instant): String = LIST_TS.format(instant)
+
+fun formatDetailTimestamp(instant: Instant): String = DETAIL_TS.format(instant) + " UTC"
+
+/** Decimal degrees, 4dp: "45.5152 N, -122.6784 W" (design format). */
+fun formatCoordinates(latitude: Double, longitude: Double): String {
+    val latDir = if (latitude >= 0) "N" else "S"
+    val lonDir = if (longitude >= 0) "E" else "W"
+    return String.format(
+        Locale.US,
+        "%.4f %s, %.4f %s",
+        kotlin.math.abs(latitude), latDir, kotlin.math.abs(longitude), lonDir,
+    )
+}
+
+/** Trims trailing zeros for metric attribute values: 74.5 / 28 / 64.2. */
+fun formatDecimal(value: Double): String {
+    val s = String.format(Locale.US, "%.1f", value)
+    return s.removeSuffix(".0")
+}

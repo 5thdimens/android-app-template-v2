@@ -2,7 +2,6 @@ package com.template.uikit.component
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -24,7 +23,7 @@ import coil3.request.crossfade
  * keeps Coil's layout-driven sizing (detail view).
  */
 @Composable
-fun AppImage(
+fun Image(
     model: Any?,
     contentDescription: String?,
     modifier: Modifier = Modifier,
@@ -43,7 +42,7 @@ fun AppImage(
             model
         }
     }
-    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant)) {
+    Box(modifier.background(com.template.uikit.theme.Theme.colors.surfaceVariant)) {
         AsyncImage(
             model = requestModel,
             contentDescription = contentDescription,

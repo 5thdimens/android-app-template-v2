@@ -1,0 +1,240 @@
+package com.template.uikit.component
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AssistChip as MaterialAssistChip
+import androidx.compose.material3.ElevatedAssistChip
+import androidx.compose.material3.ElevatedFilterChip
+import androidx.compose.material3.ElevatedSuggestionChip
+import androidx.compose.material3.FilterChip as MaterialFilterChip
+import androidx.compose.material3.InputChip as MaterialInputChip
+import androidx.compose.material3.SuggestionChip as MaterialSuggestionChip
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.template.uikit.theme.Icons
+import com.template.uikit.theme.Theme
+
+/** Breeze chips are pill-shaped (9999px): every chip below pins `CircleShape`.
+ *  Assist chip: smart/action shortcut (calendar invite, reply…). */
+@Composable
+fun AssistChip(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: Icons? = null,
+    elevated: Boolean = false,
+) {
+    val labelContent: @Composable () -> Unit = { Text(text = label, role = TextRole.LABEL_MEDIUM) }
+    val leadingIcon: (@Composable () -> Unit)? = icon?.let { glyph ->
+        { Icon(icon = glyph, contentDescription = null) }
+    }
+    if (elevated) {
+        ElevatedAssistChip(
+            onClick = onClick,
+            label = labelContent,
+            modifier = modifier,
+            shape = CircleShape,
+            enabled = enabled,
+            leadingIcon = leadingIcon,
+        )
+    } else {
+        MaterialAssistChip(
+            onClick = onClick,
+            label = labelContent,
+            modifier = modifier,
+            shape = CircleShape,
+            enabled = enabled,
+            leadingIcon = leadingIcon,
+        )
+    }
+}
+
+/** Suggestion chip: dynamic reply/suggestion row item. */
+@Composable
+fun SuggestionChip(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: Icons? = null,
+    elevated: Boolean = false,
+) {
+    val labelContent: @Composable () -> Unit = { Text(text = label, role = TextRole.LABEL_MEDIUM) }
+    val leadingIcon: (@Composable () -> Unit)? = icon?.let { glyph ->
+        { Icon(icon = glyph, contentDescription = null) }
+    }
+    if (elevated) {
+        ElevatedSuggestionChip(
+            onClick = onClick,
+            label = labelContent,
+            modifier = modifier,
+            shape = CircleShape,
+            enabled = enabled,
+            icon = leadingIcon,
+        )
+    } else {
+        MaterialSuggestionChip(
+            onClick = onClick,
+            label = labelContent,
+            modifier = modifier,
+            shape = CircleShape,
+            enabled = enabled,
+            icon = leadingIcon,
+        )
+    }
+}
+
+/**
+ * Filter chip for faceted selection. The leading glyph slot shows the
+ * check while selected (unless [showCheckWhenSelected] is false), else
+ * the caller-supplied [icon] (if any).
+ */
+@Composable
+fun FilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: Icons? = null,
+    showCheckWhenSelected: Boolean = true,
+    elevated: Boolean = false,
+) {
+    val leadingIcon: @Composable () -> Unit = {
+        when {
+            selected && showCheckWhenSelected -> Icon(icon = Icons.Check, contentDescription = null)
+            icon != null -> Icon(icon = icon, contentDescription = null)
+        }
+    }
+    val chipColors = Theme.colors
+    if (elevated) {
+        ElevatedFilterChip(
+            selected = selected,
+            onClick = onClick,
+            label = { Text(text = label, role = TextRole.LABEL_MEDIUM) },
+            modifier = modifier,
+            shape = CircleShape,
+            enabled = enabled,
+            leadingIcon = leadingIcon,
+        )
+    } else if (!showCheckWhenSelected && icon == null) {
+        // Breeze screen filter chip (stitch Surveys): a plain pill — ink
+        // fill with inverse text when selected, surface-2 fill with a
+        // line-2 hairline when not; label-medium at 16x9dp padding.
+        Surface(
+            color = if (selected) SurfaceColor.ON_BACKGROUND else SurfaceColor.SURFACE_VARIANT,
+            shape = com.template.uikit.theme.ShapeToken.FULL,
+            bordered = !selected,
+            modifier = modifier
+                .clip(CircleShape)
+                .clickable(enabled = enabled, onClick = onClick)
+                .semantics { this.selected = selected },
+        ) {
+            Text(
+                text = label,
+                role = TextRole.LABEL_MEDIUM,
+                color = if (selected) TextColor.INVERSE_ON_SURFACE else TextColor.ON_SURFACE,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+            )
+        }
+    } else {
+        MaterialFilterChip(
+            selected = selected,
+            onClick = onClick,
+            label = { Text(text = label, role = TextRole.LABEL_MEDIUM) },
+            modifier = modifier,
+            shape = CircleShape,
+            enabled = enabled,
+            leadingIcon = leadingIcon,
+            colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                containerColor = chipColors.surfaceVariant,
+                labelColor = chipColors.onSurface,
+                iconColor = chipColors.onSurfaceVariant,
+                selectedContainerColor = chipColors.onBackground,
+                selectedLabelColor = chipColors.inverseOnSurface,
+                selectedLeadingIconColor = chipColors.inverseOnSurface,
+            ),
+            border = androidx.compose.material3.FilterChipDefaults.filterChipBorder(
+                enabled = enabled,
+                selected = selected,
+                borderWidth = androidx.compose.ui.unit.Dp(1f),
+                selectedBorderWidth = androidx.compose.ui.unit.Dp(1f),
+                borderColor = chipColors.outlineVariant,
+                selectedBorderColor = chipColors.onBackground,
+            ),
+        )
+    }
+}
+
+/**
+ * Input chip for entered tokens/addresses. [avatarIcon] renders as the
+ * leading avatar; [trailingIcon] (often a dismiss glyph, whose
+ * description the caller localises) renders at the end.
+ */
+@Composable
+fun InputChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    avatarIcon: Icons? = null,
+    trailingIcon: Icons? = null,
+    trailingIconContentDescription: String? = null,
+) {
+    MaterialInputChip(
+        label = { Text(text = label, role = TextRole.LABEL_MEDIUM) },
+        selected = selected,
+        onClick = onClick,
+        modifier = modifier,
+        shape = CircleShape,
+        enabled = enabled,
+        avatar = avatarIcon?.let { glyph ->
+            { Icon(icon = glyph, contentDescription = null) }
+        },
+        trailingIcon = trailingIcon?.let { glyph ->
+            { Icon(icon = glyph, contentDescription = trailingIconContentDescription) }
+        },
+    )
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun ChipPreview() {
+    Theme {
+        var selected by remember { mutableStateOf(true) }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(Theme.spacing.md),
+            verticalArrangement = Arrangement.spacedBy(Theme.spacing.sm),
+        ) {
+            AssistChip(label = "Add to calendar", onClick = {}, icon = Icons.Calendar)
+            SuggestionChip(label = "Sounds great", onClick = {})
+            FilterChip(label = "Photos", selected = selected, onClick = { selected = !selected })
+            InputChip(
+                label = "jetpack@compose.dev",
+                selected = true,
+                onClick = {},
+                avatarIcon = Icons.Person,
+                trailingIcon = Icons.Close,
+                trailingIconContentDescription = "Remove",
+            )
+        }
+    }
+}

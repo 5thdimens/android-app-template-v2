@@ -777,3 +777,342 @@ Deferred (unchanged): corrupt-DB index rebuild (above), HEIC import on
 API 26–27, `:ui-kit` snapshot tests, Detekt/convention plugin,
 targetSdk-37 behaviour (no API 36/37 emulator run; API 31 device remains
 the gate), Room WAL `synchronous` durability tuning.
+
+## Ninth-pass audit — Dec 10, 2026 (ui-kit-only component library)
+
+Request: extend every Jetpack Compose UI component in `:ui-kit`, align all
+of them with the app design system, and make the app use only the extended
+library — so consistency fixes land in one place. Decisions taken with the
+maintainer: **full Material3 catalog**, **opinionated `App*` APIs** (no
+Material3 types in wrapper signatures; the two unavoidable scope-type
+exposures are documented in code), **ban Material3+icons imports outside
+`:ui-kit`** (foundation layout/modifier APIs and `:core:camera`'s
+`CameraPreview` remain the documented exceptions), **remove direct deps +
+a `verifyUiKitOnly` Gradle task** (same pattern as `verifyModuleDag`, wired
+into CI; verified red on the pre-migration tree, green after).
+
+### Theme tokens completed (`theme/AppTheme.kt`, new `theme/AppIcons.kt`)
+
+* All Material3 color roles now populated in light/dark schemes built from
+  an expanded `AppPalette` (previously only primary/secondary/surface/error
+  were set, everything else fell back to M3 baseline colours).
+* Explicit `Typography` (full type scale) and `Shapes` tokens passed to
+  `MaterialTheme`; `AppTheme.colors/typography/shapes/spacing` accessors so
+  features never import `MaterialTheme` directly. `AppSpacing.xxl` added.
+* **`dynamicColor` default flipped to `false`** (parameter kept): dynamic
+  colour silently overrode the brand palette on API 31+, defeating the
+  alignment goal. Visual change vs. the previous build on API 31+.
+* `AppIcons`: curated tokens over `material-icons-core` only (extended set
+  deliberately not pulled in); `ImageVector` held `internal`, so features
+  reference `AppIcons.*` and never `Icons.*`.
+
+### Wrapper catalog (`:ui-kit/component/`, one family per file)
+
+`AppText` (role/colour tokens), `AppButton` (+ destructive variant, icon
+buttons, back button, FABs, segmented buttons), `AppTextField`/
+`AppOutlinedTextField`, `AppCheckbox`/`AppTriStateCheckbox`/`AppRadioButton`/
+`AppSwitch`/`AppSlider`/`AppRangeSlider`, chips (assist/suggestion/filter/
+input, elevated forms), `AppCard`/`AppSurface`/`AppDivider`/`AppBadge`/
+`AppBadgedBox`/`AppListItem`, `AppScaffold` (title/back/snackbar convenience
++ slot form)/`AppTopAppBar` (4 variants)/`AppBottomAppBar`, navigation
+bar/rail/drawer (own `AppDrawerState`)/tabs, `AppConfirmDialog`/`AppDialog`/
+modal bottom sheet (own `AppBottomSheetState`), `AppSnackbarHost` + own
+`AppSnackbarHostState`, progress (circular/linear/wavy/loading/contained),
+`AppDropdownMenu` (checkable rows), `AppExposedDropdownMenu`, `AppSearchBar`/
+`AppDockedSearchBar`, date/time pickers (own epoch-millis state wrappers),
+carousels, pull-to-refresh, tooltips, swipe-to-dismiss. Existing
+`AppStates` rebuilt on the new wrappers; `AppPermissionRationaleDialog`
+now delegates to `AppConfirmDialog`; `AppImage` switched to the token
+accessor. Every file carries previews.
+
+Material3 resolves to **1.5.0** (BOM 2026.12.00); several classic overloads
+are deprecated there (value-based `Slider`/`SearchBar`, `confirmValueChange`
+on swipe-to-dismiss, standard bottom-sheet state). The wrappers deliberately
+keep the classic value-based APIs behind the opinionated surface — the
+deprecation warnings are confined to `:ui-kit` and the migration to
+state-based overloads, when needed, is a ui-kit-only change. Deferred as
+expressive-DSL components with no first use-case yet: ButtonGroup/
+FloatingToolbar/AppBar-row DSLs, WideNavigationRail, ToggleButton/SplitButton
+families, ScrollField, SecureTextField, BottomSheetScaffold, vertical/generic
+carousel. Unused-catalog wrapper signatures (pickers/search/carousel) are
+provisional by design — first real use may revise them, cheaply, in ui-kit.
+
+### Migration + dependency rewire
+
+All three feature screens + `MainActivity` now compose only `App*`
+components (incl. `AppErrorBanner` replacing the camera error scrim's raw
+`MaterialTheme` reads, `AppConfirmDialog` for delete-confirm and permission
+rationale, destructive delete via `AppButtonVariant.DESTRUCTIVE` +
+`AppIcons.Delete`). `:ui-kit` exposes compose-ui/ui-graphics/foundation/
+material3/icons-core/coil via `api`; `:app` and `:feature:media` direct
+compose/material3/icon declarations removed; `verifyModuleDag` allowlist
+unchanged. The duplicated snackbar block (identical in all 3 screens)
+collapses to `AppSnackbarHostState.show(...)`.
+
+### Verification
+
+`verifyModuleDag` OK; `verifyUiKitOnly` OK; `lintDebug` clean (all modules);
+`testDebugUnitTest :domain:test :core:foundation:test` successful (no logic
+code changes this pass); `:app:assembleDebug` + `:app:assembleRelease`
+(R8) succeed; `:ui-kit`/`:feature:media`/`:app` `assembleDebugAndroidTest`
+compile. **Connected tests were not run** (no device attached in the build
+environment — `adb devices` empty): re-run `:feature:media` + `:app` E2E on
+the SM-A015F (device awake, CAMERA granted) before release, incl. the
+font-scale-2.0 camera-controls and dark-mode visual checks for the new
+full color schemes. Deferred (unchanged): `:ui-kit` snapshot tests,
+`:ui-kit-catalog` Storybook micro-app, expressive-DSL wrappers above.
+
+## Tenth-pass audit — Dec 10, 2026 (`App*` prefix removed from `:ui-kit`)
+
+Mechanical rename across the whole design system: every public `:ui-kit`
+symbol drops the `App` prefix and takes its plain Material name
+(`AppButton`→`Button`, `AppText`→`Text`, `AppScaffold`→`Scaffold`,
+`AppTheme`→`Theme` (object + composable, mirroring `MaterialTheme`),
+`AppPalette`→`Palette`, `AppSpacing`→`Spacing`, `LocalAppSpacing`→
+`LocalSpacing`, `AppIcons`→`Icons`, all `App*` enums/state wrappers/
+`rememberApp*` helpers likewise; files renamed to match
+(`AppButton.kt`→`Button.kt`, `theme/AppTheme.kt`→`Theme.kt`, …).
+Consumers (`:app`, `:feature:media` main + the feature androidTest) updated
+in lockstep. Domain/foundation `AppError`/`AppPermission`/`AppFileStore`
+are untouched (not ui-kit symbols).
+
+Name collisions with the real Material3 components are resolved inside
+`:ui-kit` implementations via aliased imports (`androidx.compose.material3.
+Button as MaterialButton`, `Icons as MaterialIcons`, ui `KeyboardType`/
+`ImeAction` as `UiKeyboardType`/`UiImeAction`, …) — our wrappers still
+delegate to the genuine Material3 implementations, now referenced as
+`Material*`; nothing reimplements a component. Public wrapper signatures
+remain Material-free as before (the rename only exposes the plain names
+to consumers, who are already barred from importing Material3 by
+`verifyUiKitOnly`). One follow-up caught by the gates: the feature
+`MediaHomeScreenTest` referenced `AppTheme` and was renamed to `Theme`.
+
+Verification: `verifyModuleDag` OK; `verifyUiKitOnly` OK; `lintDebug`
+clean; `testDebugUnitTest :domain:test :core:foundation:test` successful;
+`:app:assembleDebug` + `:app:assembleRelease` (R8) succeed;
+`:ui-kit`/`:feature:media`/`:app` `assembleDebugAndroidTest` compile.
+Connected tests still not run (no device/`adb` in this environment) —
+same SM-A015F re-run note as the ninth pass applies before release.
+
+## Eleventh-pass audit — Dec 10, 2026 (stitch1 reconciliation: tokens, alerts sheet, assets)
+
+Request: implement the design system and screens from
+`github.com/jeneapopovvv/stitch1` (the exported FieldSync app) into this
+template — design system and pages only, with the source repo's
+component files (`BreezeComponents.kt`, `FieldSyncInputs.kt`) explicitly
+**not** copied. The pre-existing uncommitted FieldSync port (passes
+above) was reconciled against that repo rather than rebuilt; the repo's
+Room/DataStore/Gemini stack stays out of scope (pages run on the
+in-memory domain slice).
+
+### Token reconciliation (`:ui-kit` Theme)
+
+* `onSecondary`/`onTertiary` → white (stitch1 `OnSecondaryWhite`/
+  `OnTertiaryWhite`), overriding the DESIGN.md foreground pair
+  (`#191919`/`#333333`); fixture + conformance test updated to record
+  the override deliberately instead of hand-matching silently.
+* Shapes → stitch1 `FieldSyncShapes` (10/10/14/18/24). This also fixes a
+  fidelity bug: screen cards intend the 18dp `large` slot, which the old
+  shifted scale rendered at 24dp. Sign-In card moves to `EXTRA_LARGE`
+  (its source radius is 24dp); ui-kit `TextField` default shape is now
+  `MEDIUM` (14dp, the source input radius; search keeps its pill shape).
+* Dark scheme → stitch1's exported dark ramp verbatim (background
+  `#121416`, surface `#191C1F`, containers `#5A1908/#0A3A61/#00453B`,
+  error `#D32F34`/`#5C1518`, status darks `#39C66B/#F3A72D/…`),
+  replacing the derived ramp. The template still follows the system
+  setting; stitch1's app itself hardcodes light at its root.
+* Added `Icons.DeleteSweep`/`Icons.Logout` tokens and
+  `IconTint.SUCCESS`/`ON_*_CONTAINER` status tints.
+
+### Alerts sheet (rebuilt, not copied)
+
+* New `feature/fieldsync/common/SyncAlertsSheet.kt` on the ui-kit
+  `ModalBottomSheet` wrapper: pending-count banner (warning/success
+  status containers), Transmit Pending Queue, Clear Local Templates,
+  Sign Out. Wired to the bell on Surveys, Guidelines (new
+  `GuidelinesViewModel`), and Submission Detail — replacing the
+  "No new notifications" snackbar stubs.
+* Domain/data seam extended in the same pattern: `SessionPort` gains
+  `observeEmail()` + `signOut()`; `SurveyRepositoryPort` gains
+  `syncAllPending()` (PENDING/DRAFT → SYNCED) + `clearAllSurveys()`
+  (drops records, resets the templates gate so the empty state shows).
+  Use cases + Koin bindings added; `pendingCount` semantics aligned to
+  pending+draft (test updated). Host navigates sign-out back to
+  `SignInRoute` (stack reset) from all three tabs/detail. A shadowing
+  bug in `InMemorySession` (`email` param vs flow) was caught by the
+  compiler and fixed by renaming the flow.
+
+### Assets
+
+* Bundled stitch1's three site photos (`canopy_cover`, `soil_hydrology`,
+  `urban_transect`): Submission Detail hero now selects by category
+  (replacing the single HTML-extracted hero), and New Survey shows the
+  canopy photo as its pre-pick placeholder. `:feature:media` untouched,
+  per scope.
+
+### On-device verification (SM-A015F, Android 12) — run twice
+
+The full journey (sign-in → empty state → alerts sheet → download →
+list → detail → guidelines → alerts sheet → new-survey form) was driven
+on the attached device **twice from a cleared install**, plus the
+instrumented `:app:connectedDebugAndroidTest` E2E journey. The first
+pass caught two real defects that unit tests/previews could not:
+
+1. **Alerts-sheet crash**: ui-kit `rememberBottomSheetState()` used
+   `rememberStandardBottomSheetState(initialValue = Hidden)`, which the
+   current Material3 `SheetState` rejects ("initial value must be one
+   of the enabled values") — the wrapper had simply never been called
+   before. Fixed to `rememberModalBottomSheetState(skipPartiallyExpanded
+   = true)` in `Dialog.kt`.
+2. **Missing detail heroes**: the hero was gated on the domain
+   `hasHeroPhoto` flag, which only the Flora seed sets, so Hydrology/
+   Urban details showed no photo (stitch1 shows a category hero on
+   every detail). Gate removed; verified the soil-hydrology hero
+   renders on device.
+
+Second pass additionally exercised the sheet functionally — Clear
+Local Templates returns the list to the empty state, Sign Out returns
+to a fresh Sign In — and confirmed the New Survey photo placeholder,
+category heroes, bottom navigation, and token styling (orange pill
+CTAs, soft-tint pills/tiles, 18dp cards, 14dp inputs) on device. No
+crashes in the final build (logcat crash buffer clean).
+
+### Verification
+
+`verifyModuleDag` + `verifyUiKitOnly` OK; `lintDebug` clean (all
+modules); full `testDebugUnitTest` + `:domain:test` successful
+(incl. updated Breeze conformance/token tests); `:app:assembleDebug`
+and `:app:assembleRelease` (R8 + shrink) succeed;
+`:ui-kit`/`:feature:fieldsync`/`:app` `assembleDebugAndroidTest`
+compile; `:app:connectedDebugAndroidTest` passes on the SM-A015F.
+One transient `:core:persistence` KSP incremental-snapshot failure
+mid-pass was cleared by `:core:persistence:clean` (unrelated module,
+no source change). Remaining before release: dark-mode visual pass on
+device (scheme is unit-tested; the manual device passes ran in light
+mode). The whole FieldSync port remains uncommitted in the working
+tree pending review.
+
+## Twelfth-pass audit — Dec 10, 2026 (stitch1 design system 1:1 + full field-input set)
+
+Request: implement the design system and screens from
+`github.com/jeneapopovvv/stitch1` one-to-one (design system + pages
+only; the source repo's component files not copied), then align the
+rest of the ui-kit with the new system, with a field input for every
+data kind (text, number, date, time, file, image, list dropdown, …).
+The pre-existing uncommitted port was audited screen-by-screen and
+component-by-component against the stitch1 Kotlin sources + HTML
+mocks and reworked wherever it diverged. All new code is written
+fresh in `:ui-kit` idiom from the spec values — no stitch1 component
+file was ported.
+
+### `:ui-kit` design-system alignment
+
+* **Text fields rebuilt on shared Breeze chrome** (`FieldShell`):
+  idle surface-3 fill → surface-2 + 1.5dp primary outline on focus
+  (120ms `state-change` tween), error outline, 14dp radius, 48dp
+  height, primary cursor. `TextField` reimplemented on
+  `BasicTextField` with placeholder ink-2/ink-3, tabular figures,
+  forced-focused style (dropdown anchors), compact padding (date/time
+  pair), trailing-icon buttons; `OutlinedTextField` colours pinned.
+* **New field inputs**: `DecimalField`/`NumberField` (tabular,
+  decimal/number keyboards), `TextAreaField` (max-length enforced,
+  in-field tabular counter), `DateField` + `TimeField` (leading
+  glyph buttons opening `DatePickerDialog`/`TimePickerDialog`),
+  `TimePickerDialog`, `SearchField` (pill, focus lift, clear button),
+  `RadioTileOption`/`CheckboxTileOption` (filled form tiles with
+  custom glyphs), `FormField` (label + optional qualifier + helper),
+  `ImageField` (dashed dropzone, camera + photo-picker launchers,
+  128dp preview + Remove pill), `FileField` (document picker
+  dropzone). `:ui-kit` now `api`s `activity-compose` so attachment
+  fields own their contracts. `ExposedDropdownMenu` rebuilt on the
+  shared chrome (primary outline while expanded, selected row in
+  primary with trailing check).
+* **Chrome components aligned to stitch tokens**: custom
+  `NavigationBar` (line-2 hairline, primary-soft pill, 22dp glyphs,
+  on-primary-container selected tint; rail tint aligned likewise),
+  custom compact/large `TopAppBar` (title-large / display-large,
+  status-inset padding, stitch paddings), `CircleIconButton`
+  (40dp disc, line-2 border, 48dp target) backing the SURFACE icon
+  button, `Button` 48dp default height with bordered SURFACE variant,
+  pinned OUTLINED colours, compact height/icon/label/content-padding
+  controls (36dp toolbar button at stitch 14dp padding), custom
+  pill `FilterChip` (ink fill selected, surface-2 + hairline
+  unselected, label-medium, no check glyph), `Card` OUTLINED pinned
+  to surface + line-2 border + 1dp elevation, `Surface` bordered
+  mode + success/warning/inverse/on-background containers,
+  destructive `ConfirmDialog` confirm as error text button (stitch
+  delete dialog), `HorizontalPager` + `CarouselDots` for the detail
+  gallery, `EmptyState` illustration slot (240×128, 24dp),
+  `Text` tabular/italic switches, `Icons` additions (outlined
+  calendar/check-circle/schedule, attach-file, image), spacing
+  tokens for stitch fixed sizes (tile/icon/field/hero), status
+  slots extended with ink-3/line-2/surface-3, `EXTRA_LARGE_TOP`
+  shape for the overlapping detail sheet.
+
+### Screens (feature/fieldsync, 1:1 vs stitch1)
+
+* **Sign In**: centred 24dp card (max 420dp), 56dp sparkle disc,
+  stitch prefilled demo credentials (min password 4), single inline
+  error line in stitch priority, forgot-password dialog, and the
+  create-account mode (collector-name field, animated toggle row
+  with annotated spans).
+* **Surveys + No Surveys Yet**: large bar / compact bar split with
+  stitch wiring (empty-state back+search download templates),
+  search pill with clear button, custom filter pills, single-row
+  toolbar (dynamic counts, sort pill, 36dp New Survey), section
+  header with total pill + Export All (share intent kept stubbed per
+  the template privacy contract), cards with 40dp soft tiles and
+  stitch status pills (incl. "N pending"), dynamic counts replacing
+  the hardcoded 142s, surface-2 empty-results card, footer note.
+* **Guidelines**: large bar with search toggle filtering SOPs and
+  compliance rules (query in the ViewModel), 36dp tiles, label-small
+  code pills, bordered compliance card.
+* **Submission Detail**: compact bar (search pops to Surveys root),
+  208dp hero pager (3 category pages) with dot pill, 24dp-top
+  overlapping sheet (-16dp), headline title + sector/status flow
+  row + edit/share/delete discs, attribute grid (label-medium,
+  tabular values, italic species), always-shown Observer Notes card
+  with divider + observation rows, stitch delete-dialog copy,
+  "Submission not found" empty branch.
+* **New/Edit Survey**: four stitch cards (Site / Conditions /
+  Timestamp / Media & Notes), tile radio/checkbox groups, date+time
+  field pair with pickers, editable GPS text field (hemisphere and
+  signed forms parsed on save), dashed photo dropzone with
+  take/choose/remove, notes textarea with in-field counter, action
+  bar scrolling with the form, stitch mock defaults for new forms
+  (75 % canopy, 24.5 % soil, first vegetation/exposure, 2026-12-09
+  14:32, sample GPS), location-required snackbar + inline helpers.
+* **Seeds/domain**: `Survey.pendingCount` added; seed records now
+  reproduce stitch1 `seedSectorTemplates` verbatim (first record
+  PENDING ×12, coordinates/notes/observations per category).
+* **Alerts sheet**: action rows rebuilt as bordered surface tiles
+  with plain icons and title-medium titles (stitch spec).
+
+### Verification
+
+`verifyModuleDag` + `verifyUiKitOnly` OK; all JVM unit suites pass
+(incl. new GPS/percent/defaults tests — one real bug caught: signed
+GPS form dropped its minus sign); `:app:lintDebug` clean;
+`:app:assembleDebug` + `:app:assembleRelease` succeed; all
+`assembleDebugAndroidTest` targets compile. On-device (SM-A015F,
+API 31): `:app` FieldSync journey E2E passes (sign-in → empty state
+→ download → list → search → detail → guidelines → new-survey
+validation; the step-6 button now scrolls with the form so the test
+swipes the scrollable node first); `:ui-kit` pixel conformance
+passes (dark-swatch expectations corrected to the stitch dark
+ramp); `:feature:media`, `:core:files`, `:core:persistence`,
+`:data`, `:core:camera` connected suites pass. Manual screenshot
+pass over every screen (sign-in, empty state, list, alerts sheet,
+detail + scrolled notes, guidelines, form card 1/2/3/4, expanded
+dropdown, dark mode) — all match the stitch mocks; the list toolbar
+button needed stitch's 14dp content padding to hold one line at
+360dp. The E2E journey was then re-run green on the final code
+(SM-A015F reconnected Dec 11; result XML tests=1 failures=0, 27s —
+the first attempt after reconnect hit a Samsung MTP popup and timed
+out at the sign-in step, the immediate rerun passed clean). Known deliberate
+deviations (unchanged from earlier passes): Export/Share stay
+snackbar stubs (template privacy contract forbids ACTION_SEND);
+date/time fields are picker-driven read-only displays (stitch
+allows typing); the template follows the system dark setting where
+stitch1 hardcodes light. The whole FieldSync port remains
+uncommitted in the working tree pending review.

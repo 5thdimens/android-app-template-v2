@@ -1,0 +1,106 @@
+package com.template.feature.fieldsync.guidelines
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.template.core.foundation.result.Result
+import com.template.domain.survey.model.SyncStatus
+import com.template.domain.survey.usecase.ClearAllSurveysUseCase
+import com.template.domain.survey.usecase.ObserveSessionEmailUseCase
+import com.template.domain.survey.usecase.ObserveSurveysUseCase
+import com.template.domain.survey.usecase.SignOutUseCase
+import com.template.domain.survey.usecase.SyncAllPendingUseCase
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class GuidelinesUiState(
+    val sessionEmail: String = "",
+    /** Queued submissions (pending + drafts) for the alerts sheet. */
+    val pendingCount: Int = 0,
+    /** SOP/compliance filter text (large-bar search toggle). */
+    val query: String = "",
+    val showSearch: Boolean = false,
+    val errorKey: String? = null,
+    val errorSeq: Long = 0,
+)
+
+/**
+ * Guidelines tab (UDF): the SOP content is static, so this ViewModel only
+ * feeds the top-bar alerts sheet (session email, pending count, and its
+ * sync / clear / sign-out actions) — mirroring the Surveys tab wiring.
+ */
+class GuidelinesViewModel(
+    private val observeSurveys: ObserveSurveysUseCase,
+    private val observeSessionEmail: ObserveSessionEmailUseCase,
+    private val syncAllPending: SyncAllPendingUseCase,
+    private val clearAllSurveys: ClearAllSurveysUseCase,
+    private val signOut: SignOutUseCase,
+) : ViewModel() {
+
+    private val _state = MutableStateFlow(GuidelinesUiState())
+    val state: StateFlow<GuidelinesUiState> = _state.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            observeSessionEmail().collect { email ->
+                _state.update { it.copy(sessionEmail = email) }
+            }
+        }
+        viewModelScope.launch {
+            observeSurveys().collect { result ->
+                if (result is Result.Success) {
+                    _state.update { state ->
+                        state.copy(
+                            pendingCount = result.value.count { survey ->
+                                survey.syncStatus == SyncStatus.PENDING ||
+                                    survey.syncStatus == SyncStatus.DRAFT
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun onSyncAllPending() {
+        viewModelScope.launch {
+            if (syncAllPending() is Result.Failure) {
+                _state.update {
+                    it.copy(errorKey = "survey_error_generic", errorSeq = it.errorSeq + 1)
+                }
+            }
+        }
+    }
+
+    fun onClearAllSurveys() {
+        viewModelScope.launch {
+            if (clearAllSurveys() is Result.Failure) {
+                _state.update {
+                    it.copy(errorKey = "survey_error_generic", errorSeq = it.errorSeq + 1)
+                }
+            }
+        }
+    }
+
+    fun onSignOut() {
+        viewModelScope.launch { signOut() }
+    }
+
+    fun onQueryChange(value: String) {
+        _state.update { it.copy(query = value) }
+    }
+
+    /** Search icon toggles the filter pill; hiding it clears the query. */
+    fun onToggleSearch() {
+        _state.update {
+            val next = !it.showSearch
+            it.copy(showSearch = next, query = if (next) it.query else "")
+        }
+    }
+
+    fun onErrorShown() {
+        _state.update { it.copy(errorKey = null) }
+    }
+}

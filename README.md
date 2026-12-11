@@ -17,8 +17,9 @@ concurrency, lifecycle, release hardening).
 | --- | --- |
 | `:core:foundation` | Pure-JVM shared kernel: `Result`, `AppError`, `Logger`, `Clock`, dispatchers |
 | `:domain` | Pure-JVM business logic: entities, ports, use cases |
-| `:ui-kit` | Design system (theme tokens + components); display models only |
+| `:ui-kit` | Design system: full theme tokens + the complete opinionated Material3 wrapper catalog (`Button`, `Text`, `Scaffold`, … — the ONLY component library `:app`/features may use); display models only |
 | `:feature:media` | Photo UI (home / camera / detail) + ViewModels (Navigation3) |
+| `:feature:fieldsync` | FieldSync pages (sign-in / surveys / new survey / detail / guidelines) on `:ui-kit` only; the current `:app` entry (in-memory data slice behind domain ports) |
 | `:data` | Repository: Room rows + private files, kept consistent |
 | `:core:permissions` | Android runtime-permission status port |
 | `:core:files` | Private file store (`filesDir/media`, `filesDir/tmp`) |
@@ -30,7 +31,13 @@ Dependency rules are enforced mechanically:
 
 ```sh
 ./gradlew verifyModuleDag   # parses every build file, fails on DAG violations
+./gradlew verifyUiKitOnly   # fails if :app/:feature main sources import Material3/icons directly
 ```
+
+All components come from `:ui-kit`'s wrappers (exposed to consumers
+via `api` dependencies); `:app` and `:feature:*` declare no Compose
+Material3/icon dependencies of their own. Foundation layout/modifier APIs
+and `:core:camera`'s `CameraPreview` are the documented exceptions.
 
 ## Build & test
 

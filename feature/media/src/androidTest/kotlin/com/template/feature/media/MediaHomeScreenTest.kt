@@ -12,7 +12,7 @@ import com.template.domain.media.usecase.ImportPickedImageUseCase
 import com.template.domain.media.usecase.ObserveMediaLibraryUseCase
 import com.template.feature.media.home.MediaHomeScreen
 import com.template.feature.media.home.MediaHomeViewModel
-import com.template.uikit.theme.AppTheme
+import com.template.uikit.theme.Theme
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
@@ -57,7 +57,7 @@ class MediaHomeScreenTest {
         )
 
         composeRule.setContent {
-            AppTheme {
+            Theme {
                 MediaHomeScreen(
                     viewModel = viewModel,
                     onOpenCamera = {},

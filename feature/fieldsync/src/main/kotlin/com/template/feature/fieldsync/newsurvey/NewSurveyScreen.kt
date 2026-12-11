@@ -1,0 +1,478 @@
+package com.template.feature.fieldsync.newsurvey
+
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.template.domain.survey.model.ExposureCondition
+import com.template.domain.survey.model.Survey
+import com.template.domain.survey.model.VegetationType
+import com.template.feature.fieldsync.R
+import com.template.feature.fieldsync.common.FieldsyncBottomBar
+import com.template.feature.fieldsync.common.TAB_SURVEYS
+import com.template.feature.fieldsync.common.surveyErrorKeyToRes
+import com.template.uikit.component.Button
+import com.template.uikit.component.ButtonVariant
+import com.template.uikit.component.Card
+import com.template.uikit.component.CardVariant
+import com.template.uikit.component.CheckboxTileOption
+import com.template.uikit.component.DateField
+import com.template.uikit.component.DecimalField
+import com.template.uikit.component.Divider
+import com.template.uikit.component.ExposedDropdownMenu
+import com.template.uikit.component.FormField
+import com.template.uikit.component.ImeAction
+import com.template.uikit.component.ImageField
+import com.template.uikit.component.LoadingState
+import com.template.uikit.component.RadioTileOption
+import com.template.uikit.component.Scaffold
+import com.template.uikit.component.Text
+import com.template.uikit.component.TextAreaField
+import com.template.uikit.component.TextColor
+import com.template.uikit.component.TextField
+import com.template.uikit.component.TextRole
+import com.template.uikit.component.TimeField
+import com.template.uikit.component.rememberSnackbarHostState
+import com.template.uikit.theme.Icons
+import com.template.uikit.theme.ShapeToken
+import com.template.uikit.theme.Theme
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+@Composable
+fun NewSurveyScreen(
+    viewModel: NewSurveyViewModel,
+    isEdit: Boolean,
+    onBack: () -> Unit,
+    onSaved: () -> Unit,
+    onSelectTab: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val snackbarHostState = rememberSnackbarHostState()
+
+    LaunchedEffect(state.savedSurveyId) {
+        if (state.savedSurveyId != null) onSaved()
+    }
+    val errorText = state.errorKey?.let { stringResource(surveyErrorKeyToRes(it)) }
+    LaunchedEffect(state.errorSeq) {
+        if (errorText != null) {
+            snackbarHostState.show(errorText)
+            viewModel.onErrorShown()
+        }
+    }
+
+    Scaffold(
+        modifier = modifier,
+        title = stringResource(if (isEdit) R.string.fs_edit_title else R.string.fs_new_title),
+        onBack = onBack,
+        backContentDescription = stringResource(R.string.fs_back),
+        snackbarHostState = snackbarHostState,
+        bottomBar = {
+            FieldsyncBottomBar(selectedIndex = TAB_SURVEYS, onSelectTab = onSelectTab)
+        },
+    ) { innerPadding ->
+        NewSurveyContent(
+            state = state,
+            onLocationChange = viewModel::onLocationChange,
+            onCanopyChange = viewModel::onCanopyChange,
+            onVegetationChange = viewModel::onVegetationChange,
+            onSoilChange = viewModel::onSoilChange,
+            onExposureChange = viewModel::onExposureChange,
+            onStandingWaterChange = viewModel::onStandingWaterChange,
+            onErosionRiskChange = viewModel::onErosionRiskChange,
+            onDateSelected = viewModel::onDateSelected,
+            onTimeSelected = viewModel::onTimeSelected,
+            onGpsChange = viewModel::onGpsChange,
+            onNotesChange = viewModel::onNotesChange,
+            onSaveDraft = viewModel::onSaveDraft,
+            onQueueSync = viewModel::onQueueSync,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        )
+    }
+}
+
+private val DATE_FMT: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US).withZone(ZoneOffset.UTC)
+
+@Composable
+private fun NewSurveyContent(
+    state: NewSurveyUiState,
+    onLocationChange: (String) -> Unit,
+    onCanopyChange: (String) -> Unit,
+    onVegetationChange: (VegetationType) -> Unit,
+    onSoilChange: (String) -> Unit,
+    onExposureChange: (ExposureCondition) -> Unit,
+    onStandingWaterChange: (Boolean) -> Unit,
+    onErosionRiskChange: (Boolean) -> Unit,
+    onDateSelected: (Long?) -> Unit,
+    onTimeSelected: (Int, Int) -> Unit,
+    onGpsChange: (String) -> Unit,
+    onNotesChange: (String) -> Unit,
+    onSaveDraft: () -> Unit,
+    onQueueSync: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val spacing = Theme.spacing
+    var photoBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var photoUri by remember { mutableStateOf<Uri?>(null) }
+
+    if (state.isLoadingExisting) {
+        LoadingState(modifier = modifier)
+        return
+    }
+
+    Box(
+        contentAlignment = Alignment.TopCenter,
+        modifier = modifier.fillMaxSize(),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(spacing.md),
+            modifier = Modifier
+                .widthIn(max = 600.dp)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = spacing.pageMargin, vertical = spacing.sm)
+                .padding(bottom = spacing.xl),
+        ) {
+            Text(
+                text = stringResource(R.string.fs_new_subtitle),
+                role = TextRole.HEADLINE_MEDIUM,
+            )
+
+            // --- Card 1: Site & Ecological Metrics ---
+            SectionCard(titleRes = R.string.fs_section_site) {
+                FormField(
+                    label = stringResource(R.string.fs_field_location),
+                    helperText = if (state.locationError) {
+                        stringResource(R.string.fs_error_location_required)
+                    } else {
+                        stringResource(R.string.fs_field_location_hint)
+                    },
+                    isError = state.locationError,
+                ) {
+                    TextField(
+                        value = state.locationName,
+                        onValueChange = onLocationChange,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("survey_location_input"),
+                        placeholder = stringResource(R.string.fs_field_location_placeholder),
+                        placeholderInk3 = true,
+                        isError = state.locationError,
+                        imeAction = ImeAction.NEXT,
+                    )
+                }
+
+                FormField(
+                    label = stringResource(R.string.fs_field_canopy),
+                    helperText = if (state.canopyError) {
+                        stringResource(R.string.fs_error_number)
+                    } else {
+                        stringResource(R.string.fs_field_canopy_hint)
+                    },
+                    isError = state.canopyError,
+                ) {
+                    DecimalField(
+                        value = state.canopyCover,
+                        onValueChange = onCanopyChange,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("canopy_cover_input"),
+                        isError = state.canopyError,
+                    )
+                }
+                FormField(
+                    label = stringResource(R.string.fs_field_vegetation),
+                    helperText = stringResource(R.string.fs_field_vegetation_hint),
+                    isError = state.vegetationError,
+                ) {
+                    ExposedDropdownMenu(
+                        options = listOf(
+                            stringResource(R.string.fs_veg_deciduous),
+                            stringResource(R.string.fs_veg_conifer),
+                            stringResource(R.string.fs_veg_riparian),
+                            stringResource(R.string.fs_veg_urban),
+                        ),
+                        selectedIndex = state.vegetationType?.ordinal ?: -1,
+                        onSelect = { index ->
+                            onVegetationChange(VegetationType.entries[index])
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vegetation_dropdown"),
+                    )
+                }
+
+                FormField(
+                    label = stringResource(R.string.fs_field_soil),
+                    helperText = if (state.soilError) {
+                        stringResource(R.string.fs_error_number)
+                    } else {
+                        stringResource(R.string.fs_field_soil_hint)
+                    },
+                    isError = state.soilError,
+                ) {
+                    DecimalField(
+                        value = state.soilMoisture,
+                        onValueChange = onSoilChange,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("soil_moisture_input"),
+                        isError = state.soilError,
+                    )
+                }
+            }
+
+            // --- Card 2: Conditions & Flags ---
+            SectionCard(titleRes = null) {
+                Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
+                    Text(
+                        text = stringResource(R.string.fs_field_exposure),
+                        role = TextRole.LABEL_MEDIUM,
+                    )
+                    RadioTileOption(
+                        label = stringResource(R.string.fs_exposure_full_sun),
+                        selected = state.exposure == ExposureCondition.FULL_SUN,
+                        onClick = { onExposureChange(ExposureCondition.FULL_SUN) },
+                    )
+                    RadioTileOption(
+                        label = stringResource(R.string.fs_exposure_partial),
+                        selected = state.exposure == ExposureCondition.PARTIAL_SHADING,
+                        onClick = { onExposureChange(ExposureCondition.PARTIAL_SHADING) },
+                    )
+                    RadioTileOption(
+                        label = stringResource(R.string.fs_exposure_dense),
+                        selected = state.exposure == ExposureCondition.DENSE_CANOPY,
+                        onClick = { onExposureChange(ExposureCondition.DENSE_CANOPY) },
+                    )
+                }
+                if (state.exposureError) FieldErrorText(number = false)
+
+                Divider()
+
+                Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
+                    Text(
+                        text = stringResource(R.string.fs_section_flags),
+                        role = TextRole.LABEL_MEDIUM,
+                    )
+                    CheckboxTileOption(
+                        label = stringResource(R.string.fs_flag_standing_water),
+                        checked = state.standingWater,
+                        onCheckedChange = onStandingWaterChange,
+                    )
+                    CheckboxTileOption(
+                        label = stringResource(R.string.fs_flag_erosion),
+                        checked = state.erosionRisk,
+                        onCheckedChange = onErosionRiskChange,
+                    )
+                }
+            }
+
+            // --- Card 3: Timestamp & Location ---
+            SectionCard(titleRes = R.string.fs_section_stamp) {
+                Row(horizontalArrangement = Arrangement.spacedBy(spacing.md)) {
+                    DateField(
+                        valueMillis = state.dateMillis,
+                        onValueChange = onDateSelected,
+                        label = stringResource(R.string.fs_field_date),
+                        placeholder = stringResource(R.string.fs_pick_date),
+                        isError = state.dateTimeError,
+                        formatValue = { millis ->
+                            DATE_FMT.format(Instant.ofEpochMilli(millis))
+                        },
+                        confirmLabel = stringResource(R.string.fs_dialog_ok),
+                        dismissLabel = stringResource(R.string.fs_dismiss),
+                        modifier = Modifier.weight(1f),
+                    )
+                    TimeField(
+                        hour = state.hour,
+                        minute = state.minute,
+                        onTimeChange = onTimeSelected,
+                        label = stringResource(R.string.fs_field_time),
+                        placeholder = stringResource(R.string.fs_pick_time),
+                        isError = state.dateTimeError,
+                        confirmLabel = stringResource(R.string.fs_dialog_ok),
+                        dismissLabel = stringResource(R.string.fs_dismiss),
+                        dialogTitle = stringResource(R.string.fs_time_dialog_title),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (state.dateTimeError) FieldErrorText(number = false)
+
+                FormField(
+                    label = stringResource(R.string.fs_field_gps),
+                    helperText = stringResource(R.string.fs_gps_hint),
+                ) {
+                    TextField(
+                        value = state.gpsText,
+                        onValueChange = onGpsChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        tabularNums = true,
+                        leadingIcon = Icons.Location,
+                    )
+                }
+            }
+
+            // --- Card 4: Media & Field Notes ---
+            SectionCard(titleRes = R.string.fs_section_media) {
+                FormField(
+                    label = stringResource(R.string.fs_attach_title),
+                    optionalLabel = stringResource(R.string.fs_attach_optional),
+                ) {
+                    ImageField(
+                        model = photoBitmap ?: photoUri,
+                        onImagePicked = { picked ->
+                            when (picked) {
+                                is Bitmap -> {
+                                    photoBitmap = picked
+                                    photoUri = null
+                                }
+                                is Uri -> {
+                                    photoUri = picked
+                                    photoBitmap = null
+                                }
+                            }
+                        },
+                        onRemove = {
+                            photoBitmap = null
+                            photoUri = null
+                        },
+                        placeholderModel = R.drawable.canopy_cover,
+                        emptyTitle = stringResource(R.string.fs_attach_hint),
+                        emptySubtitle = stringResource(R.string.fs_attach_types),
+                        attachedTitle = stringResource(R.string.fs_photo_attached_title),
+                        attachedSubtitle = stringResource(R.string.fs_photo_attached_subtitle),
+                        takePhotoLabel = stringResource(R.string.fs_take_photo),
+                        chooseFileLabel = stringResource(R.string.fs_choose_file),
+                        removeLabel = stringResource(R.string.fs_remove_photo_short),
+                        previewContentDescription = stringResource(R.string.fs_photo_attached),
+                    )
+                }
+
+                FormField(
+                    label = stringResource(R.string.fs_field_notes),
+                    optionalLabel = stringResource(R.string.fs_attach_optional),
+                    helperText = stringResource(R.string.fs_notes_hint),
+                ) {
+                    TextAreaField(
+                        value = state.notes,
+                        onValueChange = onNotesChange,
+                        maxLength = Survey.MAX_NOTES_LENGTH,
+                        placeholder = stringResource(R.string.fs_notes_mock_placeholder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("technician_notes_input"),
+                    )
+                }
+            }
+
+            // --- Action bar (scrolls with the form, per stitch) ---
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(spacing.md),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = spacing.xs),
+            ) {
+                Button(
+                    text = stringResource(R.string.fs_save_draft),
+                    onClick = onSaveDraft,
+                    variant = ButtonVariant.SURFACE,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("save_draft_button"),
+                    enabled = !state.isSaving,
+                )
+                Button(
+                    text = stringResource(R.string.fs_queue_sync),
+                    onClick = onQueueSync,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("queue_sync_button"),
+                    enabled = !state.isSaving,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionCard(titleRes: Int?, content: @Composable ColumnScope.() -> Unit) {
+    val spacing = Theme.spacing
+    Card(
+        variant = CardVariant.OUTLINED,
+        shape = ShapeToken.LARGE,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(spacing.lg),
+            verticalArrangement = Arrangement.spacedBy(spacing.md),
+        ) {
+            if (titleRes != null) {
+                Text(text = stringResource(titleRes), role = TextRole.TITLE_MEDIUM)
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun FieldErrorText(number: Boolean) {
+    Text(
+        text = stringResource(
+            if (number) R.string.fs_error_number else R.string.fs_error_required,
+        ),
+        role = TextRole.BODY_SMALL,
+        color = TextColor.ERROR,
+    )
+}
+
+
+@Preview(showBackground = true, widthDp = 390, heightDp = 900)
+@Composable
+private fun NewSurveyPreview() {
+    Theme {
+        NewSurveyContent(
+            state = NewSurveyUiState(locationName = "Canopy Density Transect 4A"),
+            onLocationChange = {},
+            onCanopyChange = {},
+            onVegetationChange = {},
+            onSoilChange = {},
+            onExposureChange = {},
+            onStandingWaterChange = {},
+            onErosionRiskChange = {},
+            onDateSelected = {},
+            onTimeSelected = { _, _ -> },
+            onGpsChange = {},
+            onNotesChange = {},
+            onSaveDraft = {},
+            onQueueSync = {},
+        )
+    }
+}

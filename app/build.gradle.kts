@@ -81,11 +81,11 @@ dependencies {
     implementation(project(":core:camera"))
     implementation(project(":data"))
     implementation(project(":feature:media"))
+    implementation(project(":feature:fieldsync"))
 
+    // Compose UI types come transitively (api) from :ui-kit — the single
+    // component funnel enforced by verifyUiKitOnly. No direct material3/ui here.
     implementation(platform(libs.androidx.compose.bom))
-    implementation(libs.androidx.compose.ui)
-    implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

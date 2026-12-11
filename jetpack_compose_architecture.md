@@ -392,7 +392,7 @@ Implemented in this repo, following §§1–3 with the Kotlin/Compose column:
 | `:core:persistence` | Room (`media.db`, WAL, exported schema) + DataStore camera prefs |
 | `:core:camera` | CameraX controller (domain `CameraPort`) + Compose `CameraPreview` widget |
 | `:data` | `MediaRepositoryImpl`: keeps Room rows and private files consistent (register/import/delete/prune) |
-| `:ui-kit` | Material3 theme + spacing tokens, app states, permission dialog, Coil `AppImage` |
+| `:ui-kit` | Full Material3 design system: complete light/dark color schemes, typography + shape + spacing tokens, curated `Icons`, and opinionated wrappers for the Material3 catalog under their plain Material names (buttons/FABs/segmented, text fields, selection, chips, cards/surfaces, scaffold/top/bottom app bars, navigation bar/rail/drawer/tabs, dialogs/bottom sheet, snackbar, progress incl. expressive wavy/loading, menus/exposed dropdown, search bars, date/time pickers, carousel, pull-to-refresh, tooltips, swipe-to-dismiss), app states, Coil `Image`. Inside `:ui-kit` implementations refer to the real Material3 components via `Material*`-aliased imports. `:app`/`:feature:*` must not import Material3 or icons directly (enforced by `verifyUiKitOnly`; foundation layout APIs exempt) |
 | `:feature:media` | Home grid (Photo Picker import), CameraX screen (permission state machine), Detail/delete; MVI/UDF |
 | `:app` | Composition root: Koin bindings, Navigation3 host, edge-to-edge shell |
 

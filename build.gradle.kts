@@ -32,9 +32,11 @@ tasks.register("verifyModuleDag") {
         ":core:camera" to setOf(":core:foundation", ":domain"),
         ":data" to setOf(":core:foundation", ":domain", ":core:persistence"),
         ":feature:media" to setOf(":core:foundation", ":domain", ":ui-kit", ":core:camera"),
+        ":feature:fieldsync" to setOf(":core:foundation", ":domain", ":ui-kit"),
         ":app" to setOf(
             ":core:foundation", ":domain", ":ui-kit", ":core:permissions",
             ":core:files", ":core:persistence", ":core:camera", ":data", ":feature:media",
+            ":feature:fieldsync",
         ),
     )
     // Test-classpath-only edges (documented, intentional).
@@ -62,5 +64,48 @@ tasks.register("verifyModuleDag") {
             "Module DAG violations:\n" + violations.joinToString("\n")
         }
         println("verifyModuleDag: OK (${allowedMain.size} modules within blueprint DAG)")
+    }
+}
+
+/**
+ * Enforces the ":ui-kit is the only Compose component library" rule:
+ * `:app` and every `:feature:*` module's MAIN sources must not import
+ * Material3 or Material icons directly — all components come from the
+ * opinionated wrappers (plain Material names) in `:ui-kit`. Foundation layout/modifier
+ * APIs (`androidx.compose.foundation`, `androidx.compose.ui.*`) stay
+ * allowed (idiomatic Compose, carries no visual design), as does
+ * `:core:camera`'s `CameraPreview` (the documented CameraX exception).
+ * Test sources are exempt (they assert on ui-test semantics, not design).
+ * Run in CI: `./gradlew verifyUiKitOnly`.
+ */
+tasks.register("verifyUiKitOnly") {
+    group = "verification"
+    description = "Fails when app/feature main sources import Material3/icons outside :ui-kit."
+    notCompatibleWithConfigurationCache("Reads source files at execution time.")
+
+    doLast {
+        val forbidden = Regex("""androidx\.compose\.material3\.|androidx\.compose\.material\.icons\.""")
+        val mainRoots = mutableListOf(file("app/src/main"))
+        file("feature").listFiles()?.filter { it.isDirectory }?.forEach { featureDir ->
+            mainRoots += File(featureDir, "src/main")
+        }
+        val violations = mutableListOf<String>()
+        for (root in mainRoots) {
+            if (!root.exists()) continue
+            for (source in root.walkTopDown().filter { it.isFile && it.extension == "kt" }) {
+                source.readLines().forEachIndexed { index, rawLine ->
+                    val line = rawLine.substringBefore("//")
+                    if (forbidden.containsMatchIn(line)) {
+                        val rel = source.path.removePrefix(rootProject.projectDir.path + "/")
+                        violations += "$rel:${index + 1}: ${line.trim()}"
+                    }
+                }
+            }
+        }
+        check(violations.isEmpty()) {
+            "Direct Material3/icons usage outside :ui-kit (use the :ui-kit components):\n" +
+                violations.joinToString("\n")
+        }
+        println("verifyUiKitOnly: OK (no direct Material3/icons imports in app/feature main sources)")
     }
 }

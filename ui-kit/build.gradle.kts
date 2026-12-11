@@ -37,13 +37,29 @@ kotlin {
 
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
-    implementation(libs.androidx.compose.ui)
-    implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.material3)
-    implementation(libs.coil3.compose)
+    // api (not implementation): :ui-kit is the single funnel for Compose in
+    // the app — consumers get every wrapped type transitively through here
+    // and must not declare compose/material3/icons dependencies themselves
+    // (enforced by the root verifyUiKitOnly task).
+    api(libs.androidx.compose.ui)
+    api(libs.androidx.compose.ui.graphics)
+    api(libs.androidx.compose.foundation)
+    api(libs.androidx.compose.material3)
+    api(libs.androidx.compose.material.icons.core)
+    // Extended icons for the Breeze field glyphs (visibility, photo_camera,
+    // upload_file, water_drop, …) — exposed only through the curated
+    // `Icons` enum in theme/Icons.kt, never raw MaterialIcons in features.
+    api(libs.androidx.compose.material.icons.extended)
+    api(libs.coil3.compose)
+    // Activity-result launchers for the design-system attachment fields
+    // (ImageField/FileField own their picker/camera contracts here so
+    // features never reach for platform contracts directly).
+    api(libs.androidx.activity.compose)
     debugImplementation(libs.androidx.compose.ui.tooling)
     implementation(libs.androidx.compose.ui.tooling.preview)
     testImplementation(libs.junit4)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
