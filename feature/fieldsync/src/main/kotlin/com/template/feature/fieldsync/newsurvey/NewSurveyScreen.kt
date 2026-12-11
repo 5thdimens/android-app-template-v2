@@ -358,7 +358,9 @@ private fun NewSurveyContent(
                     TextField(
                         value = state.gpsText,
                         onValueChange = onGpsChange,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("survey_gps_input"),
                         tabularNums = true,
                         leadingIcon = Icons.Location,
                     )
