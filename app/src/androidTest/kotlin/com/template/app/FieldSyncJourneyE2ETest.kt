@@ -1,7 +1,16 @@
 package com.template.app
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import android.content.Context
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -104,13 +113,10 @@ class FieldSyncJourneyE2ETest {
             composeRule.onAllNodesWithText("Grid Sector 4, Phase 2 Entry")
                 .fetchSemanticsNodes().isNotEmpty()
         }
-        // The action bar scrolls with the form (stitch layout): swipe the
-        // scrollable form itself until Queue Sync is on screen, then tap.
-        repeat(4) {
-            composeRule.onNode(hasScrollAction())
-                .performTouchInput { swipeUp() }
-            composeRule.waitForIdle()
-        }
+        // The action bar scrolls with the form (stitch layout): scroll the
+        // button into view (state-based text fields are each scrollable
+        // too, so a bare hasScrollAction() swipe is now ambiguous).
+        composeRule.onNodeWithText("Queue Sync").performScrollTo()
         composeRule.onNodeWithText("Queue Sync").assertIsDisplayed().performClick()
         composeRule.waitUntil(timeoutMillis = 10_000) {
             composeRule.onAllNodesWithText("Survey Location Name is required")
@@ -118,7 +124,81 @@ class FieldSyncJourneyE2ETest {
         }
         composeRule.onNodeWithText("Please enter a Survey Location Name.").assertIsDisplayed()
 
-        // 7. Back to the list, still intact
+        // 7. Complete the form: every input kind exercised on the real app.
+        fun field(tag: String) = composeRule.onNode(
+            hasSetTextAction() and hasAnyAncestor(hasTestTag(tag)),
+        )
+        // Wait out the validation snackbar (it overlays the action bar and
+        // swallows touch taps) — only the inline helper copy remains.
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            composeRule.onAllNodesWithText("Survey Location Name is required")
+                .fetchSemanticsNodes().size == 1
+        }
+        field("survey_location_input").performScrollTo().performTextReplacement("E2E Transect 9")
+        field("canopy_cover_input").performScrollTo().performTextReplacement("88.5")
+
+        // Dropdown list: open and pick Riparian.
+        composeRule.onNodeWithTag("vegetation_dropdown").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            composeRule.onAllNodesWithText("Riparian Woodland")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Riparian Woodland").performClick()
+
+        // Hide the soft keyboard raised by text entry: in the real
+        // activity it covers the lower form and swallows touch taps.
+        composeRule.activity.runOnUiThread {
+            val imm = composeRule.activity
+                .getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.hideSoftInputFromWindow(composeRule.activity.window.decorView.windowToken, 0)
+        }
+        composeRule.waitForIdle()
+
+        // Radio tile + checkbox tile.
+        composeRule.onNodeWithText("Partial Shading").performScrollTo().performClick()
+        composeRule.onNodeWithText("Erosion risk visible").performScrollTo().performClick()
+
+        // Date + time pickers: open and confirm each.
+        composeRule.onNodeWithText("2026-12-09").performScrollTo()
+        composeRule.onNodeWithText("2026-12-09").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            composeRule.onAllNodesWithText("OK").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("OK").performClick()
+        // Let the date dialog fully dismiss before tapping the time field.
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            composeRule.onAllNodesWithText("OK").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNode(
+            hasClickAction() and hasAnyAncestor(hasTestTag("survey_time_field")),
+        ).performScrollTo()
+        composeRule.onNode(
+            hasClickAction() and hasAnyAncestor(hasTestTag("survey_time_field")),
+        ).performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            composeRule.onAllNodesWithText("Select Collection Time")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("OK").performClick()
+
+        // Notes textarea (in-field counter shows 10/280).
+        field("technician_notes_input").performScrollTo().performTextInput("e2e notes")
+        composeRule.waitForIdle()
+
+        // Queue Sync via the button's OnClick semantics (snackbar-proof).
+        composeRule.onNodeWithText("Queue Sync").performScrollTo()
+        composeRule.onNodeWithText("Queue Sync").performSemanticsAction(SemanticsActions.OnClick)
+
+        // 8. Saved: back on the list with the new survey on top; open it.
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            composeRule.onAllNodesWithText("E2E Transect 9")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("E2E Transect 9").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            composeRule.onAllNodesWithText("e2e notes")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithContentDescription("Back").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000) {
             composeRule.onAllNodesWithText("Canopy Density Transect 4A")
