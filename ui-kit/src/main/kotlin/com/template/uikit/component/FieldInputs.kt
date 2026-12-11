@@ -5,8 +5,6 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,12 +30,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Icons
 import com.template.uikit.theme.Theme
@@ -84,9 +76,10 @@ fun FormField(
 }
 
 /**
- * Dashed attachment dropzone shared by [ImageField] and [FileField]:
- * idle surface-3 with a dashed ink-3 outline; once something is attached
- * the fill lifts to surface-2 and the outline turns solid primary.
+ * Attachment field chrome shared by [ImageField] and [FileField].
+ * Deliberately the same [FieldShell] as every other form field (idle
+ * surface-3 fill, lifted surface-2 fill + 1.5dp primary outline once
+ * attached) — no dashed dropzone outline.
  */
 @Composable
 private fun DropzoneShell(
@@ -94,53 +87,19 @@ private fun DropzoneShell(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val colors = Theme.colors
-    val status = Theme.statusColors
-    val bg by animateColorAsState(
-        targetValue = if (attached) colors.surfaceVariant else status.surface3,
-        animationSpec = tween(Theme.motion.stateChangeMs),
-        label = "dropzone_bg",
-    )
-    val strokeColor by animateColorAsState(
-        targetValue = if (attached) {
-            colors.primary
-        } else {
-            status.ink3.copy(alpha = 0.55f)
-        },
-        animationSpec = tween(Theme.motion.stateChangeMs),
-        label = "dropzone_border",
-    )
-    Column(
-        verticalArrangement = Arrangement.spacedBy(7.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(bg)
-            .drawBehind {
-                val strokeWidth = if (attached) 1.5.dp.toPx() else 1.25.dp.toPx()
-                val half = strokeWidth / 2f
-                val radius = (14.dp.toPx() - half).coerceAtLeast(0f)
-                drawRoundRect(
-                    color = strokeColor,
-                    topLeft = Offset(half, half),
-                    size = Size(size.width - strokeWidth, size.height - strokeWidth),
-                    cornerRadius = CornerRadius(radius, radius),
-                    style = Stroke(
-                        width = strokeWidth,
-                        pathEffect = if (attached) {
-                            null
-                        } else {
-                            PathEffect.dashPathEffect(
-                                floatArrayOf(5.dp.toPx(), 4.dp.toPx()),
-                                0f,
-                            )
-                        },
-                    ),
-                )
-            }
-            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 7.dp),
-        content = content,
-    )
+    FieldShell(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        active = attached,
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 7.dp),
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -239,7 +198,7 @@ private fun PillAction(
 
 /**
  * Photo attachment input (stitch New Survey "Site Photo Attachment"):
- * dashed dropzone with camera-capture and photo-picker actions, a 128dp
+ * attachment field (shared flat field chrome) with camera-capture and photo-picker actions, a 128dp
  * preview with a Remove pill overlay once attached. [model] is a display
  * model (`Bitmap`, `Uri`, or drawable resource) echoed back through
  * [onImagePicked]; persistence belongs to the caller.
