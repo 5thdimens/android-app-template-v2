@@ -1235,3 +1235,30 @@ tests and catalog app; API 36/37 device (SM-A015F/API 31 remains the
 gate). Commits: `e0859d0` baseline, `f19d992`+`f418830` ui-kit,
 `8bd689d` photo wiring, `66f5224` ui-kit tests, `2d41d66` fieldsync
 tests, `c30e845` E2E, this pass's docs/tests commit.
+
+### Review follow-up — Dec 11, 2026 (post-pass-13 code review)
+
+A line-by-line review of the pass-13 commits found three defects, all
+fixed and re-verified on the SM-A015F (ui-kit 24/24, files 14/14,
+fieldsync 3/3, app E2E forced-rerun 1/1; signed release rebuilt,
+redeployed, signature-checked, smoke-launched clean):
+
+1. **Main-thread directory creation (regression from the survey-area
+   refactor):** `saveImageStreamTo` took `destDir: File`, so the lazy
+   `mediaDir`/`surveyDir` initialisation (mkdirs) ran on the caller's
+   thread — the photo-import path calls it from `viewModelScope`
+   (Main). The destination is now a supplier evaluated inside the IO
+   block, restoring the file store's never-touch-disk-on-main rule.
+2. **Silent photo-pick failure:** an unreadable/oversized picked Uri
+   read to null in the screen and was dropped without feedback. It now
+   surfaces `survey_error_photo_failed` via `onPhotoPickFailed()`.
+3. **`TimeField` locale:** `LocalConfiguration.locales.get(0)` had no
+   fallback if the locale list were empty; now defaults to `Locale.US`.
+
+Also covered previously untested ground: `SearchBar` external collapse
+(`active=false`) is now exercised by the ui-kit interaction test
+(expanded content must leave the tree). Reviewed and left as-is, with
+reasons in code: secure-field node swap drops IME focus on visibility
+toggle (the tap causes it anyway); `OutlinedTextField` legacy API
+(documented suppression); slider external-sync during drags (standard
+controlled pattern, values come from the drag itself).
