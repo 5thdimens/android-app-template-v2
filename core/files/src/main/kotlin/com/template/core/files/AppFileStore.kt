@@ -91,19 +91,22 @@ class AppFileStore(
         input: InputStream,
         mimeType: String?,
         maxBytes: Long,
-    ): AppResult<StoredFile> = saveImageStreamTo(input, mimeType, maxBytes, mediaDir)
+    ): AppResult<StoredFile> = saveImageStreamTo(input, mimeType, maxBytes) { mediaDir }
 
     override suspend fun saveSurveyImageStream(
         input: InputStream,
         mimeType: String?,
         maxBytes: Long,
-    ): AppResult<StoredFile> = saveImageStreamTo(input, mimeType, maxBytes, surveyDir)
+    ): AppResult<StoredFile> = saveImageStreamTo(input, mimeType, maxBytes) { surveyDir }
 
+    // destDir is a supplier so the lazy directory creation (mkdirs) runs
+    // inside the IO block below, never on the caller's thread: callers
+    // include the main-thread ViewModel photo-import path.
     private suspend fun saveImageStreamTo(
         input: InputStream,
         mimeType: String?,
         maxBytes: Long,
-        destDir: File,
+        destDir: () -> File,
     ): AppResult<StoredFile> = withContext(dispatchers.io) {
         if (mimeType != null && !mimeType.trim().lowercase(Locale.ROOT).startsWith("image/")) {
             return@withContext Result.Failure(unsupportedType())
@@ -160,7 +163,7 @@ class AppFileStore(
                     throw NotAnImageException()
                 }
             val promoted = try {
-                promote(temp, info.mimeType, destDir)
+                promote(temp, info.mimeType, destDir())
             } catch (t: Throwable) {
                 temp.delete()
                 throw t

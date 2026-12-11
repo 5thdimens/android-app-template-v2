@@ -253,6 +253,13 @@ class NewSurveyViewModel(
         }
     }
 
+    /** Picked bytes could not be read (oversized/unreadable stream). */
+    fun onPhotoPickFailed() {
+        _state.update {
+            it.copy(errorKey = "survey_error_photo_failed", errorSeq = it.errorSeq + 1)
+        }
+    }
+
     /** Picker/camera could not start (no activity): surface it, don't swallow. */
     fun onPhotoLaunchFailed() {
         _state.update {

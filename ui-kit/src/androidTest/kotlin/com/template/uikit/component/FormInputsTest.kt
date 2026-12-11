@@ -12,7 +12,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
@@ -20,6 +22,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onParent
 import androidx.compose.ui.test.swipeRight
@@ -367,6 +370,7 @@ class FormInputsTest {
             ) {
                 Text(text = "No results found", modifier = Modifier.padding(16.dp))
             }
+            Button(text = "Collapse search", onClick = { active = false })
         }
         composeRule.onNode(hasSetTextAction()).performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) {
@@ -374,6 +378,14 @@ class FormInputsTest {
                 composeRule.onNodeWithText("No results found").assertIsDisplayed()
                 true
             }.getOrDefault(false)
+        }
+        // External collapse (active=false) must dismiss the expanded
+        // full-screen bar through the state sync, not leave it orphaned.
+        composeRule.onNodeWithText("Collapse search")
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("No results found")
+                .fetchSemanticsNodes().isEmpty()
         }
     }
 

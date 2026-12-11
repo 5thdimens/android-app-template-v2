@@ -117,6 +117,7 @@ fun NewSurveyScreen(
             onGpsChange = viewModel::onGpsChange,
             onNotesChange = viewModel::onNotesChange,
             onPhotoBytesPicked = viewModel::onPhotoBytesPicked,
+            onPhotoPickFailed = viewModel::onPhotoPickFailed,
             onPhotoRemoved = viewModel::onPhotoRemoved,
             onPhotoLaunchFailed = viewModel::onPhotoLaunchFailed,
             onSaveDraft = viewModel::onSaveDraft,
@@ -146,6 +147,7 @@ private fun NewSurveyContent(
     onGpsChange: (String) -> Unit,
     onNotesChange: (String) -> Unit,
     onPhotoBytesPicked: (ByteArray) -> Unit,
+    onPhotoPickFailed: () -> Unit,
     onPhotoRemoved: () -> Unit,
     onPhotoLaunchFailed: () -> Unit,
     onSaveDraft: () -> Unit,
@@ -392,7 +394,11 @@ private fun NewSurveyContent(
                                         else -> null
                                     }
                                 }
-                                if (bytes != null) onPhotoBytesPicked(bytes)
+                                if (bytes != null) {
+                                    onPhotoBytesPicked(bytes)
+                                } else {
+                                    onPhotoPickFailed()
+                                }
                             }
                         },
                         onRemove = onPhotoRemoved,
@@ -528,6 +534,7 @@ private fun NewSurveyPreview() {
             onGpsChange = {},
             onNotesChange = {},
             onPhotoBytesPicked = {},
+            onPhotoPickFailed = {},
             onPhotoRemoved = {},
             onPhotoLaunchFailed = {},
             onSaveDraft = {},

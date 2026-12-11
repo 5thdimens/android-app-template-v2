@@ -374,7 +374,9 @@ fun TimeField(
     val use24Hour = is24Hour ?: systemIs24Hour
     // Observable locale (configuration change recomposes with the new one).
     val configuration = LocalConfiguration.current
-    val locale = remember(configuration) { configuration.locales.get(0) }
+    val locale = remember(configuration) {
+        configuration.locales.get(0) ?: java.util.Locale.US
+    }
     Column(modifier = modifier) {
         if (label != null) {
             Text(
