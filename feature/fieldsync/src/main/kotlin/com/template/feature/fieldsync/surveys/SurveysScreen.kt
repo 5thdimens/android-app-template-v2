@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -81,7 +82,7 @@ fun SurveysScreen(
     val scope = rememberCoroutineScope()
     val searchFocusRequester = remember { FocusRequester() }
     val exportMessage = stringResource(R.string.fs_export_unavailable)
-    var showAlertsSheet by remember { mutableStateOf(false) }
+    var showAlertsSheet by rememberSaveable { mutableStateOf(false) }
 
     val errorText = state.errorKey?.let { stringResource(surveyErrorKeyToRes(it)) }
     LaunchedEffect(state.errorSeq) {

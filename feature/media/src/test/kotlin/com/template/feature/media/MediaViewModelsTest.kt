@@ -231,6 +231,8 @@ private class FakePrefs : CameraPreferencesPort {
 private class FakeFileStore : FileStorePort {
     override suspend fun saveImageStream(input: InputStream, mimeType: String?, maxBytes: Long) =
         Result.Success(StoredFile("private://media/x.jpg", mimeType ?: "image/jpeg", 1))
+    override suspend fun saveSurveyImageStream(input: InputStream, mimeType: String?, maxBytes: Long) =
+        saveImageStream(input, mimeType, maxBytes)
     override suspend fun createTempFile() = Result.Success("private://tmp/x")
     override suspend fun promoteTempFile(tempRef: String, mimeType: String) =
         Result.Success(StoredFile("private://media/x.jpg", mimeType, 1))

@@ -29,6 +29,20 @@ interface FileStorePort {
     ): AppResult<StoredFile>
 
     /**
+     * Copies [input] into the private survey-photo area (a sibling of the
+     * media area under `filesDir`), with the same validation/caps as
+     * [saveImageStream]. Survey photos live apart from the media library
+     * so the media orphan sweep (which lists only [listMediaRefs]) can
+     * never mistake them for orphaned library files. [delete] removes
+     * them. The caller owns [input] and must close it.
+     */
+    suspend fun saveSurveyImageStream(
+        input: InputStream,
+        mimeType: String?,
+        maxBytes: Long = DEFAULT_MAX_BYTES,
+    ): AppResult<StoredFile>
+
+    /**
      * Creates an empty private temp file for an in-progress camera capture.
      * On success the capture is moved into the media area with [promoteTempFile];
      * on failure/cancel it is removed with [delete] (or swept by [cleanupTempFiles]).

@@ -26,6 +26,8 @@ import com.template.domain.permission.port.PermissionPort
 import com.template.domain.survey.port.SessionPort
 import com.template.domain.survey.port.SurveyRepositoryPort
 import com.template.domain.survey.usecase.ClearAllSurveysUseCase
+import com.template.domain.survey.usecase.DeleteSurveyPhotoUseCase
+import com.template.domain.survey.usecase.ImportSurveyPhotoUseCase
 import com.template.domain.survey.usecase.DeleteSurveyUseCase
 import com.template.domain.survey.usecase.DownloadTemplatesUseCase
 import com.template.domain.survey.usecase.ObserveSessionEmailUseCase
@@ -114,16 +116,18 @@ fun appModule(appContext: Context) = module {
     single { SignOutUseCase(get()) }
     single { SyncAllPendingUseCase(get()) }
     single { ClearAllSurveysUseCase(get()) }
+    single { ImportSurveyPhotoUseCase(get()) }
+    single { DeleteSurveyPhotoUseCase(get()) }
 
     // Feature ViewModels (:feature:fieldsync)
     viewModel { SignInViewModel(get()) }
-    viewModel { SurveysViewModel(get(), get(), get(), get(), get(), get(), get()) }
-    viewModel { GuidelinesViewModel(get(), get(), get(), get(), get()) }
+    viewModel { SurveysViewModel(get(), get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { GuidelinesViewModel(get(), get(), get(), get(), get(), get()) }
     viewModel {
         (surveyId: String) ->
-        SubmissionDetailViewModel(surveyId, get(), get(), get(), get(), get(), get(), get())
+        SubmissionDetailViewModel(surveyId, get(), get(), get(), get(), get(), get(), get(), get())
     }
-    viewModel { (surveyId: String) -> NewSurveyViewModel(surveyId, get(), get()) }
+    viewModel { (surveyId: String) -> NewSurveyViewModel(surveyId, get(), get(), get(), get()) }
 
     // Feature ViewModels (:feature:media)
     viewModel { MediaHomeViewModel(get(), get()) }

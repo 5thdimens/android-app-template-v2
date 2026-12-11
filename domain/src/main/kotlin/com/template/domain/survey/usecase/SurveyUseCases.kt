@@ -3,9 +3,12 @@ package com.template.domain.survey.usecase
 import com.template.core.foundation.error.AppError
 import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
+import com.template.domain.media.model.StoredFile
+import com.template.domain.media.port.FileStorePort
 import com.template.domain.survey.model.Survey
 import com.template.domain.survey.port.SessionPort
 import com.template.domain.survey.port.SurveyRepositoryPort
+import java.io.InputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -117,4 +120,59 @@ class ClearAllSurveysUseCase(
     private val repository: SurveyRepositoryPort,
 ) {
     suspend operator fun invoke(): AppResult<Unit> = repository.clearAllSurveys()
+}
+
+/**
+ * Imports a picked/captured survey photo into private internal storage
+ * (`FileStorePort.saveSurveyImageStream`). The caller owns [InputStream]
+ * passed to [invoke] and must close it; bytes are validated as an image
+ * and capped by the file store. Failures are contained as typed
+ * [Result.Failure]s (messages stay PII-free); cancellation propagates.
+ * On success the returned [StoredFile.ref] is what the form keeps and
+ * persists on the survey — picker Uris are never retained.
+ */
+class ImportSurveyPhotoUseCase(
+    private val fileStore: FileStorePort,
+) {
+    suspend operator fun invoke(input: InputStream, mimeType: String?): AppResult<StoredFile> {
+        try {
+            return fileStore.saveSurveyImageStream(input, mimeType)
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Error) {
+            throw t
+        } catch (t: Exception) {
+            return Result.Failure(
+                AppError.System(
+                    code = "ERR_SURVEY_PHOTO_IMPORT_FAILED",
+                    message = "Survey photo import failed",
+                    subsystem = AppError.Subsystem.UNKNOWN,
+                ),
+            )
+        }
+    }
+}
+
+/** Deletes a previously imported survey photo (idempotent at the store). */
+class DeleteSurveyPhotoUseCase(
+    private val fileStore: FileStorePort,
+) {
+    suspend operator fun invoke(ref: String): AppResult<Unit> {
+        if (ref.isBlank()) return Result.Success(Unit)
+        try {
+            return fileStore.delete(ref)
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Error) {
+            throw t
+        } catch (t: Exception) {
+            return Result.Failure(
+                AppError.System(
+                    code = "ERR_SURVEY_PHOTO_DELETE_FAILED",
+                    message = "Survey photo delete failed",
+                    subsystem = AppError.Subsystem.UNKNOWN,
+                ),
+            )
+        }
+    }
 }

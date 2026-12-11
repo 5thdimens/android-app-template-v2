@@ -7,6 +7,7 @@ import com.template.domain.survey.model.Survey
 import com.template.domain.survey.model.SurveyCategory
 import com.template.domain.survey.model.SyncStatus
 import com.template.domain.survey.usecase.ClearAllSurveysUseCase
+import com.template.domain.survey.usecase.DeleteSurveyPhotoUseCase
 import com.template.domain.survey.usecase.DownloadTemplatesUseCase
 import com.template.domain.survey.usecase.ObserveSessionEmailUseCase
 import com.template.domain.survey.usecase.ObserveSurveysUseCase
@@ -84,6 +85,7 @@ class SurveysViewModel(
     private val syncAllPending: SyncAllPendingUseCase,
     private val clearAllSurveys: ClearAllSurveysUseCase,
     private val signOut: SignOutUseCase,
+    private val deleteSurveyPhoto: DeleteSurveyPhotoUseCase,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SurveysUiState())
@@ -153,8 +155,11 @@ class SurveysViewModel(
     /** Alerts sheet: drop all surveys + the templates gate; the empty state takes over. */
     fun onClearAllSurveys() {
         viewModelScope.launch {
-            if (clearAllSurveys() is Result.Failure) {
-                _state.update {
+            when (clearAllSurveys()) {
+                is Result.Success -> _state.value.surveys
+                    .mapNotNull { it.photoRef }
+                    .forEach { deleteSurveyPhoto(it) }
+                is Result.Failure -> _state.update {
                     it.copy(errorKey = "survey_error_generic", errorSeq = it.errorSeq + 1)
                 }
             }

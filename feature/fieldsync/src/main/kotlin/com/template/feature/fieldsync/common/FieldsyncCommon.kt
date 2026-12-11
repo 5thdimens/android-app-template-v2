@@ -46,6 +46,9 @@ fun surveyErrorKeyToRes(key: String?): Int = when (key) {
     "survey_error_not_found" -> R.string.fs_detail_not_found
     "survey_error_location" -> R.string.fs_error_location_snackbar
     "survey_error_validation" -> R.string.fs_error_validation
+    "survey_error_gps" -> R.string.fs_error_gps
+    "survey_error_photo_failed" -> R.string.fs_error_photo_failed
+    "survey_error_photo_launch" -> R.string.fs_error_photo_launch
     else -> R.string.fs_error_generic
 }
 

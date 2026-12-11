@@ -1,5 +1,6 @@
 package com.template.feature.fieldsync.newsurvey
 
+import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
@@ -18,9 +19,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
@@ -58,6 +61,10 @@ import com.template.uikit.component.rememberSnackbarHostState
 import com.template.uikit.theme.Icons
 import com.template.uikit.theme.ShapeToken
 import com.template.uikit.theme.Theme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -109,6 +116,9 @@ fun NewSurveyScreen(
             onTimeSelected = viewModel::onTimeSelected,
             onGpsChange = viewModel::onGpsChange,
             onNotesChange = viewModel::onNotesChange,
+            onPhotoBytesPicked = viewModel::onPhotoBytesPicked,
+            onPhotoRemoved = viewModel::onPhotoRemoved,
+            onPhotoLaunchFailed = viewModel::onPhotoLaunchFailed,
             onSaveDraft = viewModel::onSaveDraft,
             onQueueSync = viewModel::onQueueSync,
             modifier = Modifier
@@ -135,13 +145,16 @@ private fun NewSurveyContent(
     onTimeSelected: (Int, Int) -> Unit,
     onGpsChange: (String) -> Unit,
     onNotesChange: (String) -> Unit,
+    onPhotoBytesPicked: (ByteArray) -> Unit,
+    onPhotoRemoved: () -> Unit,
+    onPhotoLaunchFailed: () -> Unit,
     onSaveDraft: () -> Unit,
     onQueueSync: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val spacing = Theme.spacing
-    var photoBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var photoUri by remember { mutableStateOf<Uri?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     if (state.isLoadingExisting) {
         LoadingState(modifier = modifier)
@@ -214,13 +227,17 @@ private fun NewSurveyContent(
                     isError = state.vegetationError,
                 ) {
                     ExposedDropdownMenu(
-                        options = listOf(
-                            stringResource(R.string.fs_veg_deciduous),
-                            stringResource(R.string.fs_veg_conifer),
-                            stringResource(R.string.fs_veg_riparian),
-                            stringResource(R.string.fs_veg_urban),
-                        ),
-                        selectedIndex = state.vegetationType?.ordinal ?: -1,
+                        options = VegetationType.entries.map { type ->
+                            stringResource(
+                                when (type) {
+                                    VegetationType.DECIDUOUS_BROADLEAF -> R.string.fs_veg_deciduous
+                                    VegetationType.CONIFER_EVERGREEN -> R.string.fs_veg_conifer
+                                    VegetationType.RIPARIAN_WOODLAND -> R.string.fs_veg_riparian
+                                    VegetationType.URBAN_MATRIX_CANOPY -> R.string.fs_veg_urban
+                                },
+                            )
+                        },
+                        selectedIndex = VegetationType.entries.indexOf(state.vegetationType),
                         onSelect = { index ->
                             onVegetationChange(VegetationType.entries[index])
                         },
@@ -309,6 +326,8 @@ private fun NewSurveyContent(
                         },
                         confirmLabel = stringResource(R.string.fs_dialog_ok),
                         dismissLabel = stringResource(R.string.fs_dismiss),
+                        clearLabel = stringResource(R.string.fs_clear_date),
+                        testTag = "survey_date_field",
                         modifier = Modifier.weight(1f),
                     )
                     TimeField(
@@ -321,6 +340,7 @@ private fun NewSurveyContent(
                         confirmLabel = stringResource(R.string.fs_dialog_ok),
                         dismissLabel = stringResource(R.string.fs_dismiss),
                         dialogTitle = stringResource(R.string.fs_time_dialog_title),
+                        testTag = "survey_time_field",
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -328,7 +348,12 @@ private fun NewSurveyContent(
 
                 FormField(
                     label = stringResource(R.string.fs_field_gps),
-                    helperText = stringResource(R.string.fs_gps_hint),
+                    helperText = if (state.gpsError) {
+                        stringResource(R.string.fs_error_gps)
+                    } else {
+                        stringResource(R.string.fs_gps_hint)
+                    },
+                    isError = state.gpsError,
                 ) {
                     TextField(
                         value = state.gpsText,
@@ -347,23 +372,28 @@ private fun NewSurveyContent(
                     optionalLabel = stringResource(R.string.fs_attach_optional),
                 ) {
                     ImageField(
-                        model = photoBitmap ?: photoUri,
+                        model = state.photoModel,
+                        enabled = !state.isPhotoImporting,
+                        onLaunchError = onPhotoLaunchFailed,
                         onImagePicked = { picked ->
-                            when (picked) {
-                                is Bitmap -> {
-                                    photoBitmap = picked
-                                    photoUri = null
+                            // Bytes are copied into private storage by the
+                            // ViewModel immediately; the picker Uri/Bitmap
+                            // themselves are never retained as state.
+                            scope.launch {
+                                val bytes = withContext(Dispatchers.IO) {
+                                    when (picked) {
+                                        is Bitmap -> picked.toJpegBytes()
+                                        is Uri -> readUriBytesCapped(
+                                            context.contentResolver,
+                                            picked,
+                                        )
+                                        else -> null
+                                    }
                                 }
-                                is Uri -> {
-                                    photoUri = picked
-                                    photoBitmap = null
-                                }
+                                if (bytes != null) onPhotoBytesPicked(bytes)
                             }
                         },
-                        onRemove = {
-                            photoBitmap = null
-                            photoUri = null
-                        },
+                        onRemove = onPhotoRemoved,
                         placeholderModel = R.drawable.canopy_cover,
                         emptyTitle = stringResource(R.string.fs_attach_hint),
                         emptySubtitle = stringResource(R.string.fs_attach_types),
@@ -407,7 +437,7 @@ private fun NewSurveyContent(
                     modifier = Modifier
                         .weight(1f)
                         .testTag("save_draft_button"),
-                    enabled = !state.isSaving,
+                    enabled = !state.isSaving && !state.isPhotoImporting,
                 )
                 Button(
                     text = stringResource(R.string.fs_queue_sync),
@@ -415,7 +445,7 @@ private fun NewSurveyContent(
                     modifier = Modifier
                         .weight(1f)
                         .testTag("queue_sync_button"),
-                    enabled = !state.isSaving,
+                    enabled = !state.isSaving && !state.isPhotoImporting,
                 )
             }
         }
@@ -439,6 +469,30 @@ private fun SectionCard(titleRes: Int?, content: @Composable ColumnScope.() -> U
             }
             content()
         }
+    }
+}
+
+private fun Bitmap.toJpegBytes(): ByteArray = ByteArrayOutputStream().use { out ->
+    compress(Bitmap.CompressFormat.JPEG, 90, out)
+    out.toByteArray()
+}
+
+/** Reads a picked Uri fully, refusing empty/oversized streams (25 MiB cap). */
+private fun readUriBytesCapped(resolver: ContentResolver, uri: Uri): ByteArray? {
+    val stream = resolver.openInputStream(uri) ?: return null
+    return stream.use { input ->
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            if (read == 0) continue
+            total += read
+            if (total > 25L * 1024 * 1024) return null
+            out.write(buffer, 0, read)
+        }
+        out.toByteArray().takeIf { it.isNotEmpty() }
     }
 }
 
@@ -471,6 +525,9 @@ private fun NewSurveyPreview() {
             onTimeSelected = { _, _ -> },
             onGpsChange = {},
             onNotesChange = {},
+            onPhotoBytesPicked = {},
+            onPhotoRemoved = {},
+            onPhotoLaunchFailed = {},
             onSaveDraft = {},
             onQueueSync = {},
         )

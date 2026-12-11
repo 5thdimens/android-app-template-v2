@@ -33,6 +33,7 @@ import kotlin.coroutines.resumeWithException
  * ```
  * <filesDir>/media/   permanent library files
  * <filesDir>/tmp/     in-progress imports/captures (swept when stale)
+ * <filesDir>/survey/  survey attachment photos (never swept as media orphans)
  * ```
  *
  * `filesDir` is mode-restricted to this app's UID by Android: files here are
@@ -76,11 +77,33 @@ class AppFileStore(
             check(isDirectory) { "Cannot create temp directory" }
         }
     }
+    // Survey photos: a sibling private area, deliberately NOT under
+    // mediaDir, so the media repository's orphan sweep (media rows only)
+    // can never delete a survey's attached photo as an "orphan".
+    private val surveyDir: File by lazy {
+        File(privateRoot, SURVEY_DIR).apply {
+            mkdirs()
+            check(isDirectory) { "Cannot create survey directory" }
+        }
+    }
 
     override suspend fun saveImageStream(
         input: InputStream,
         mimeType: String?,
         maxBytes: Long,
+    ): AppResult<StoredFile> = saveImageStreamTo(input, mimeType, maxBytes, mediaDir)
+
+    override suspend fun saveSurveyImageStream(
+        input: InputStream,
+        mimeType: String?,
+        maxBytes: Long,
+    ): AppResult<StoredFile> = saveImageStreamTo(input, mimeType, maxBytes, surveyDir)
+
+    private suspend fun saveImageStreamTo(
+        input: InputStream,
+        mimeType: String?,
+        maxBytes: Long,
+        destDir: File,
     ): AppResult<StoredFile> = withContext(dispatchers.io) {
         if (mimeType != null && !mimeType.trim().lowercase(Locale.ROOT).startsWith("image/")) {
             return@withContext Result.Failure(unsupportedType())
@@ -137,7 +160,7 @@ class AppFileStore(
                     throw NotAnImageException()
                 }
             val promoted = try {
-                promote(temp, info.mimeType)
+                promote(temp, info.mimeType, destDir)
             } catch (t: Throwable) {
                 temp.delete()
                 throw t
@@ -238,13 +261,13 @@ class AppFileStore(
                 // Deletion is confined to the media/temp areas for the same
                 // reason: no ref may ever remove another private file
                 // (e.g. DataStore) that happens to share the filesDir tree.
-                val target = privateFile(ref, mediaDir, tmpDir)
+                val target = privateFile(ref, mediaDir, tmpDir, surveyDir)
                 if (target == null) {
                     // Refused (outside media/tmp, incl. symlink escapes):
                     // the file deliberately survives. Logged without the
                     // path (only the bare file name is safe to record).
                     // Idempotent Success: the refusal is the contract.
-                    logger?.warn(TAG, "Refusing delete outside media/tmp: ${File(ref).name}")
+                    logger?.warn(TAG, "Refusing delete outside media/tmp/survey: ${File(ref).name}")
                 } else if (!target.exists()) {
                     // Already gone: idempotent Success.
                 } else if (!target.isFile) {
@@ -256,8 +279,8 @@ class AppFileStore(
                     // A real file we were asked to remove but could not:
                     // Failure, not masked Success — callers (orphan sweep)
                     // retry on Failure instead of consuming their retry flag.
-                    logger?.warn(TAG, "Delete returned false for media/tmp file: ${target.name}")
-                    throw IllegalStateException("Delete failed for media/tmp file: ${target.name}")
+                    logger?.warn(TAG, "Delete returned false for private file: ${target.name}")
+                    throw IllegalStateException("Delete failed for private file: ${target.name}")
                 }
                 Unit
             }
@@ -301,8 +324,8 @@ class AppFileStore(
 
     // -- internals ----------------------------------------------------------
 
-    /** Moves [source] into the media area under a fresh deterministic name. */
-    private fun promote(source: File, mimeType: String): File {
+    /** Moves [source] into [destDir] under a fresh deterministic name. */
+    private fun promote(source: File, mimeType: String, destDir: File = mediaDir): File {
         val extension = when (mimeType) {
             "image/png" -> "png"
             "image/webp" -> "webp"
@@ -313,7 +336,7 @@ class AppFileStore(
             "image/bmp" -> "bmp"
             else -> "jpg"
         }
-        val dest = File(mediaDir, "img_${clock.now().toEpochMilli()}_${UUID.randomUUID()}.$extension")
+        val dest = File(destDir, "img_${clock.now().toEpochMilli()}_${UUID.randomUUID()}.$extension")
         if (!source.renameTo(dest)) {
             try {
                 source.copyTo(dest, overwrite = true)
@@ -342,7 +365,7 @@ class AppFileStore(
         // on failure): some filesystems reject dir fsync, and a failed sync
         // must not fail an otherwise-valid capture/import.
         syncFileDurably(dest)
-        syncDirDurably(mediaDir)
+        syncDirDurably(destDir)
         return dest
     }
 
@@ -521,6 +544,7 @@ class AppFileStore(
         const val TAG = "AppFileStore"
         const val MEDIA_DIR = "media"
         const val TMP_DIR = "tmp"
+        const val SURVEY_DIR = "survey"
 
         /** Reject crafted huge-header images before decoding (64 MP). */
         const val MAX_IMAGE_PIXELS: Long = 64L * 1024 * 1024

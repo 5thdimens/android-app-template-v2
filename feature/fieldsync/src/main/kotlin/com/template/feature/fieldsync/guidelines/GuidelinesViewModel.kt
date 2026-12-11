@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.template.core.foundation.result.Result
 import com.template.domain.survey.model.SyncStatus
 import com.template.domain.survey.usecase.ClearAllSurveysUseCase
+import com.template.domain.survey.usecase.DeleteSurveyPhotoUseCase
 import com.template.domain.survey.usecase.ObserveSessionEmailUseCase
 import com.template.domain.survey.usecase.ObserveSurveysUseCase
 import com.template.domain.survey.usecase.SignOutUseCase
@@ -37,7 +38,11 @@ class GuidelinesViewModel(
     private val syncAllPending: SyncAllPendingUseCase,
     private val clearAllSurveys: ClearAllSurveysUseCase,
     private val signOut: SignOutUseCase,
+    private val deleteSurveyPhoto: DeleteSurveyPhotoUseCase,
 ) : ViewModel() {
+
+    /** Photo refs of all currently observed surveys (clear-all cleanup). */
+    private var allPhotoRefs: List<String> = emptyList()
 
     private val _state = MutableStateFlow(GuidelinesUiState())
     val state: StateFlow<GuidelinesUiState> = _state.asStateFlow()
@@ -51,6 +56,7 @@ class GuidelinesViewModel(
         viewModelScope.launch {
             observeSurveys().collect { result ->
                 if (result is Result.Success) {
+                    allPhotoRefs = result.value.mapNotNull { it.photoRef }
                     _state.update { state ->
                         state.copy(
                             pendingCount = result.value.count { survey ->
@@ -76,8 +82,9 @@ class GuidelinesViewModel(
 
     fun onClearAllSurveys() {
         viewModelScope.launch {
-            if (clearAllSurveys() is Result.Failure) {
-                _state.update {
+            when (clearAllSurveys()) {
+                is Result.Success -> allPhotoRefs.forEach { deleteSurveyPhoto(it) }
+                is Result.Failure -> _state.update {
                     it.copy(errorKey = "survey_error_generic", errorSeq = it.errorSeq + 1)
                 }
             }

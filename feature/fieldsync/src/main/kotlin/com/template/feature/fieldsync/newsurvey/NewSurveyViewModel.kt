@@ -8,6 +8,8 @@ import com.template.domain.survey.model.Survey
 import com.template.domain.survey.model.SurveyCategory
 import com.template.domain.survey.model.SyncStatus
 import com.template.domain.survey.model.VegetationType
+import com.template.domain.survey.usecase.DeleteSurveyPhotoUseCase
+import com.template.domain.survey.usecase.ImportSurveyPhotoUseCase
 import com.template.domain.survey.usecase.ObserveSurveyByIdUseCase
 import com.template.domain.survey.usecase.SaveSurveyUseCase
 import com.template.feature.fieldsync.common.formatCoordinates
@@ -38,6 +40,11 @@ data class NewSurveyUiState(
     /** Free-text GPS field, stitch format ("37.7749 N, 122.4194 W"). */
     val gpsText: String = DEFAULT_GPS_TEXT,
     val notes: String = "",
+    /** Private-store ref of the imported photo (null = none attached). */
+    val photoRef: String? = null,
+    /** Preview model for [photoRef] (private [java.io.File]); VM-held so it survives rotation. */
+    val photoModel: Any? = null,
+    val isPhotoImporting: Boolean = false,
     /** True once a save was attempted: drives inline required-field errors. */
     val showErrors: Boolean = false,
     val isSaving: Boolean = false,
@@ -62,6 +69,10 @@ data class NewSurveyUiState(
 
     val dateTimeError: Boolean
         get() = showErrors && (dateMillis == null || hour == null || minute == null)
+
+    /** Non-blank GPS text must parse; blank stays allowed (optional fix). */
+    val gpsError: Boolean
+        get() = showErrors && gpsText.isNotBlank() && parseGps(gpsText) == null
 
     val notesLength: Int get() = notes.length
 
@@ -120,6 +131,8 @@ class NewSurveyViewModel(
     private val surveyId: String,
     private val observeSurveyById: ObserveSurveyByIdUseCase,
     private val saveSurvey: SaveSurveyUseCase,
+    private val importSurveyPhoto: ImportSurveyPhotoUseCase,
+    private val deleteSurveyPhoto: DeleteSurveyPhotoUseCase,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(NewSurveyUiState())
@@ -175,7 +188,8 @@ class NewSurveyViewModel(
     }
 
     fun onDateSelected(millis: Long?) {
-        if (millis != null) _state.update { it.copy(dateMillis = millis) }
+        // Null is a real clear (DateField clear glyph / picker clear).
+        _state.update { it.copy(dateMillis = millis) }
     }
 
     fun onTimeSelected(hour: Int, minute: Int) {
@@ -188,6 +202,62 @@ class NewSurveyViewModel(
 
     fun onNotesChange(value: String) {
         _state.update { it.copy(notes = value.take(Survey.MAX_NOTES_LENGTH)) }
+    }
+
+    /**
+     * Imports already-read photo bytes into private storage. The picker
+     * Uri is never retained: the screen resolves it to bytes first, the
+     * file store validates/caps, and only the private ref is kept. A
+     * replaced photo's previous file is deleted after a successful import.
+     */
+    fun onPhotoBytesPicked(bytes: ByteArray) {
+        if (bytes.isEmpty() || _state.value.isPhotoImporting) return
+        _state.update { it.copy(isPhotoImporting = true) }
+        viewModelScope.launch {
+            when (val result = importSurveyPhoto(java.io.ByteArrayInputStream(bytes), "image/jpeg")) {
+                is Result.Success -> {
+                    val stored = result.value
+                    val previousRef = _state.value.photoRef
+                    _state.update {
+                        it.copy(
+                            isPhotoImporting = false,
+                            photoRef = stored.ref,
+                            photoModel = java.io.File(stored.ref),
+                        )
+                    }
+                    if (previousRef != null && previousRef != stored.ref) {
+                        deleteSurveyPhoto(previousRef)
+                    }
+                }
+                is Result.Failure -> _state.update {
+                    it.copy(
+                        isPhotoImporting = false,
+                        errorKey = "survey_error_photo_failed",
+                        errorSeq = it.errorSeq + 1,
+                    )
+                }
+            }
+        }
+    }
+
+    /** Removes the attached photo (state cleared immediately, file deleted). */
+    fun onPhotoRemoved() {
+        val ref = _state.value.photoRef ?: return
+        _state.update { it.copy(photoRef = null, photoModel = null) }
+        viewModelScope.launch {
+            if (deleteSurveyPhoto(ref) is Result.Failure) {
+                _state.update {
+                    it.copy(errorKey = "survey_error_photo_failed", errorSeq = it.errorSeq + 1)
+                }
+            }
+        }
+    }
+
+    /** Picker/camera could not start (no activity): surface it, don't swallow. */
+    fun onPhotoLaunchFailed() {
+        _state.update {
+            it.copy(errorKey = "survey_error_photo_launch", errorSeq = it.errorSeq + 1)
+        }
     }
 
     fun onSaveDraft() = save(queueSync = false)
@@ -221,6 +291,8 @@ class NewSurveyViewModel(
                 minute = dateTime.minute,
                 gpsText = gpsTextFor(survey),
                 notes = survey.notes,
+                photoRef = survey.photoRef,
+                photoModel = survey.photoRef?.let { java.io.File(it) },
             )
         }
     }
@@ -231,17 +303,19 @@ class NewSurveyViewModel(
         _state.value = current
         val canopy = NewSurveyUiState.parsePercent(current.canopyCover)
         val soil = NewSurveyUiState.parsePercent(current.soilMoisture)
+        val gpsInvalid = current.gpsText.isNotBlank() && NewSurveyUiState.parseGps(current.gpsText) == null
         if (
             current.locationName.isBlank() || canopy == null || soil == null ||
             current.vegetationType == null || current.exposure == null ||
-            current.dateMillis == null || current.hour == null || current.minute == null
+            current.dateMillis == null || current.hour == null || current.minute == null ||
+            gpsInvalid || current.isPhotoImporting
         ) {
             _state.update {
                 it.copy(
-                    errorKey = if (current.locationName.isBlank()) {
-                        "survey_error_location"
-                    } else {
-                        "survey_error_validation"
+                    errorKey = when {
+                        current.locationName.isBlank() -> "survey_error_location"
+                        gpsInvalid -> "survey_error_gps"
+                        else -> "survey_error_validation"
                     },
                     errorSeq = it.errorSeq + 1,
                 )
@@ -324,7 +398,8 @@ class NewSurveyViewModel(
                     "Field log archived under standard Grid Sector 4 protocol"
                 },
             ),
-            photoLabel = existing?.photoLabel,
+            photoLabel = existing?.photoLabel?.takeIf { form.photoRef == existing?.photoRef },
+            photoRef = form.photoRef,
         )
     }
 

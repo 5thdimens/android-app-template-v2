@@ -67,6 +67,12 @@ data class Survey(
     val pendingCount: Int = 0,
     /** Opaque attachment reference/display label (never a raw file path contract). */
     val photoLabel: String? = null,
+    /**
+     * Private-store reference of the attached site photo (an internal
+     * `filesDir` path owned by the file store; never a `content://` Uri
+     * and never user-accessible). Null when no photo is attached.
+     */
+    val photoRef: String? = null,
     /** Whether the detail screen shows the site hero photo header. */
     val hasHeroPhoto: Boolean = false,
 ) {
@@ -88,6 +94,7 @@ data class Survey(
         }
         require(notes.length <= MAX_NOTES_LENGTH) { "Survey notes exceed $MAX_NOTES_LENGTH chars" }
         require(pendingCount >= 0) { "Survey pendingCount must not be negative: $pendingCount" }
+        require(photoRef == null || photoRef.isNotBlank()) { "Survey photoRef must not be blank" }
     }
 
     companion object {

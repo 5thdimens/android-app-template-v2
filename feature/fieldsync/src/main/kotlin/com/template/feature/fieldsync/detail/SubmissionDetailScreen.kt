@@ -19,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -77,7 +78,7 @@ fun SubmissionDetailScreen(
     val snackbarHostState = rememberSnackbarHostState()
     val scope = rememberCoroutineScope()
     val shareMessage = stringResource(R.string.fs_share_unavailable)
-    var showAlertsSheet by remember { mutableStateOf(false) }
+    var showAlertsSheet by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(state.deleted) {
         if (state.deleted) onBack()
@@ -154,7 +155,7 @@ private fun SubmissionDetailContent(
     onDeleteConfirmed: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
     val survey = state.survey
     val spacing = Theme.spacing
 
@@ -194,7 +195,14 @@ private fun SubmissionDetailContent(
             } else {
                 R.drawable.urban_transect
             }
-            val gallery = listOf(primaryRes, secondaryRes, tertiaryRes)
+            // The survey's own attached photo (private file) leads the
+            // gallery when present; category stock photos follow.
+            val gallery: List<Any> = buildList {
+                survey.photoRef?.let { add(java.io.File(it)) }
+                add(primaryRes)
+                add(secondaryRes)
+                add(tertiaryRes)
+            }
             val pagerState = rememberPagerState(pageCount = { gallery.size })
 
             Box(

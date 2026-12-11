@@ -29,6 +29,12 @@ private class FakeFileStore : FileStorePort {
         StoredFile("private://media/x.jpg", mimeType ?: "image/jpeg", 1),
     )
 
+    override suspend fun saveSurveyImageStream(
+        input: InputStream,
+        mimeType: String?,
+        maxBytes: Long,
+    ): AppResult<StoredFile> = saveImageStream(input, mimeType, maxBytes)
+
     override suspend fun createTempFile(): AppResult<String> = Result.Success("private://tmp/x")
     override suspend fun promoteTempFile(tempRef: String, mimeType: String): AppResult<StoredFile> =
         Result.Success(StoredFile("private://media/x.jpg", mimeType, 1))
