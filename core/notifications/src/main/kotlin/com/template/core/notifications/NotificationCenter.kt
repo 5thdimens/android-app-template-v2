@@ -249,13 +249,19 @@ class DefaultNotificationCenter(
         severity: NotificationSeverity,
     ) {
         val pending = PendingToast(message = message, duration = duration, severity = severity)
-        synchronized(lock) {
+        val accepted = synchronized(lock) {
             if (toastQueue.size >= MAX_TOASTS) {
-                logger.warn(TAG, "Toast dropped (queue full): severity=$severity")
-                return
+                false
+            } else {
+                toastQueue.addLast(pending)
+                publishToastsLocked()
+                true
             }
-            toastQueue.addLast(pending)
-            publishToastsLocked()
+        }
+        if (!accepted) {
+            logger.warn(TAG, "Toast dropped (queue full): severity=$severity")
+        } else {
+            warnIfNoHost("toast")
         }
     }
 
@@ -477,31 +483,48 @@ class DefaultNotificationCenter(
 
     // --- internals (all *Locked helpers run under `lock`) ---
 
-    private fun enqueueSnackbar(pending: PendingSnackbar): Boolean = synchronized(lock) {
-        if (snackbarQueue.size >= MAX_SNACKBARS) {
+    // Overflow handling (log + deferred completion) runs AFTER the lock is
+    // released: completing a deferred can resume its waiter inline
+    // (Main.immediate/Unconfined), and that code must never run under `lock`.
+    private fun enqueueSnackbar(pending: PendingSnackbar): Boolean {
+        val accepted = synchronized(lock) {
+            if (snackbarQueue.size >= MAX_SNACKBARS) {
+                false
+            } else {
+                snackbarQueue.addLast(pending)
+                publishSnackbarsLocked()
+                true
+            }
+        }
+        if (!accepted) {
             logger.warn(TAG, "Snackbar dropped (queue full): severity=${pending.severity}")
             pending.result.complete(false)
-            false
         } else {
-            snackbarQueue.addLast(pending)
-            publishSnackbarsLocked()
-            true
+            warnIfNoHost("snackbar")
         }
+        return accepted
     }
 
-    private fun enqueueDialog(pending: PendingDialog): Boolean = synchronized(lock) {
-        if (dialogQueue.size >= MAX_DIALOGS) {
+    private fun enqueueDialog(pending: PendingDialog): Boolean {
+        val accepted = synchronized(lock) {
+            if (dialogQueue.size >= MAX_DIALOGS) {
+                false
+            } else {
+                dialogQueue.addLast(pending)
+                publishDialogsLocked()
+                true
+            }
+        }
+        if (!accepted) {
             logger.warn(
                 TAG,
                 "Dialog dropped (queue full): severity=${pending.severity}, actions=${pending.actions.size}",
             )
             pending.result.complete(null)
-            false
         } else {
-            dialogQueue.addLast(pending)
-            publishDialogsLocked()
-            true
+            warnIfNoHost("dialog")
         }
+        return accepted
     }
 
     private fun removeSnackbarLocked(id: String): PendingSnackbar? {

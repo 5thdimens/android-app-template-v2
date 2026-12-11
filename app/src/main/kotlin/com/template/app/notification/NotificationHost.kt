@@ -5,11 +5,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.template.core.foundation.log.Logger
 import com.template.core.notifications.LocalNotificationCenter
 import com.template.core.notifications.DialogActionRole
@@ -45,6 +52,9 @@ private const val TAG = "NotificationHost"
  *   button/back-press decisions complete the pending item in the center.
  * - Toast: head item is handed to the platform [ToastPresenter] and then
  *   removed (fire-and-forget); the presenter cancels any previous toast.
+ * - Lifecycle-gated: below STARTED nothing renders (items stay queued), so
+ *   a message raised while the app is backgrounded is shown on return
+ *   instead of expiring unseen in a stopped window.
  *
  * Runner failures are contained: a throwing render completes the item
  * with its default result and logs, instead of wedging the queue head
@@ -59,6 +69,37 @@ fun NotificationHost(
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
+
+    // Lifecycle gating: below STARTED the activity is not visible, so
+    // rendering must pause — a snackbar/toast shown into a stopped window
+    // would expire unseen and be lost. Items stay queued and render on
+    // the next START; a dialog showing across a stop simply reappears.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isStarted by remember(lifecycleOwner) {
+        mutableStateOf(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+        )
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> isStarted = true
+                Lifecycle.Event.ON_STOP -> isStarted = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Presence tracking: enqueueing while no host is composed (e.g. a
+    // screen embedded without this ancestor) logs an error at the center,
+    // instead of silently dropping messages screen-locally as before.
+    DisposableEffect(center) {
+        center.attachHost()
+        onDispose { center.detachHost() }
+    }
+
     val snackbarHostState = rememberSnackbarHostState()
     val snackbars by center.snackbars.collectAsState()
     val dialogs by center.dialogs.collectAsState()
@@ -68,7 +109,8 @@ fun NotificationHost(
     val pendingDialog = dialogs.firstOrNull()
     val pendingToast = toasts.firstOrNull()
 
-    LaunchedEffect(pendingSnackbar?.id) {
+    LaunchedEffect(pendingSnackbar?.id, isStarted) {
+        if (!isStarted) return@LaunchedEffect
         val pending = pendingSnackbar ?: return@LaunchedEffect
         try {
             val result = snackbarHostState.show(
@@ -89,7 +131,8 @@ fun NotificationHost(
         }
     }
 
-    LaunchedEffect(pendingToast?.id) {
+    LaunchedEffect(pendingToast?.id, isStarted) {
+        if (!isStarted) return@LaunchedEffect
         val pending = pendingToast ?: return@LaunchedEffect
         try {
             toastPresenter.show(
@@ -124,7 +167,7 @@ fun NotificationHost(
         }
     }
 
-    pendingDialog?.let { dialog ->
+    if (isStarted) pendingDialog?.let { dialog ->
         // Configurable actions: primary (CONFIRM/DESTRUCTIVE role) fills
         // the confirm slot, DISMISS fills the dismiss slot, every other
         // action renders as an extra button with its own callback. Each

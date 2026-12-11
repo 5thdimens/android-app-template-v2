@@ -1491,3 +1491,64 @@ process death (waiters complete with defaults); root-level snackbars
 overlay per-screen bottom bars for their duration; platform toasts are
 plain text (no styling possible) and severity is metadata for them.
 
+## Sixteenth-pass audit — Dec 11, 2026 (deep audit + review fixes: notifications)
+
+Deep audit of the full tree (incl. the uncommitted pass-14 ui-kit work)
+plus fixes for the five review findings on the notification change.
+Baseline recorded first (JVM 133, connected ui-kit 40 / fieldsync 3 /
+media 1 / app 5 / files 14 / persistence 6 / camera 2 / data 6, lint
+clean, merged manifest CAMERA-only among app-declared permissions), then
+each fix landed test-first:
+
+- **Non-dismissible dialogs (medium):** `dismissible=false` previously
+  also deadened the explicit Cancel button (host guarded the shared
+  `onDismiss` lambda) and relied on ignoring `onDismissRequest` against
+  default `DialogProperties`. ui-kit `ConfirmDialog` now takes real
+  `dismissOnBackPress`/`dismissOnClickOutside` (Material3 1.5
+  `AlertDialog` accepts `DialogProperties` — verified against the AAR);
+  the host passes the flags through and the dismiss button always
+  resolves. New device test: back press neither completes nor hides the
+  dialog, Cancel still works.
+- **Host-absence silence (medium):** the center now tracks composed
+  hosts (`hasActiveHost`, attach/detach from `NotificationHost`'s
+  `DisposableEffect`); enqueueing with none attached logs an error
+  naming the wiring mistake instead of vanishing screen-locally. Items
+  still buffer and render if a host appears.
+- **Lifecycle gating (audit find):** the host processed items below
+  STARTED, so a toast/snackbar raised while backgrounded expired unseen
+  in a stopped window. Rendering now pauses below STARTED (items stay
+  queued; dialogs reappear on return). Device test with a fake
+  `LifecycleOwner`.
+- **Double-tap dialog stacking (low):** in-flight guards on the camera
+  rationale and forgot-password dialogs (mirroring
+  `permissionLaunchInFlight`); device test clicks twice → one dialog,
+  guard resets after dismiss.
+- **Overflow completion under lock (low):** drop log + deferred
+  completion moved outside `synchronized` in both enqueue paths,
+  matching the documented invariant (`cancel()` already did this).
+- **Dialog button overflow (low):** extra actions + confirm now use
+  `FlowRow`; device test with long labels asserts visibility/click.
+
+Probes recorded without changes (pre-existing, committed code):
+direct `Dispatchers.IO` for bitmap/Uri byte reads in `NewSurveyScreen`
+(deliberate offload at the picker callback; the `DispatcherProvider`
+port is the convention elsewhere), `!!` in `NewSurveyViewModel.buildSurvey`
+(guarded by the save-validation invariant), and
+`ACCESS_NETWORK_STATE` in the merged manifest (library-merged, not
+app-declared). `runBlocking` appears only in tests; `Toast` only in
+`:core:notifications`; no MediaStore/FileProvider/external storage.
+
+### Verification
+
+| Gate | Result |
+| :--- | :--- |
+| JVM suites (baseline 133, +1 host-presence) | **134/134** |
+| `verifyModuleDag` + `verifyUiKitOnly` | OK |
+| `lintDebug` (all modules) | clean |
+| Connected (baseline 77, +4 new) | **81/81**: ui-kit 40, fieldsync 4, media 1, files 14, persistence 6, camera 2, data 6, app 8 (XML-verified) |
+| `:app:assembleRelease` (R8) installed + driven | OK (sign-in → surveys screenshot-verified) |
+
+One combined `lintDebug + testDebugUnitTest` invocation failed the
+fieldsync JVM suite under parallel load; standalone and JVM-only
+re-runs are green (134/134). Recorded as a flake, no code change.
+

@@ -7,6 +7,12 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.template.app.notification.NotificationHost
 import com.template.core.foundation.log.NoOpLogger
 import com.template.core.notifications.DefaultNotificationCenter
@@ -47,16 +53,26 @@ class NotificationHostTest {
     private fun setHost(
         center: DefaultNotificationCenter,
         presenter: FakeToastPresenter = FakeToastPresenter(),
+        lifecycleOwner: LifecycleOwner? = null,
     ) {
         composeRule.setContent {
-            Theme {
-                NotificationHost(
-                    center = center,
-                    toastPresenter = presenter,
-                    logger = NoOpLogger,
-                ) {
-                    Text(text = "host content")
+            val host: @Composable () -> Unit = {
+                Theme {
+                    NotificationHost(
+                        center = center,
+                        toastPresenter = presenter,
+                        logger = NoOpLogger,
+                    ) {
+                        Text(text = "host content")
+                    }
                 }
+            }
+            if (lifecycleOwner != null) {
+                CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                    host()
+                }
+            } else {
+                host()
             }
         }
     }
@@ -217,6 +233,37 @@ class NotificationHostTest {
         composeRule.waitUntil(timeoutMillis = 5_000) {
             extraCalls == 1 && center.dialogs.value.isEmpty()
         }
+    }
+
+    /** Controllable lifecycle: INITIALIZED (not started) until [start]. */
+    private class FakeLifecycleOwner : LifecycleOwner {
+        override val lifecycle: LifecycleRegistry = LifecycleRegistry(this)
+        fun start() {
+            lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+            lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        }
+    }
+
+    @Test
+    fun toast_whileStopped_isDeferredUntilStarted() {
+        val center = DefaultNotificationCenter()
+        val presenter = FakeToastPresenter()
+        val owner = FakeLifecycleOwner()
+        setHost(center, presenter, owner)
+        composeRule.onNodeWithText("host content").assertIsDisplayed()
+
+        center.toast(UiText.Raw("Background toast"))
+        composeRule.waitForIdle()
+
+        // Not started: the toast must stay queued, not shown-and-lost.
+        assertTrue(presenter.calls.isEmpty())
+        assertEquals(1, center.toasts.value.size)
+
+        composeRule.runOnUiThread { owner.start() }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            presenter.calls.size == 1 && center.toasts.value.isEmpty()
+        }
+        assertEquals("Background toast", presenter.calls.single().text)
     }
 
     @Test

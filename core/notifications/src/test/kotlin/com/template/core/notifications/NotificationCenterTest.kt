@@ -1,5 +1,6 @@
 package com.template.core.notifications
 
+import com.template.core.foundation.log.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -17,6 +18,44 @@ import org.junit.Test
 class NotificationCenterTest {
 
     private fun center() = DefaultNotificationCenter()
+
+    private class RecordingLogger : Logger {
+        val errors = mutableListOf<String>()
+        override fun verbose(tag: String, message: String, throwable: Throwable?) = Unit
+        override fun debug(tag: String, message: String, throwable: Throwable?) = Unit
+        override fun info(tag: String, message: String, throwable: Throwable?) = Unit
+        override fun warn(tag: String, message: String, throwable: Throwable?) = Unit
+        override fun error(tag: String, message: String, throwable: Throwable?) {
+            errors += "$tag: $message"
+        }
+    }
+
+    @Test
+    fun enqueueWithoutHostLogsErrorAttachSilencesAndDetachReEnables() {
+        val logger = RecordingLogger()
+        val center = DefaultNotificationCenter(logger)
+        assertFalse(center.hasActiveHost.value)
+
+        center.toast(UiText.Raw("t"))
+        assertEquals(1, logger.errors.size)
+        assertTrue(logger.errors.single().contains("kind=toast"))
+
+        center.attachHost()
+        assertTrue(center.hasActiveHost.value)
+        center.snackbar(UiText.Raw("s"))
+        assertEquals(1, logger.errors.size)
+
+        // Reference-counted: a second attach survives one detach.
+        center.attachHost()
+        center.detachHost()
+        assertTrue(center.hasActiveHost.value)
+        center.detachHost()
+        assertFalse(center.hasActiveHost.value)
+
+        center.snackbar(UiText.Raw("s2"))
+        assertEquals(2, logger.errors.size)
+        assertTrue(logger.errors.last().contains("kind=snackbar"))
+    }
 
     @Test
     fun snackbarQueueIsFifoAndCompletesInOrder() = runTest {
