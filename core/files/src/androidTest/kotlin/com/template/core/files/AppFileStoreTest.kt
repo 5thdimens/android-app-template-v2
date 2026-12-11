@@ -33,7 +33,7 @@ class AppFileStoreTest {
     fun teardown() {
         // Isolation: clear media/tmp created by each test so suites cannot
         // pollute one another through the shared (real) filesDir.
-        for (dir in listOf("media", "tmp")) {
+        for (dir in listOf("media", "tmp", "survey")) {
             File(context.filesDir, dir).listFiles()?.forEach { it.delete() }
         }
     }

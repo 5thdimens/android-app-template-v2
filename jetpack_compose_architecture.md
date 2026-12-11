@@ -388,7 +388,7 @@ Implemented in this repo, following §§1–3 with the Kotlin/Compose column:
 | `:core:foundation` | `Result`/`AppResult`, `AppError` taxonomy, `Logger`, `Clock`, `DispatcherProvider` (pure JVM) |
 | `:domain` | Media models, ports (`PermissionPort`, `FileStorePort`, `CameraPort`, `CameraPreferencesPort`, `MediaRepositoryPort`), use cases; zero Android types |
 | `:core:permissions` | Runtime-permission status (CAMERA), rationale mapping matrix, resume-aware flows |
-| `:core:files` | Private-storage file store (`filesDir/media`, `filesDir/tmp`), atomic promote, size caps, path guard |
+| `:core:files` | Private-storage file store (`filesDir/media`, `filesDir/survey`, `filesDir/tmp`), atomic promote, size caps, path guard |
 | `:core:persistence` | Room (`media.db`, WAL, exported schema) + DataStore camera prefs |
 | `:core:camera` | CameraX controller (domain `CameraPort`) + Compose `CameraPreview` widget |
 | `:data` | `MediaRepositoryImpl`: keeps Room rows and private files consistent (register/import/delete/prune) |

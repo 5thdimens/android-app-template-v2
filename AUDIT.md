@@ -1116,3 +1116,122 @@ date/time fields are picker-driven read-only displays (stitch
 allows typing); the template follows the system dark setting where
 stitch1 hardcodes light. The whole FieldSync port remains
 uncommitted in the working tree pending review.
+
+## Thirteenth-pass audit — Dec 11, 2026 (form-input completion + device proof)
+
+Request: align the ui-kit with the Breeze/stitch1 design system (already
+tokenized in passes 11–12), finish every form-input component (text,
+number, checkbox, radio, dropdown, file, image, date/time, search,
+switch/slider, …), make them functional and bug-free, and prove it on
+the attached device. Maintainer decisions: stitch1/Breeze is the source
+of truth; commit the pass 9–12 tree first (`e0859d0`); photos live only
+in private internal storage; migrate to state-based Material3 APIs
+carefully; finish **and test all** components.
+
+### State-based migration (`:ui-kit` only, public API unchanged)
+
+* `TextField`/`TextAreaField`/`SearchField`/dropdown anchor reimplemented
+  on the foundation 1.13 state-based `BasicTextField` /
+  `BasicSecureTextField` via a controlled-`String` adapter
+  (`rememberSyncedTextFieldState`): internal state owns
+  cursor/selection/composition, external changes are pushed in only when
+  they differ (no cursor resets while typing), edits forward out.
+  Password masking is the secure flavor + external visibility flag.
+* `DecimalField`/`NumberField` filter at the input transformation
+  (paste/hardware keyboards included), `TextAreaField` length cap is a
+  rejecting transformation. **Device testing caught a real bug here on
+  the first run**: `InputTransformation.byValue` invokes its transform
+  as `(original, proposed)` (verified in bytecode) — the filters were
+  sanitising the pre-edit text and returning empty. Fixed in all three
+  transformations; the regression is locked in by interaction tests.
+* `Slider`/`RangeSlider` on `SliderState`/`RangeSliderState`,
+  `SearchBar`/`DockedSearchBar` on `SearchBarState` +
+  `ExpandedFullScreen/DockedSearchBar` (external `active` contract
+  preserved by two-way sync), bottom sheet on
+  `rememberBottomSheetState(Hidden, {Hidden, Expanded})`, automirrored
+  `InsertDriveFile`. Forced recompile of `:ui-kit`: **zero deprecation
+  warnings** (was 13). `OutlinedTextField` deliberately stays on the
+  value-based Material API (the state-based outlined overloads changed
+  the label-position contract) with a documented `@Suppress`.
+
+### Semantics/a11y + behaviour fixes
+
+* Radio/checkbox tiles: `selectable`/`toggleable` with `Role`, selected
+  semantics, disabled glyph/text colours (were bare `clickable` boxes
+  that looked enabled while disabled). Breeze `FilterChip` gained
+  `Role.Checkbox`.
+* `DateField`/`TimeField`: one merged button node (was nested
+  clickables TalkBack focused twice), `rememberSaveable` picker state,
+  `TimeField` follows the device 12/24h setting (`is24Hour` override
+  param, observable `LocalConfiguration` locale — a lint
+  `NonObservableLocale` error caught the first cut), clearable date via
+  trailing glyph. `ExposedDropdownMenu`: `supportingText`, guarded
+  out-of-range selection, saveable expansion. `SearchField` clear is a
+  48dp `Role.Button` with a content description.
+* `ImageField`/`FileField`: placeholder preview now actually renders
+  when empty (compiler proved the old Elvis unreachable); launcher
+  failures surface via `onLaunchError` instead of `runCatching` silence;
+  `FileField` takes persistable URI permission; remove/pill actions are
+  48dp merged-semantics buttons; `enabled` states; the previously
+  preview-less `FieldInputs.kt` gained one. Dialog/sheet visibility
+  flags across features are `rememberSaveable` now.
+
+### Photos wired into private storage (no more decorative picker)
+
+* New `FileStorePort.saveSurveyImageStream` storing under
+  `filesDir/survey/` — deliberately apart from `filesDir/media/` so the
+  media orphan sweep can never delete a survey photo. `delete()`'s
+  canonical guard now covers media/tmp/survey. New device tests prove
+  placement, sweep invisibility, and deletion; all four in-repo fakes
+  updated.
+* `ImportSurveyPhotoUseCase`/`DeleteSurveyPhotoUseCase` (typed,
+  contained failures; JVM tests), `Survey.photoRef`. The form copies
+  picker bytes immediately (capped reader for Uris, JPEG re-encode for
+  camera bitmaps), keeps only the private ref + a `File` preview model
+  in the ViewModel (survives rotation), deletes the previous file on
+  replace/remove, and deletes attached files on survey delete and on
+  clear-all from every tab's VM. Picker Uris are never retained.
+* Form fixes found along the way: invalid GPS blocks save with an
+  inline error (was silently nulled), date can be cleared (VM accepts
+  null), vegetation options derive from `VegetationType.entries`
+  (no ordinal-coupled parallel list), GPS/date/time got test tags.
+  Detail gallery leads with the survey's own photo file.
+
+### Verification (all re-run this pass, XML-counted)
+
+| Gate | Result |
+| :--- | :--- |
+| JVM suites (foundation 10, domain 30, permissions 8, camera 3, data 21, fieldsync 5, media 27, ui-kit 12) | **116/116** |
+| `verifyModuleDag` + `verifyUiKitOnly` | OK |
+| `lintDebug` (9 Android modules, abortOnError) | clean (2 pre-existing `ModifierParameter` warnings in `States.kt`) |
+| `:ui-kit` connected (3 token/pixel + **21 new form-input interaction tests**) | **24/24** |
+| `:feature:fieldsync` connected (**new**: full-form save, GPS gate, photo lifecycle) | **3/3** |
+| `:core:files` connected (incl. 2 new survey-area tests) | **14/14** |
+| `:core:persistence` / `:core:camera` / `:data` / `:feature:media` connected | 6/6, 2/2, 6/6, 1/1 |
+| `:app` FieldSync E2E (extended: fills every input kind, saves, reopens) | **1/1** |
+| `:app:assembleDebug` + signed `:app:assembleRelease` (R8, 4.6 MB) | OK; release APK installed and driven on device |
+
+Manual matrix on the minified release APK (screenshots inspected):
+light form, **dark form** (first on-device dark pass — coherent),
+landscape (600dp column centred, no breakage), font-scale 2.0 (wraps,
+placeholder ellipsises, no overlap). Crash buffer: zero
+`com.template` entries. Device settings restored afterwards.
+
+Test-harness lessons recorded: state-based fields each expose
+`ScrollBy` (bare `hasScrollAction()` is ambiguous now — use
+`performScrollTo`); semantics `SetText` bypasses input transformations
+(real typing inserts do not); merged-node `OnClick` lives on the text
+node for buttons; a visible snackbar swallows touch taps (assert via
+semantics actions or wait it out); one app-E2E run hung ~1h under load
+and recovered on rerun (device/VM contention, no code change).
+
+Deferred (unchanged unless noted): `OutlinedTextField` state-based
+migration (above); full-res camera capture for `ImageField` (would
+need a `FileProvider` handoff, against the privacy contract — the
+preview-bitmap path is documented in code); survey-photo sweep for
+files whose survey was cleared from a tab that never observed it
+(private leftovers only, never user-visible); `:ui-kit` snapshot
+tests and catalog app; API 36/37 device (SM-A015F/API 31 remains the
+gate). Commits: `e0859d0` baseline, `f19d992`+`f418830` ui-kit,
+`8bd689d` photo wiring, `66f5224` ui-kit tests, `2d41d66` fieldsync
+tests, `c30e845` E2E, this pass's docs/tests commit.

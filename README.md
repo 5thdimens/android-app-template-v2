@@ -22,7 +22,7 @@ concurrency, lifecycle, release hardening).
 | `:feature:fieldsync` | FieldSync pages (sign-in / surveys / new survey / detail / guidelines) on `:ui-kit` only; the current `:app` entry (in-memory data slice behind domain ports) |
 | `:data` | Repository: Room rows + private files, kept consistent |
 | `:core:permissions` | Android runtime-permission status port |
-| `:core:files` | Private file store (`filesDir/media`, `filesDir/tmp`) |
+| `:core:files` | Private file store (`filesDir/media`, `filesDir/survey`, `filesDir/tmp`) |
 | `:core:persistence` | Room DB + DataStore camera preferences |
 | `:core:camera` | CameraX controller + Compose `CameraPreview` widget |
 | `:app` | Composition root (Koin), Navigation3 host, release signing/R8 |
@@ -93,7 +93,7 @@ build on a real device after touching them.
 
 ## Privacy contract (non-negotiable when forking)
 
-- Files only under `filesDir` (`media/` permanent, `tmp/` in-progress);
+- Files only under `filesDir` (`media/` permanent library, `survey/` survey photos, `tmp/` in-progress);
   the file store canonical-path-guards every ref.
 - No `MediaStore`, external storage, `FileProvider`, share intents, or
   storage/media permissions — CAMERA is the only app permission.
