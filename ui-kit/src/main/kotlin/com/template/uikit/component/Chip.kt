@@ -142,7 +142,7 @@ fun FilterChip(
             bordered = !selected,
             modifier = modifier
                 .clip(CircleShape)
-                .clickable(enabled = enabled, onClick = onClick)
+                .clickable(enabled = enabled, role = Role.Checkbox, onClick = onClick)
                 .semantics { this.selected = selected },
         ) {
             Text(

@@ -128,9 +128,14 @@ internal fun rememberKeyboardActionHandler(
     }
 }
 
-/** Keeps digits and at most one decimal separator (normalised to `.`). */
+/**
+ * Keeps digits and at most one decimal separator (normalised to `.`).
+ * Note: `byValue` invokes the transform as (original, proposed) —
+ * verified against the foundation bytecode; filtering the first
+ * argument would sanitise the pre-edit text instead of the edit.
+ */
 internal val DecimalInputTransformation: InputTransformation =
-    InputTransformation.byValue { proposed, _ ->
+    InputTransformation.byValue { _, proposed ->
         var seenSeparator = false
         buildString(proposed.length) {
             for (char in proposed) {
@@ -147,11 +152,11 @@ internal val DecimalInputTransformation: InputTransformation =
 
 /** Keeps digits only (whole-number fields). */
 internal val NumberInputTransformation: InputTransformation =
-    InputTransformation.byValue { proposed, _ -> proposed.filter { it.isDigit() } }
+    InputTransformation.byValue { _, proposed -> proposed.filter { it.isDigit() } }
 
 /** Rejects edits that would exceed [maxLength] (previous text wins). */
 internal fun rejectBeyondLength(maxLength: Int): InputTransformation =
-    InputTransformation.byValue { proposed, original ->
+    InputTransformation.byValue { original, proposed ->
         if (proposed.length <= maxLength) proposed else original
     }
 
