@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -371,6 +372,9 @@ fun TimeField(
     val context = LocalContext.current
     val systemIs24Hour = remember(context) { DateFormat.is24HourFormat(context) }
     val use24Hour = is24Hour ?: systemIs24Hour
+    // Observable locale (configuration change recomposes with the new one).
+    val configuration = LocalConfiguration.current
+    val locale = remember(configuration) { configuration.locales.get(0) }
     Column(modifier = modifier) {
         if (label != null) {
             Text(
@@ -418,7 +422,7 @@ fun TimeField(
                             String.format(java.util.Locale.US, "%02d:%02d", hour, minute)
                         } else {
                             java.time.format.DateTimeFormatter
-                                .ofPattern("h:mm a", java.util.Locale.getDefault())
+                                .ofPattern("h:mm a", locale)
                                 .format(java.time.LocalTime.of(hour, minute))
                         }
                     } else {
