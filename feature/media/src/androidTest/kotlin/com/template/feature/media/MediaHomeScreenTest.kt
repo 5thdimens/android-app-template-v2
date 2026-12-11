@@ -5,6 +5,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
+import com.template.core.notifications.DefaultNotificationCenter
 import com.template.domain.media.model.MediaItem
 import com.template.domain.media.model.StoredFile
 import com.template.domain.media.port.MediaRepositoryPort
@@ -54,6 +55,7 @@ class MediaHomeScreenTest {
         val viewModel = MediaHomeViewModel(
             ObserveMediaLibraryUseCase(repo),
             ImportPickedImageUseCase(repo),
+            DefaultNotificationCenter(),
         )
 
         composeRule.setContent {

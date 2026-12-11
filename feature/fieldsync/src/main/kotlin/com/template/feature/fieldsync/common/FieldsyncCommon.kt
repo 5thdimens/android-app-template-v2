@@ -3,6 +3,8 @@ package com.template.feature.fieldsync.common
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
+import com.template.core.foundation.error.AppError
+import com.template.core.notifications.UiText
 import com.template.feature.fieldsync.R
 import com.template.feature.fieldsync.SurveysRoute
 import com.template.feature.fieldsync.GuidelinesRoute
@@ -23,7 +25,12 @@ const val TAB_GUIDELINES: Int = 1
 fun tabRoute(index: Int): Any = if (index == TAB_GUIDELINES) GuidelinesRoute else SurveysRoute
 
 @Composable
-fun FieldsyncBottomBar(selectedIndex: Int, onSelectTab: (Int) -> Unit) {
+fun FieldsyncBottomBar(
+    selectedIndex: Int,
+    onSelectTab: (Int) -> Unit,
+    /** Bar-wide freeze while the current tab is mid-operation (save/delete). */
+    enabled: Boolean = true,
+) {
     NavigationBar(
         items = listOf(
             NavItem(icon = Icons.Clipboard, label = stringResource(R.string.fs_tab_surveys)),
@@ -31,6 +38,7 @@ fun FieldsyncBottomBar(selectedIndex: Int, onSelectTab: (Int) -> Unit) {
         ),
         selectedIndex = selectedIndex,
         onSelect = onSelectTab,
+        enabled = enabled,
     )
 }
 
@@ -51,6 +59,13 @@ fun surveyErrorKeyToRes(key: String?): Int = when (key) {
     "survey_error_photo_launch" -> R.string.fs_error_photo_launch
     else -> R.string.fs_error_generic
 }
+
+/** Error → localisable notification copy (business key, else generic). */
+fun AppError.toSurveyUiText(): UiText =
+    UiText.Res(surveyErrorKeyToRes((this as? AppError.Business)?.userFacingKey))
+
+/** User-facing key → notification copy, for failures raised as bare keys. */
+fun surveyErrorKeyToUiText(key: String?): UiText = UiText.Res(surveyErrorKeyToRes(key))
 
 /** List-row timestamp: "Dec 9, 14:22" (UTC, per Breeze voice rules). */
 private val LIST_TS: DateTimeFormatter =

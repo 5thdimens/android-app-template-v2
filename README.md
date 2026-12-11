@@ -25,6 +25,7 @@ concurrency, lifecycle, release hardening).
 | `:core:files` | Private file store (`filesDir/media`, `filesDir/survey`, `filesDir/tmp`) |
 | `:core:persistence` | Room DB + DataStore camera preferences |
 | `:core:camera` | CameraX controller + Compose `CameraPreview` widget |
+| `:core:notifications` | App-wide toast/snackbar/dialog queue (`NotificationCenter`, `UiText` copy model, platform-Toast presenter); rendered by `:app`'s `NotificationHost` above NavDisplay |
 | `:app` | Composition root (Koin), Navigation3 host, release signing/R8 |
 
 Dependency rules are enforced mechanically:
@@ -38,6 +39,49 @@ All components come from `:ui-kit`'s wrappers (exposed to consumers
 via `api` dependencies); `:app` and `:feature:*` declare no Compose
 Material3/icon dependencies of their own. Foundation layout/modifier APIs
 and `:core:camera`'s `CameraPreview` are the documented exceptions.
+
+## Notifications
+
+Inject `NotificationCenter` (bound as a Koin singleton in `:app`) into a
+ViewModel and raise any user notification from anywhere — the app-wide
+`NotificationHost` in `MainActivity` renders it on the current screen, so
+messages survive navigation (e.g. a saved-toast after popping back):
+
+```kotlin
+// Fire-and-forget toast (platform android.widget.Toast, plain text)
+notifier.toast(UiText.Res(R.string.fs_saved_toast), severity = NotificationSeverity.SUCCESS)
+
+// Snackbar with a configurable action + callback, or suspend for the outcome
+notifier.snackbar(error.toSurveyUiText(), severity = NotificationSeverity.ERROR)
+val undoTapped = notifier.showSnackbar(
+    UiText.Res(R.string.deleted),
+    action = SnackbarAction(UiText.Res(R.string.undo)) { viewModelScope.launch { undo() } },
+)
+
+// Dialogs: suspending confirm, or fully configurable action buttons
+val confirmed = notifier.confirmDialog(
+    title = UiText.Res(R.string.delete_title),
+    message = UiText.Res(R.string.delete_message, surveyName),
+    confirmLabel = UiText.Res(R.string.delete),
+    dismissLabel = UiText.Res(R.string.cancel),
+    destructive = true,
+)
+val tapped = notifier.showDialog(title, message, actions = listOf(
+    PendingDialogAction(id = "retry", label = UiText.Res(R.string.retry_menu),
+        role = DialogActionRole.CONFIRM, onClick = { retry() }),
+    PendingDialogAction(id = "later", label = UiText.Res(R.string.later)),
+))
+```
+
+Copy travels as `UiText.Res(@StringRes id, args)` / `PluralRes` / `Raw` —
+features map their `AppError.userFacingKey`s to resources and enqueue;
+`:domain`/`:data` never touch Android strings. Queues are FIFO per kind
+(one snackbar/dialog at a time), bounded, thread-safe and non-blocking;
+suspend APIs always complete (dismiss/cancel/drop) so callers never park
+forever, and action callbacks fire exactly once. Composables that must
+raise notifications outside a ViewModel (e.g. the camera permission
+rationale, whose launcher lives in the screen) can read
+`LocalNotificationCenter.current` instead.
 
 ## Build & test
 

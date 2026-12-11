@@ -15,9 +15,14 @@ import androidx.compose.material3.ListItem as MaterialListItem
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface as MaterialSurface
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Icons
@@ -32,6 +37,11 @@ enum class CardVariant { FILLED, ELEVATED, OUTLINED }
  * button semantics) and optionally [onClickLabel] for screen readers —
  * when a label is supplied the card uses a foundation `clickable` so the
  * spoken label is honoured exactly as before this library existed.
+ *
+ * [enabled] is honored on **every** path: clickable cards get Material /
+ * foundation disabled behavior, and a non-clickable card dims to the
+ * standard disabled container/content colors with `disabled()` semantics
+ * (it has no actions to block — the dim is the whole state).
  */
 @Composable
 fun Card(
@@ -43,19 +53,35 @@ fun Card(
     shape: ShapeToken = ShapeToken.MEDIUM,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val cardModifier = if (onClick != null && onClickLabel != null) {
-        modifier.clickable(enabled = enabled, onClickLabel = onClickLabel, onClick = onClick)
-    } else {
-        modifier
+    val cardModifier = when {
+        onClick != null && onClickLabel != null ->
+            // Clip before clickable so the foundation ripple stays inside
+            // the card shape (the Material clickable overload clips itself;
+            // this path previously let the ripple bleed square corners).
+            modifier
+                .clip(shape.resolve())
+                .clickable(enabled = enabled, onClickLabel = onClickLabel, onClick = onClick)
+        !enabled && onClick == null -> modifier.semantics { disabled() }
+        else -> modifier
     }
     val clickable = onClick != null && onClickLabel == null
     // Breeze cards: white surface, faintest hairline (line-2), 1dp shadow —
     // pinned here so every screen card matches the stitch spec exactly.
+    // Disabled: M3 disabled container/content (onSurface 12% / 38%) on
+    // every path — the foundation/non-clickable branches have no Material
+    // disabled state of their own, so the switch happens here.
+    val disabledContainer = Theme.colors.onSurface.copy(alpha = 0.12f)
+    val disabledContent = Theme.colors.onSurface.copy(alpha = 0.38f)
     val colors = androidx.compose.material3.CardDefaults.cardColors(
-        containerColor = Theme.colors.surface,
-        contentColor = Theme.colors.onSurface,
+        containerColor = if (enabled) Theme.colors.surface else disabledContainer,
+        contentColor = if (enabled) Theme.colors.onSurface else disabledContent,
+        disabledContainerColor = disabledContainer,
+        disabledContentColor = disabledContent,
     )
-    val border = BorderStroke(1.dp, Theme.colors.outlineVariant)
+    val border = BorderStroke(
+        1.dp,
+        if (enabled) Theme.colors.outlineVariant else disabledContainer,
+    )
     when (variant) {
         CardVariant.FILLED -> if (clickable) {
             MaterialCard(
@@ -67,7 +93,8 @@ fun Card(
                 content = content,
             )
         } else {
-            // Non-clickable Material cards have no disabled state.
+            // Non-clickable: [colors] above already carry the disabled
+            // container/content when `enabled` is false.
             MaterialCard(
                 modifier = cardModifier,
                 shape = shape.resolve(),
@@ -247,21 +274,36 @@ fun BadgedBox(
 fun ListItem(
     headline: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     supporting: String? = null,
     overline: String? = null,
     leadingIcon: Icons? = null,
     trailingText: String? = null,
 ) {
-    MaterialListItem(
-        modifier = modifier,
-        supportingContent = supporting?.let { text -> { Text(text = text, role = null) } },
-        overlineContent = overline?.let { text -> { Text(text = text, role = null) } },
-        leadingContent = leadingIcon?.let { glyph ->
-            { Icon(icon = glyph, contentDescription = null) }
-        },
-        trailingContent = trailingText?.let { text -> { Text(text = text, role = null) } },
+    // MaterialListItem has no enabled/dimmed variant of its own; a disabled
+    // row dims via the ambient content color (all slots use role=null /
+    // IconTint.DEFAULT, i.e. ambient) plus disabled() semantics.
+    val ambientContent = LocalContentColor.current
+    val itemModifier = if (enabled) {
+        modifier
+    } else {
+        modifier.semantics { disabled() }
+    }
+    CompositionLocalProvider(
+        LocalContentColor provides
+            if (enabled) ambientContent else Theme.colors.onSurfaceVariant,
     ) {
-        Text(text = headline, role = null)
+        MaterialListItem(
+            modifier = itemModifier,
+            supportingContent = supporting?.let { text -> { Text(text = text, role = null) } },
+            overlineContent = overline?.let { text -> { Text(text = text, role = null) } },
+            leadingContent = leadingIcon?.let { glyph ->
+                { Icon(icon = glyph, contentDescription = null) }
+            },
+            trailingContent = trailingText?.let { text -> { Text(text = text, role = null) } },
+        ) {
+            Text(text = headline, role = null)
+        }
     }
 }
 

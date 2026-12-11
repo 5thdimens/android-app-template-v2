@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -110,6 +111,7 @@ enum class Icons(
     Delete(MaterialIcons.Filled.Delete),
     Done(MaterialIcons.Filled.Done),
     Email(MaterialIcons.Filled.Email),
+    Error(MaterialIcons.Filled.Error),
     Face(MaterialIcons.Filled.Face),
     Favorite(MaterialIcons.Filled.Favorite),
     FavoriteBorder(MaterialIcons.Filled.FavoriteBorder),

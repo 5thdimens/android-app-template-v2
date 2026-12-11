@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import android.text.format.DateFormat
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +41,22 @@ import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Icons
 import com.template.uikit.theme.Theme
 
+/** Initial display mode for [rememberDatePickerState] (calendar vs text input). */
+enum class DatePickerDisplayMode { DATEPICKER, INPUT }
+
+@OptIn(ExperimentalMaterial3Api::class)
+internal fun DatePickerDisplayMode.toMaterial() = when (this) {
+    DatePickerDisplayMode.DATEPICKER -> androidx.compose.material3.DisplayMode.Picker
+    DatePickerDisplayMode.INPUT -> androidx.compose.material3.DisplayMode.Input
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+internal fun androidx.compose.material3.DisplayMode.toWrapper() = when (this) {
+    androidx.compose.material3.DisplayMode.Picker -> DatePickerDisplayMode.DATEPICKER
+    androidx.compose.material3.DisplayMode.Input -> DatePickerDisplayMode.INPUT
+    else -> DatePickerDisplayMode.DATEPICKER
+}
+
 /**
  * Ui-kit-owned date picker state (wraps Material `MaterialDatePickerState`).
  * Dates cross the ui-kit boundary as epoch millis — no date library types.
@@ -54,6 +71,21 @@ class DatePickerState internal constructor(
             delegate.selectedDateMillis = value
         }
 
+    var displayedMonthMillis: Long
+        get() = delegate.displayedMonthMillis
+        set(value) {
+            delegate.displayedMonthMillis = value
+        }
+
+    var displayMode: DatePickerDisplayMode
+        get() = delegate.displayMode.toWrapper()
+        set(value) {
+            delegate.displayMode = value.toMaterial()
+        }
+
+    /** Navigable year bounds fixed at construction (see [rememberDatePickerState]). */
+    val yearRange: IntRange get() = delegate.yearRange
+
     // Note: Material3 1.5 exposes only the millis; derive y/m/d from the
     // epoch value at the call site if needed (java.time, feature-side).
 }
@@ -62,8 +94,16 @@ class DatePickerState internal constructor(
 @Composable
 fun rememberDatePickerState(
     initialSelectedDateMillis: Long? = null,
+    initialDisplayedMonthMillis: Long? = null,
+    initialDisplayMode: DatePickerDisplayMode = DatePickerDisplayMode.DATEPICKER,
+    yearRange: IntRange = 1900..2100,
 ): DatePickerState {
-    val delegate = MaterialRememberDatePickerState(initialSelectedDateMillis = initialSelectedDateMillis)
+    val delegate = MaterialRememberDatePickerState(
+        initialSelectedDateMillis = initialSelectedDateMillis,
+        initialDisplayedMonthMillis = initialDisplayedMonthMillis,
+        initialDisplayMode = initialDisplayMode.toMaterial(),
+        yearRange = yearRange,
+    )
     return remember(delegate) { DatePickerState(delegate) }
 }
 
@@ -238,13 +278,18 @@ fun DateField(
     testTag: String? = null,
 ) {
     var showPicker by rememberSaveable { mutableStateOf(false) }
+    // Disabling closes an open picker: the dialog must not stay
+    // confirmable over a field the caller just froze (e.g. save in flight).
+    LaunchedEffect(enabled) {
+        if (!enabled) showPicker = false
+    }
     val colors = Theme.colors
     Column(modifier = modifier) {
         if (label != null) {
             Text(
                 text = label,
                 role = TextRole.LABEL_MEDIUM,
-                color = TextColor.ON_SURFACE,
+                color = if (enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
                 modifier = Modifier.padding(bottom = 4.dp),
             )
         }
@@ -291,7 +336,7 @@ fun DateField(
                         Text(
                             text = text ?: placeholder ?: "",
                             role = TextRole.BODY_MEDIUM,
-                            color = if (text != null) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
+                            color = if (text != null && enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
                             tabularNums = true,
                             maxLines = 1,
                         )
@@ -329,7 +374,7 @@ fun DateField(
             )
         }
     }
-    if (showPicker) {
+    if (showPicker && enabled) {
         val dateState = rememberDatePickerState(initialSelectedDateMillis = valueMillis)
         DatePickerDialog(
             confirmLabel = confirmLabel,
@@ -369,6 +414,11 @@ fun TimeField(
     testTag: String? = null,
 ) {
     var showPicker by rememberSaveable { mutableStateOf(false) }
+    // Disabling closes an open picker: the dialog must not stay
+    // confirmable over a field the caller just froze (e.g. save in flight).
+    LaunchedEffect(enabled) {
+        if (!enabled) showPicker = false
+    }
     val context = LocalContext.current
     val systemIs24Hour = remember(context) { DateFormat.is24HourFormat(context) }
     val use24Hour = is24Hour ?: systemIs24Hour
@@ -382,7 +432,7 @@ fun TimeField(
             Text(
                 text = label,
                 role = TextRole.LABEL_MEDIUM,
-                color = TextColor.ON_SURFACE,
+                color = if (enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
                 modifier = Modifier.padding(bottom = 4.dp),
             )
         }
@@ -433,7 +483,7 @@ fun TimeField(
                     Text(
                         text = text ?: placeholder ?: "",
                         role = TextRole.BODY_MEDIUM,
-                        color = if (text != null) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
+                        color = if (text != null && enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
                         tabularNums = true,
                         maxLines = 1,
                     )
@@ -449,7 +499,7 @@ fun TimeField(
             )
         }
     }
-    if (showPicker) {
+    if (showPicker && enabled) {
         val timeState = rememberTimePickerState(
             initialHour = hour ?: 12,
             initialMinute = minute ?: 0,

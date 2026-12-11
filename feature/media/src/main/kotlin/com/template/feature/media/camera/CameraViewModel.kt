@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.template.core.camera.PreviewController
 import com.template.core.foundation.error.AppError
 import com.template.core.foundation.result.Result
+import com.template.core.notifications.NotificationCenter
+import com.template.core.notifications.NotificationSeverity
 import com.template.domain.camera.model.CameraConfig
 import com.template.domain.camera.model.CameraState
 import com.template.domain.camera.port.CameraPort
@@ -13,6 +15,8 @@ import com.template.domain.camera.usecase.CapturePhotoUseCase
 import com.template.domain.camera.usecase.UpdateCameraConfigUseCase
 import com.template.domain.permission.model.PermissionState
 import com.template.domain.permission.usecase.EnsureCameraPermissionUseCase
+import com.template.feature.media.common.toMediaUiText
+import com.template.feature.media.common.toUiText
 import com.template.feature.media.common.userFacingKeyOrGeneric
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -43,9 +47,6 @@ data class CameraUiState(
     val config: CameraConfig = CameraConfig(),
     /** False until persisted prefs first emit; flip/flash buttons stay disabled until then. */
     val prefsLoaded: Boolean = false,
-    val errorKey: String? = null,
-    /** Monotonic sequence bumped on EVERY failure so identical consecutive errors still show. */
-    val errorSeq: Long = 0,
     /** Set after a successful capture; the UI navigates to the detail screen. */
     val capturedMediaId: String? = null,
     /**
@@ -94,6 +95,7 @@ class CameraViewModel(
      * The feature never references the concrete controller class.
      */
     private val cameraControllerProvider: () -> PreviewController,
+    private val notifier: NotificationCenter,
 ) : ViewModel() {
 
     val cameraController: PreviewController by lazy { cameraControllerProvider() }
@@ -178,13 +180,8 @@ class CameraViewModel(
                         subsystem = AppError.Subsystem.CAMERA,
                         cause = t,
                     )
-                    _state.update {
-                        it.copy(
-                            config = lastAppliedConfig,
-                            errorKey = error.userFacingKeyOrGeneric(),
-                            errorSeq = it.errorSeq + 1,
-                        )
-                    }
+                    _state.update { it.copy(config = lastAppliedConfig) }
+                    showError(error)
                 }
             }
         }
@@ -239,12 +236,7 @@ class CameraViewModel(
                 )
                 if (lastPrefsErrorCode != error.code) {
                     lastPrefsErrorCode = error.code
-                    _state.update {
-                        it.copy(
-                            errorKey = error.userFacingKeyOrGeneric(),
-                            errorSeq = it.errorSeq + 1,
-                        )
-                    }
+                    showError(error)
                 }
             }
             delay(backoffMs(attempt))
@@ -276,21 +268,9 @@ class CameraViewModel(
                     subsystem = AppError.Subsystem.CAMERA,
                     cause = t,
                 )
-                _state.update {
-                    it.copy(
-                        camera = CameraState.Failed(error),
-                        errorKey = if (lastCameraStateErrorCode == error.code) {
-                            it.errorKey
-                        } else {
-                            error.userFacingKeyOrGeneric()
-                        },
-                        errorSeq = if (lastCameraStateErrorCode == error.code) {
-                            it.errorSeq
-                        } else {
-                            it.errorSeq + 1
-                        },
-                    )
-                }
+                val firstOccurrence = lastCameraStateErrorCode != error.code
+                _state.update { it.copy(camera = CameraState.Failed(error)) }
+                if (firstOccurrence) showError(error)
                 lastCameraStateErrorCode = error.code
             }
             delay(backoffMs(attempt))
@@ -471,15 +451,19 @@ class CameraViewModel(
         }
     }
 
-    /** Caller holds [permissionMutex]. Bumps [CameraUiState.errorSeq] every time. */
+    /**
+     * Caller holds [permissionMutex]. Marks the retryable failure state
+     * and surfaces the error through the app-wide snackbar queue (every
+     * call shows — identical consecutive failures are real attempts).
+     */
     private fun failPermission(errorKey: String) {
-        _state.update {
-            it.copy(
-                permissionFailed = true,
-                errorKey = errorKey,
-                errorSeq = it.errorSeq + 1,
-            )
-        }
+        _state.update { it.copy(permissionFailed = true) }
+        notifier.snackbar(errorKey.toMediaUiText(), severity = NotificationSeverity.ERROR)
+    }
+
+    /** Surfaces [error] as an error-severity snackbar via the app-wide queue. */
+    private fun showError(error: AppError) {
+        notifier.snackbar(error.toUiText(), severity = NotificationSeverity.ERROR)
     }
 
     fun onFlipLensClicked() {
@@ -527,14 +511,9 @@ class CameraViewModel(
                 val configToCapture = if (prefsLoaded) lastRequestedConfig else null
                 when (val result = capturePhoto(configToCapture)) {
                     is Result.Success -> _state.update {
-                        it.copy(capturedMediaId = result.value.id, errorKey = null)
+                        it.copy(capturedMediaId = result.value.id)
                     }
-                    is Result.Failure -> _state.update {
-                        it.copy(
-                            errorKey = result.error.userFacingKeyOrGeneric(),
-                            errorSeq = it.errorSeq + 1,
-                        )
-                    }
+                    is Result.Failure -> showError(result.error)
                 }
             } finally {
                 captureInFlight = false
@@ -545,10 +524,6 @@ class CameraViewModel(
 
     fun onCapturedNavigated() {
         _state.update { it.copy(capturedMediaId = null) }
-    }
-
-    fun onErrorShown() {
-        _state.update { it.copy(errorKey = null) }
     }
 
     /** Enqueues [config] on the conflated worker (see [configRequests]). */
@@ -580,13 +555,8 @@ class CameraViewModel(
                     lastRequestedConfig = lastAppliedConfig
                     hasRequestedConfig = false
                 }
-                _state.update {
-                    it.copy(
-                        config = lastAppliedConfig,
-                        errorKey = result.error.userFacingKeyOrGeneric(),
-                        errorSeq = it.errorSeq + 1,
-                    )
-                }
+                _state.update { it.copy(config = lastAppliedConfig) }
+                showError(result.error)
             }
         }
     }

@@ -19,6 +19,7 @@ import androidx.compose.material3.ExpandedFullScreenSearchBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SearchBar as MaterialSearchBar
 import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.SearchBarState
 import androidx.compose.material3.SearchBarValue
 import androidx.compose.material3.rememberSearchBarState
 import androidx.compose.material3.Surface
@@ -59,6 +60,8 @@ fun SearchField(
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     placeholder: String? = null,
+    enabled: Boolean = true,
+    readOnly: Boolean = false,
     focusRequester: FocusRequester? = null,
     clearContentDescription: String? = null,
     testTag: String? = null,
@@ -66,12 +69,16 @@ fun SearchField(
     var isFocused by remember { mutableStateOf(false) }
     val colors = Theme.colors
     val container by animateColorAsState(
-        targetValue = if (isFocused) colors.surfaceVariant else Theme.statusColors.surface3,
+        targetValue = when {
+            !enabled -> colors.surfaceVariant.copy(alpha = 0.55f)
+            isFocused -> colors.surfaceVariant
+            else -> Theme.statusColors.surface3
+        },
         animationSpec = tween(Theme.motion.stateChangeMs),
         label = "search_pill_bg",
     )
     val border by animateColorAsState(
-        targetValue = if (isFocused) colors.primary else Color.Transparent,
+        targetValue = if (isFocused && enabled) colors.primary else Color.Transparent,
         animationSpec = tween(Theme.motion.stateChangeMs),
         label = "search_pill_border",
     )
@@ -117,8 +124,12 @@ fun SearchField(
                 val queryState = rememberSyncedTextFieldState(query, onQueryChange)
                 BasicTextField(
                     state = queryState,
+                    enabled = enabled,
+                    readOnly = readOnly,
                     lineLimits = TextFieldLineLimits.SingleLine,
-                    textStyle = Theme.typography.bodyMedium.copy(color = colors.onSurface),
+                    textStyle = Theme.typography.bodyMedium.copy(
+                        color = if (enabled) colors.onSurface else colors.onSurfaceVariant,
+                    ),
                     cursorBrush = SolidColor(colors.primary),
                     modifier = fieldModifier,
                 )
@@ -134,7 +145,7 @@ fun SearchField(
                                 contentDescription = clearContentDescription
                             }
                         }
-                        .clickable(role = Role.Button) { onQueryChange("") },
+                        .clickable(enabled = enabled, role = Role.Button) { onQueryChange("") },
                 ) {
                     Icon(
                         icon = Icons.Close,
@@ -146,6 +157,44 @@ fun SearchField(
             }
         }
     }
+}
+
+/**
+ * Shared two-way sync between the external `active` contract and the
+ * state-based [SearchBarState] (used by both [SearchBar] variants).
+ * Disabling collapses an expanded bar: a disabled search must not keep
+ * accepting input in its expanded surface while the caller believes it
+ * is inactive — the collapse reports back through [onActiveChange].
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun rememberSyncedSearchBarState(
+    active: Boolean,
+    onActiveChange: (Boolean) -> Unit,
+    enabled: Boolean,
+): SearchBarState {
+    val searchBarState = rememberSearchBarState(
+        initialValue = if (active) SearchBarValue.Expanded else SearchBarValue.Collapsed,
+    )
+    val currentActive by rememberUpdatedState(active)
+    val currentOnActiveChange by rememberUpdatedState(onActiveChange)
+    LaunchedEffect(active, enabled, searchBarState) {
+        val expanded = searchBarState.targetValue == SearchBarValue.Expanded
+        if (!enabled) {
+            if (expanded) searchBarState.animateToCollapsed()
+        } else if (active && !expanded) {
+            searchBarState.animateToExpanded()
+        } else if (!active && expanded) {
+            searchBarState.animateToCollapsed()
+        }
+    }
+    LaunchedEffect(searchBarState) {
+        snapshotFlow { searchBarState.currentValue }.collect { value ->
+            val isExpanded = value == SearchBarValue.Expanded
+            if (isExpanded != currentActive) currentOnActiveChange(isExpanded)
+        }
+    }
+    return searchBarState
 }
 
 /**
@@ -164,36 +213,20 @@ fun SearchBar(
     active: Boolean,
     onActiveChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     placeholder: String? = null,
     leadingIcon: Icons? = null,
     trailingIcon: Icons? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val searchBarState = rememberSearchBarState(
-        initialValue = if (active) SearchBarValue.Expanded else SearchBarValue.Collapsed,
-    )
+    val searchBarState = rememberSyncedSearchBarState(active, onActiveChange, enabled)
     val textState = rememberSyncedTextFieldState(query, onQueryChange)
-    val currentActive by rememberUpdatedState(active)
-    val currentOnActiveChange by rememberUpdatedState(onActiveChange)
-    LaunchedEffect(active, searchBarState) {
-        val expanded = searchBarState.targetValue == SearchBarValue.Expanded
-        if (active && !expanded) {
-            searchBarState.animateToExpanded()
-        } else if (!active && expanded) {
-            searchBarState.animateToCollapsed()
-        }
-    }
-    LaunchedEffect(searchBarState) {
-        snapshotFlow { searchBarState.currentValue }.collect { value ->
-            val isExpanded = value == SearchBarValue.Expanded
-            if (isExpanded != currentActive) currentOnActiveChange(isExpanded)
-        }
-    }
     val inputField: @Composable () -> Unit = {
         SearchBarDefaults.InputField(
             textFieldState = textState,
             searchBarState = searchBarState,
             onSearch = onSearch,
+            enabled = enabled,
             placeholder = placeholder?.let { text -> { Text(text = text, role = null) } },
             leadingIcon = leadingIcon?.let { glyph ->
                 { Icon(icon = glyph, contentDescription = null) }
@@ -236,36 +269,20 @@ fun DockedSearchBar(
     active: Boolean,
     onActiveChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     placeholder: String? = null,
     leadingIcon: Icons? = null,
     trailingIcon: Icons? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val searchBarState = rememberSearchBarState(
-        initialValue = if (active) SearchBarValue.Expanded else SearchBarValue.Collapsed,
-    )
+    val searchBarState = rememberSyncedSearchBarState(active, onActiveChange, enabled)
     val textState = rememberSyncedTextFieldState(query, onQueryChange)
-    val currentActive by rememberUpdatedState(active)
-    val currentOnActiveChange by rememberUpdatedState(onActiveChange)
-    LaunchedEffect(active, searchBarState) {
-        val expanded = searchBarState.targetValue == SearchBarValue.Expanded
-        if (active && !expanded) {
-            searchBarState.animateToExpanded()
-        } else if (!active && expanded) {
-            searchBarState.animateToCollapsed()
-        }
-    }
-    LaunchedEffect(searchBarState) {
-        snapshotFlow { searchBarState.currentValue }.collect { value ->
-            val isExpanded = value == SearchBarValue.Expanded
-            if (isExpanded != currentActive) currentOnActiveChange(isExpanded)
-        }
-    }
     val inputField: @Composable () -> Unit = {
         SearchBarDefaults.InputField(
             textFieldState = textState,
             searchBarState = searchBarState,
             onSearch = onSearch,
+            enabled = enabled,
             placeholder = placeholder?.let { text -> { Text(text = text, role = null) } },
             leadingIcon = leadingIcon?.let { glyph ->
                 { Icon(icon = glyph, contentDescription = null) }

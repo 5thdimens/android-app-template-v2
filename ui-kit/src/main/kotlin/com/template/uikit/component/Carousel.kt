@@ -16,11 +16,15 @@ import androidx.compose.foundation.pager.rememberPagerState as FoundationRemembe
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.carousel.CarouselItemScope
+import androidx.compose.material3.carousel.CarouselState as MaterialCarouselState
 import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel as MaterialHorizontalMultiBrowseCarousel
 import androidx.compose.material3.carousel.HorizontalUncontainedCarousel as MaterialHorizontalUncontainedCarousel
-import androidx.compose.material3.carousel.rememberCarouselState
+import androidx.compose.material3.carousel.rememberCarouselState as MaterialRememberCarouselState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -28,6 +32,38 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Theme
+
+/**
+ * Ui-kit-owned carousel state (wraps Material `CarouselState`) so callers
+ * can read/control scroll position without importing Material3 types.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+class CarouselState internal constructor(
+    internal val delegate: MaterialCarouselState,
+    private val scope: CoroutineScope,
+) {
+    val currentItem: Int get() = delegate.currentItem
+    val canScrollForward: Boolean get() = delegate.canScrollForward
+    val canScrollBackward: Boolean get() = delegate.canScrollBackward
+    val isScrollInProgress: Boolean get() = delegate.isScrollInProgress
+
+    suspend fun scrollToItem(index: Int) = delegate.scrollToItem(index)
+
+    suspend fun animateScrollToItem(index: Int) = delegate.animateScrollToItem(index)
+
+    /** Fire-and-forget animated scroll for click handlers (no caller coroutine). */
+    fun animateScrollToItemAsync(index: Int) {
+        scope.launch { delegate.animateScrollToItem(index) }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun rememberCarouselState(itemCount: () -> Int): CarouselState {
+    val scope = rememberCoroutineScope()
+    val delegate = MaterialRememberCarouselState(itemCount = itemCount)
+    return remember(delegate, scope) { CarouselState(delegate, scope) }
+}
 
 /**
  * Multi-browse horizontal carousel (large hero item + peeking next items).
@@ -43,13 +79,14 @@ import com.template.uikit.theme.Theme
 fun HorizontalMultiBrowseCarousel(
     itemCount: Int,
     modifier: Modifier = Modifier,
+    state: CarouselState? = null,
     preferredItemWidth: Dp = 180.dp,
     contentPadding: PaddingValues? = null,
     content: @Composable CarouselItemScope.(index: Int) -> Unit,
 ) {
-    val state = rememberCarouselState(itemCount = { itemCount })
+    val internalState = rememberCarouselState(itemCount = { itemCount })
     MaterialHorizontalMultiBrowseCarousel(
-        state = state,
+        state = (state ?: internalState).delegate,
         modifier = modifier,
         preferredItemWidth = preferredItemWidth,
         contentPadding = contentPadding ?: PaddingValues(horizontal = Theme.spacing.md),
@@ -64,14 +101,15 @@ fun HorizontalMultiBrowseCarousel(
 fun HorizontalUncontainedCarousel(
     itemCount: Int,
     modifier: Modifier = Modifier,
+    state: CarouselState? = null,
     itemWidth: Dp = 160.dp,
     itemSpacing: Dp? = null,
     contentPadding: PaddingValues? = null,
     content: @Composable CarouselItemScope.(index: Int) -> Unit,
 ) {
-    val state = rememberCarouselState(itemCount = { itemCount })
+    val internalState = rememberCarouselState(itemCount = { itemCount })
     MaterialHorizontalUncontainedCarousel(
-        state = state,
+        state = (state ?: internalState).delegate,
         itemWidth = itemWidth,
         modifier = modifier,
         itemSpacing = itemSpacing ?: Theme.spacing.sm,
@@ -83,19 +121,42 @@ fun HorizontalUncontainedCarousel(
 
 /**
  * Ui-kit-owned pager state (wraps the foundation `PagerState`) so features
- * read [currentPage] without importing foundation pager types.
+ * read/control the page without importing foundation pager types.
+ * Reading the `val`s in composition subscribes to page changes (dots,
+ * counters); the scroll functions are for programmatic page changes.
  */
 class PagerState internal constructor(
     internal val delegate: FoundationPagerState,
+    private val scope: CoroutineScope,
 ) {
     val currentPage: Int get() = delegate.currentPage
+    val settledPage: Int get() = delegate.settledPage
+    val targetPage: Int get() = delegate.targetPage
     val pageCount: Int get() = delegate.pageCount
+    val isScrollInProgress: Boolean get() = delegate.isScrollInProgress
+    val currentPageOffsetFraction: Float get() = delegate.currentPageOffsetFraction
+
+    suspend fun scrollToPage(page: Int) = delegate.scrollToPage(page)
+
+    suspend fun animateScrollToPage(page: Int) = delegate.animateScrollToPage(page)
+
+    /** Fire-and-forget animated scroll for click handlers (no caller coroutine). */
+    fun animateScrollToPageAsync(page: Int) {
+        scope.launch { delegate.animateScrollToPage(page) }
+    }
 }
 
 @Composable
-fun rememberPagerState(pageCount: () -> Int): PagerState {
-    val delegate = FoundationRememberPagerState(pageCount = pageCount)
-    return remember(delegate) { PagerState(delegate) }
+fun rememberPagerState(
+    pageCount: () -> Int,
+    initialPage: Int = 0,
+): PagerState {
+    val scope = rememberCoroutineScope()
+    val delegate = FoundationRememberPagerState(
+        initialPage = initialPage,
+        pageCount = pageCount,
+    )
+    return remember(delegate, scope) { PagerState(delegate, scope) }
 }
 
 /** Full-bleed horizontal pager (the stitch Submission Detail hero gallery). */
@@ -104,6 +165,8 @@ fun HorizontalPager(
     pageCount: Int,
     modifier: Modifier = Modifier,
     state: PagerState? = null,
+    /** False locks page changes to programmatic scrolls only. */
+    userScrollEnabled: Boolean = true,
     content: @Composable (page: Int) -> Unit,
 ) {
     val internalState = rememberPagerState(pageCount = { pageCount })
@@ -111,6 +174,7 @@ fun HorizontalPager(
     FoundationHorizontalPager(
         state = effective.delegate,
         modifier = modifier,
+        userScrollEnabled = userScrollEnabled,
     ) { page ->
         content(page)
     }
@@ -119,6 +183,8 @@ fun HorizontalPager(
 /**
  * Page-indicator pill: inverse-black scrim (50% alpha) carrying 6dp dots,
  * active dot fully opaque white, inactive dots at 45% (detail hero spec).
+ * Decorative by design: the pager itself carries the paging accessibility
+ * actions and page semantics, so the dots intentionally publish none.
  */
 @Composable
 fun CarouselDots(

@@ -46,6 +46,7 @@ fun FormField(
     modifier: Modifier = Modifier,
     helperText: String? = null,
     isError: Boolean = false,
+    enabled: Boolean = true,
     optionalLabel: String? = null,
     content: @Composable () -> Unit,
 ) {
@@ -55,7 +56,11 @@ fun FormField(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text = label, role = TextRole.LABEL_MEDIUM, color = TextColor.ON_SURFACE)
+            Text(
+                text = label,
+                role = TextRole.LABEL_MEDIUM,
+                color = if (enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
+            )
             if (optionalLabel != null) {
                 Text(
                     text = optionalLabel,
@@ -85,12 +90,14 @@ fun FormField(
 private fun DropzoneShell(
     attached: Boolean,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     FieldShell(
         modifier = modifier,
         shape = RoundedCornerShape(14.dp),
-        active = attached,
+        active = attached && enabled,
+        enabled = enabled,
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -107,6 +114,7 @@ private fun DropzoneHeader(
     icon: Icons,
     title: String,
     subtitle: String,
+    enabled: Boolean = true,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -118,12 +126,14 @@ private fun DropzoneHeader(
             modifier = Modifier
                 .size(36.dp)
                 .clip(CircleShape)
-                .background(Theme.colors.primaryContainer),
+                .background(
+                    if (enabled) Theme.colors.primaryContainer else Theme.colors.surfaceVariant,
+                ),
         ) {
             Icon(
                 icon = icon,
                 contentDescription = null,
-                tint = IconTint.ON_PRIMARY_CONTAINER,
+                tint = if (enabled) IconTint.ON_PRIMARY_CONTAINER else IconTint.ON_SURFACE_VARIANT,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -131,7 +141,7 @@ private fun DropzoneHeader(
             Text(
                 text = title,
                 role = TextRole.LABEL_MEDIUM,
-                color = TextColor.ON_SURFACE,
+                color = if (enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
                 maxLines = 1,
             )
             Text(
@@ -182,13 +192,13 @@ private fun PillAction(
                 Icon(
                     icon = icon,
                     contentDescription = null,
-                    tint = IconTint.ON_SURFACE,
+                    tint = if (enabled) IconTint.ON_SURFACE else IconTint.ON_SURFACE_VARIANT,
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
                     text = label,
                     role = TextRole.LABEL_MEDIUM,
-                    color = TextColor.ON_SURFACE,
+                    color = if (enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
                     maxLines = 1,
                 )
             }
@@ -235,11 +245,12 @@ fun ImageField(
         if (uri != null) onImagePicked(uri)
     }
 
-    DropzoneShell(attached = attached, modifier = modifier) {
+    DropzoneShell(attached = attached, modifier = modifier, enabled = enabled) {
         DropzoneHeader(
             icon = Icons.UploadFile,
             title = if (attached) attachedTitle else emptyTitle,
             subtitle = if (attached) attachedSubtitle else emptySubtitle,
+            enabled = enabled,
         )
         if (attached) {
             Spacer(modifier = Modifier.height(5.dp))
@@ -258,7 +269,11 @@ fun ImageField(
                         .padding(8.dp)
                         .defaultMinSize(minHeight = 48.dp)
                         .clip(CircleShape)
-                        .background(Theme.colors.inverseSurface.copy(alpha = 0.82f))
+                        .background(
+                            Theme.colors.inverseSurface.copy(
+                                alpha = if (enabled) 0.82f else 0.5f,
+                            ),
+                        )
                         .semantics(mergeDescendants = true) { role = Role.Button }
                         .clickable(enabled = enabled, role = Role.Button, onClick = onRemove),
                 ) {
@@ -367,7 +382,7 @@ fun FileField(
         }
     }
 
-    DropzoneShell(attached = attached, modifier = modifier) {
+    DropzoneShell(attached = attached, modifier = modifier, enabled = enabled) {
         DropzoneHeader(
             icon = Icons.AttachFile,
             title = fileName ?: emptyTitle,
@@ -376,6 +391,7 @@ fun FileField(
             } else {
                 emptySubtitle
             },
+            enabled = enabled,
         )
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),

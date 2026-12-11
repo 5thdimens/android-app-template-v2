@@ -5,8 +5,10 @@ import androidx.lifecycle.viewModelScope
 import com.template.core.foundation.result.Result
 import com.template.domain.media.model.MediaItem
 import com.template.domain.media.usecase.ImportPickedImageUseCase
+import com.template.core.notifications.NotificationCenter
+import com.template.core.notifications.NotificationSeverity
 import com.template.domain.media.usecase.ObserveMediaLibraryUseCase
-import com.template.feature.media.common.userFacingKeyOrGeneric
+import com.template.feature.media.common.toUiText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,10 +22,6 @@ data class MediaHomeUiState(
     val isLoading: Boolean = true,
     val items: List<MediaItem> = emptyList(),
     val isImporting: Boolean = false,
-    /** userFacingKey of the last failure, consumed by the UI once shown. */
-    val errorKey: String? = null,
-    /** Monotonic sequence bumped on EVERY failure: identical consecutive errors still re-trigger the UI effect. */
-    val errorSeq: Long = 0,
     val loadFailed: Boolean = false,
 ) {
     val isEmpty: Boolean get() = !isLoading && items.isEmpty() && !loadFailed
@@ -36,6 +34,7 @@ data class MediaHomeUiState(
 class MediaHomeViewModel(
     private val observeLibrary: ObserveMediaLibraryUseCase,
     private val importPickedImage: ImportPickedImageUseCase,
+    private val notifier: NotificationCenter,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(MediaHomeUiState())
@@ -51,7 +50,7 @@ class MediaHomeViewModel(
     }
 
     fun retry() {
-        _state.update { it.copy(isLoading = true, loadFailed = false, errorKey = null) }
+        _state.update { it.copy(isLoading = true, loadFailed = false) }
         startObserving()
     }
 
@@ -64,7 +63,7 @@ class MediaHomeViewModel(
         importInFlight = true
         viewModelScope.launch {
             try {
-                _state.update { it.copy(isImporting = true, errorKey = null) }
+                _state.update { it.copy(isImporting = true) }
                 when (val result = importPickedImage(openStream, mimeType)) {
                     is Result.Success -> {
                         _state.update { it.copy(isImporting = false) }
@@ -73,11 +72,11 @@ class MediaHomeViewModel(
                         // new item never appears until manual retry.
                         if (observeJob?.isActive != true) startObserving()
                     }
-                    is Result.Failure -> _state.update {
-                        it.copy(
-                            isImporting = false,
-                            errorKey = result.error.userFacingKeyOrGeneric(),
-                            errorSeq = it.errorSeq + 1,
+                    is Result.Failure -> {
+                        _state.update { it.copy(isImporting = false) }
+                        notifier.snackbar(
+                            result.error.toUiText(),
+                            severity = NotificationSeverity.ERROR,
                         )
                     }
                 }
@@ -85,10 +84,6 @@ class MediaHomeViewModel(
                 importInFlight = false
             }
         }
-    }
-
-    fun onErrorShown() {
-        _state.update { it.copy(errorKey = null) }
     }
 
     private fun startObserving() {

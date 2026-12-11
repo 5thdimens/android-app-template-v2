@@ -10,6 +10,7 @@
     <string name="media_detail_title">Photo</string>
     <string name="media_detail_not_found">This photo is no longer available.</string>
     <string name="media_delete">Delete</string>
+    <string name="media_deleted_toast">Photo deleted.</string>
     <string name="media_delete_confirm_title">Delete this photo?</string>
     <string name="media_delete_confirm_message">It will be removed permanently from this app.</string>
     <string name="media_cancel">Cancel</string>

@@ -9,7 +9,10 @@ import com.template.domain.survey.usecase.DeleteSurveyPhotoUseCase
 import com.template.domain.survey.usecase.ObserveSessionEmailUseCase
 import com.template.domain.survey.usecase.ObserveSurveysUseCase
 import com.template.domain.survey.usecase.SignOutUseCase
+import com.template.core.notifications.NotificationCenter
+import com.template.core.notifications.NotificationSeverity
 import com.template.domain.survey.usecase.SyncAllPendingUseCase
+import com.template.feature.fieldsync.common.surveyErrorKeyToUiText
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,8 +26,6 @@ data class GuidelinesUiState(
     /** SOP/compliance filter text (large-bar search toggle). */
     val query: String = "",
     val showSearch: Boolean = false,
-    val errorKey: String? = null,
-    val errorSeq: Long = 0,
 )
 
 /**
@@ -39,6 +40,7 @@ class GuidelinesViewModel(
     private val clearAllSurveys: ClearAllSurveysUseCase,
     private val signOut: SignOutUseCase,
     private val deleteSurveyPhoto: DeleteSurveyPhotoUseCase,
+    private val notifier: NotificationCenter,
 ) : ViewModel() {
 
     /** Photo refs of all currently observed surveys (clear-all cleanup). */
@@ -73,9 +75,7 @@ class GuidelinesViewModel(
     fun onSyncAllPending() {
         viewModelScope.launch {
             if (syncAllPending() is Result.Failure) {
-                _state.update {
-                    it.copy(errorKey = "survey_error_generic", errorSeq = it.errorSeq + 1)
-                }
+                showGenericError()
             }
         }
     }
@@ -84,9 +84,7 @@ class GuidelinesViewModel(
         viewModelScope.launch {
             when (clearAllSurveys()) {
                 is Result.Success -> allPhotoRefs.forEach { deleteSurveyPhoto(it) }
-                is Result.Failure -> _state.update {
-                    it.copy(errorKey = "survey_error_generic", errorSeq = it.errorSeq + 1)
-                }
+                is Result.Failure -> showGenericError()
             }
         }
     }
@@ -107,7 +105,10 @@ class GuidelinesViewModel(
         }
     }
 
-    fun onErrorShown() {
-        _state.update { it.copy(errorKey = null) }
+    private fun showGenericError() {
+        notifier.snackbar(
+            surveyErrorKeyToUiText("survey_error_generic"),
+            severity = NotificationSeverity.ERROR,
+        )
     }
 }

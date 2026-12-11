@@ -29,10 +29,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
+import com.template.core.notifications.LocalNotificationCenter
+import com.template.core.notifications.NotificationSeverity
+import com.template.core.notifications.UiText
 import com.template.domain.media.model.MediaItem
 import com.template.domain.media.model.MediaSource
 import com.template.feature.media.R
-import com.template.feature.media.common.messageKeyToRes
 import com.template.uikit.component.Button
 import com.template.uikit.component.ButtonVariant
 import com.template.uikit.component.Card
@@ -43,7 +45,6 @@ import com.template.uikit.component.LinearProgressIndicator
 import com.template.uikit.component.LoadingState
 import com.template.uikit.component.Scaffold
 import com.template.uikit.component.Text
-import com.template.uikit.component.rememberSnackbarHostState
 import com.template.uikit.theme.LocalSpacing
 import java.io.File
 import java.time.Instant
@@ -63,14 +64,13 @@ fun MediaHomeScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val spacing = LocalSpacing.current
-    val snackbarHostState = rememberSnackbarHostState()
+    val notifier = LocalNotificationCenter.current
 
     // mimeType is passed as null: resolving it via ContentResolver.getType()
     // here would be a binder IPC on the main thread, and the file store
     // sniffs the actual bytes anyway (non-images are rejected there with
     // the same user-facing error).
     val scope = rememberCoroutineScope()
-    val genericError = stringResource(R.string.media_error_generic)
     // Launch guard: a fast double-tap must not launch the picker twice
     // (the VM import guard only engages after a result returns).
     var pickerLaunchInFlight by remember { mutableStateOf(false) }
@@ -118,25 +118,18 @@ fun MediaHomeScreen(
             }
         } catch (t: IllegalStateException) {
             pickerLaunchInFlight = false
-            scope.launch { snackbarHostState.show(genericError) }
-        }
-    }
-
-    // Clear BEFORE showing, keyed by the failure sequence: no replay after
-    // rotation/re-entry, identical consecutive errors still show twice.
-    val errorText = state.errorKey?.let { stringResource(messageKeyToRes(it)) }
-    LaunchedEffect(state.errorSeq) {
-        val text = errorText
-        if (text != null) {
-            viewModel.onErrorShown()
-            snackbarHostState.show(text)
+            scope.launch {
+                notifier?.snackbar(
+                    UiText.Res(R.string.media_error_generic),
+                    severity = NotificationSeverity.ERROR,
+                )
+            }
         }
     }
 
     Scaffold(
         modifier = modifier,
         title = stringResource(R.string.media_home_title),
-        snackbarHostState = snackbarHostState,
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -152,6 +145,10 @@ fun MediaHomeScreen(
                 Button(
                     text = stringResource(R.string.media_take_photo),
                     onClick = onOpenCamera,
+                    // Same freeze as pick: leaving for the camera while an
+                    // import is in flight splits the library state change
+                    // across two entries for no benefit.
+                    enabled = !state.isImporting,
                     modifier = Modifier.weight(1f),
                 )
                 Button(

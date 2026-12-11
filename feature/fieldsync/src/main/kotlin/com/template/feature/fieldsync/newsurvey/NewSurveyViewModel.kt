@@ -11,8 +11,14 @@ import com.template.domain.survey.model.VegetationType
 import com.template.domain.survey.usecase.DeleteSurveyPhotoUseCase
 import com.template.domain.survey.usecase.ImportSurveyPhotoUseCase
 import com.template.domain.survey.usecase.ObserveSurveyByIdUseCase
+import com.template.core.notifications.NotificationCenter
+import com.template.core.notifications.NotificationSeverity
+import com.template.core.notifications.UiText
 import com.template.domain.survey.usecase.SaveSurveyUseCase
+import com.template.feature.fieldsync.R
 import com.template.feature.fieldsync.common.formatCoordinates
+import com.template.feature.fieldsync.common.surveyErrorKeyToUiText
+import com.template.feature.fieldsync.common.toSurveyUiText
 import com.template.feature.fieldsync.common.formatDecimal
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,8 +55,6 @@ data class NewSurveyUiState(
     val showErrors: Boolean = false,
     val isSaving: Boolean = false,
     val savedSurveyId: String? = null,
-    val errorKey: String? = null,
-    val errorSeq: Long = 0,
 ) {
     val canopyError: Boolean
         get() = showErrors && parsePercent(canopyCover) == null
@@ -133,6 +137,7 @@ class NewSurveyViewModel(
     private val saveSurvey: SaveSurveyUseCase,
     private val importSurveyPhoto: ImportSurveyPhotoUseCase,
     private val deleteSurveyPhoto: DeleteSurveyPhotoUseCase,
+    private val notifier: NotificationCenter,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(NewSurveyUiState())
@@ -229,12 +234,9 @@ class NewSurveyViewModel(
                         deleteSurveyPhoto(previousRef)
                     }
                 }
-                is Result.Failure -> _state.update {
-                    it.copy(
-                        isPhotoImporting = false,
-                        errorKey = "survey_error_photo_failed",
-                        errorSeq = it.errorSeq + 1,
-                    )
+                is Result.Failure -> {
+                    _state.update { it.copy(isPhotoImporting = false) }
+                    showError("survey_error_photo_failed")
                 }
             }
         }
@@ -246,33 +248,30 @@ class NewSurveyViewModel(
         _state.update { it.copy(photoRef = null, photoModel = null) }
         viewModelScope.launch {
             if (deleteSurveyPhoto(ref) is Result.Failure) {
-                _state.update {
-                    it.copy(errorKey = "survey_error_photo_failed", errorSeq = it.errorSeq + 1)
-                }
+                showError("survey_error_photo_failed")
             }
         }
     }
 
     /** Picked bytes could not be read (oversized/unreadable stream). */
     fun onPhotoPickFailed() {
-        _state.update {
-            it.copy(errorKey = "survey_error_photo_failed", errorSeq = it.errorSeq + 1)
-        }
+        showError("survey_error_photo_failed")
     }
 
     /** Picker/camera could not start (no activity): surface it, don't swallow. */
     fun onPhotoLaunchFailed() {
-        _state.update {
-            it.copy(errorKey = "survey_error_photo_launch", errorSeq = it.errorSeq + 1)
-        }
+        showError("survey_error_photo_launch")
     }
 
     fun onSaveDraft() = save(queueSync = false)
 
     fun onQueueSync() = save(queueSync = true)
 
-    fun onErrorShown() {
-        _state.update { it.copy(errorKey = null) }
+    private fun showError(key: String) {
+        notifier.snackbar(
+            surveyErrorKeyToUiText(key),
+            severity = NotificationSeverity.ERROR,
+        )
     }
 
     private fun gpsTextFor(survey: Survey): String {
@@ -317,33 +316,37 @@ class NewSurveyViewModel(
             current.dateMillis == null || current.hour == null || current.minute == null ||
             gpsInvalid || current.isPhotoImporting
         ) {
-            _state.update {
-                it.copy(
-                    errorKey = when {
-                        current.locationName.isBlank() -> "survey_error_location"
-                        gpsInvalid -> "survey_error_gps"
-                        else -> "survey_error_validation"
-                    },
-                    errorSeq = it.errorSeq + 1,
-                )
-            }
+            showError(
+                when {
+                    current.locationName.isBlank() -> "survey_error_location"
+                    gpsInvalid -> "survey_error_gps"
+                    else -> "survey_error_validation"
+                },
+            )
             return
         }
         val survey = buildSurvey(current, canopy, soil, queueSync)
         saveInFlight = true
         viewModelScope.launch {
             try {
-                _state.update { it.copy(isSaving = true, errorKey = null) }
+                _state.update { it.copy(isSaving = true) }
                 when (val result = saveSurvey(survey)) {
-                    is Result.Success -> _state.update {
-                        it.copy(isSaving = false, savedSurveyId = survey.id)
+                    is Result.Success -> {
+                        // Toast first: it renders on the list screen after
+                        // the savedSurveyId effect navigates there.
+                        notifier.toast(
+                            UiText.Res(R.string.fs_saved_toast),
+                            severity = NotificationSeverity.SUCCESS,
+                        )
+                        _state.update {
+                            it.copy(isSaving = false, savedSurveyId = survey.id)
+                        }
                     }
-                    is Result.Failure -> _state.update {
-                        it.copy(
-                            isSaving = false,
-                            errorKey = (result.error as? com.template.core.foundation.error.AppError.Business)
-                                ?.userFacingKey ?: "survey_error_generic",
-                            errorSeq = it.errorSeq + 1,
+                    is Result.Failure -> {
+                        _state.update { it.copy(isSaving = false) }
+                        notifier.snackbar(
+                            result.error.toSurveyUiText(),
+                            severity = NotificationSeverity.ERROR,
                         )
                     }
                 }

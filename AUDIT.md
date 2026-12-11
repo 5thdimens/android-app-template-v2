@@ -1262,3 +1262,232 @@ reasons in code: secure-field node swap drops IME focus on visibility
 toggle (the tap causes it anyway); `OutlinedTextField` legacy API
 (documented suppression); slider external-sync during drags (standard
 controlled pattern, values come from the drag itself).
+
+## Fourteenth-pass audit — Dec 11, 2026 (component state management: enabled/disabled matrix)
+
+Request: deep codebase + ui-kit analysis, then fix the components'
+internal state management (enabled/disabled and related state surfaces).
+Method: every `:ui-kit` component file read against three questions —
+does `enabled` exist, does disabling publish semantics + visuals, and
+who owns the internal state (saveable? caller-resettable?). Baseline
+re-verified first (`verifyModuleDag`/`verifyUiKitOnly`/`:ui-kit` unit
+tests green; tree clean at `0f9d2f9`). **Zero** `enabled=false` cases
+existed in any test suite before this pass — the whole matrix was
+untested.
+
+### P1 — functional (actions fired while disabled)
+
+1. **Trailing field buttons ignored field `enabled`** (`TextField`,
+   `OutlinedTextField`): the password-visibility/clear `IconButton`
+   stayed clickable on a disabled field. Now forwarded.
+2. **Disable-while-open** (`ExposedDropdownMenu`, `DateField`,
+   `TimeField`): flipping `enabled` mid-flight left the menu/dialog
+   fully interactive (`onSelect`/confirm still fired). All three now
+   collapse/dismiss on disable (`LaunchedEffect(enabled)` + gated
+   dialog block); device-tested via semantics-click so an outside-tap
+   dismissal can't mask the behavior.
+3. **`Card.enabled` was a lie on two of three paths**: ignored entirely
+   for non-clickable cards, and the `onClickLabel` foundation-clickable
+   path (used by every app card) had no disabled colors and an
+   unclipped (square-corner) ripple. All paths now resolve M3 disabled
+   container/content (onSurface 12%/38%); the label path clips to the
+   card shape before `clickable`.
+4. **`SearchField` had no `enabled`/`readOnly` at all** (and its clear
+   button was always live). Added both, with shell/text dimming.
+5. **`NavigationBar` (custom)** had no `enabled` and no tab semantics:
+   selection was color-only, invisible to TalkBack. Now `selectable`
+   with `Role.Tab` + selected semantics, per-item `enabled` on
+   `NavItem`, bar-wide `enabled`.
+6. **`rememberSyncedTextFieldState` diverged on rejected edits**: a
+   parent that rejected an edit (value unchanged) left the field
+   showing text the parent never accepted. The adapter now gives the
+   parent one frame to adopt, then resyncs to the authoritative value;
+   prefix-related external changes preserve the (clamped) selection
+   instead of `setTextAndPlaceCursorAtEnd`. Contract documented:
+   parents adopt synchronously or use an `InputTransformation`.
+
+### P2 — disabled was invisible / params missing
+
+- Visual dimming completed where clicks were already blocked:
+  `CircleIconButton` glyph (also gained `Role.Button`), `PillAction` +
+  dropzone header/shell/`FormField` (new `enabled` param), custom
+  Breeze `FilterChip` branch (disabled loses the selected ink-fill),
+  radio/checkbox tiles (container + border animations now honor
+  `enabled`), `TextAreaField` text color (+ missing `readOnly` param),
+  date/time value+label, text-field labels, dropdown label.
+- `enabled` added where Material offers none or the wrapper didn't
+  forward it: FABs/extended FABs (M3 1.5 FABs have **no** `enabled`
+  param — verified in the AAR; wrapper guards the click, uses the M3
+  disabled color pair, publishes `disabled()`), `ConfirmDialog`
+  (`confirmEnabled`/`dismissEnabled`, threaded through
+  `PermissionRationaleDialog`), `States` retry/action
+  (`retryEnabled`/`actionEnabled`), `ListItem` (ambient-content dim +
+  semantics; Material's row has no disabled variant), `Snackbar`
+  visual actions, `NavigationDrawerItem` (also dropped by M3 1.5 —
+  wrapper-side guard), rail/tab items (`NavItem.enabled`/
+  `TabItem.enabled`), `PullToRefreshBox` and both search bars
+  (forwarded to the M3 1.5 params, verified in the AAR).
+- `Dialog` gained `dismissOnBackPress`/`dismissOnClickOutside`;
+  `ModalBottomSheet` gained `gesturesEnabled`/`showDragHandle`.
+
+### P2/state — internal-state surface completion
+
+- `PagerState`: `initialPage`, `settledPage`/`targetPage`/
+  `currentPageOffsetFraction`/`isScrollInProgress`, `scrollToPage`/
+  `animateScrollToPage(+Async)`; `HorizontalPager` gained
+  `userScrollEnabled`. New `CarouselState` wrapper (`currentItem`,
+  scroll-to-item APIs) + optional `state` on both expressive carousels
+  (previously internally-created and inaccessible).
+- `rememberDatePickerState` forwards `initialDisplayedMonthMillis`,
+  `initialDisplayMode` (new `DatePickerDisplayMode` token — M3 1.5's
+  type is the `DisplayMode` value class), and `yearRange`;
+  `DatePickerState` exposes `displayedMonthMillis`/`displayMode`/
+  `yearRange`. (`selectableDates` deliberately not exposed: it would
+  leak a Material type into the public signature.)
+- `SwipeToDismissBox` rewritten around the 1.5 state-factory API:
+  `confirmValueChange` now lives in `rememberSwipeToDismissState`
+  (veto per direction via updated-state), new exposed
+  `SwipeToDismissState.reset()` for vetoed/failed dismissals
+  (previously a row could stick dismissed forever), `enabled` +
+  `gesturesEnabled` forwarding, direction-aware background alignment
+  (was Start-pinned: invisible for END_TO_START), `rememberUpdatedState`
+  callback (the old `LaunchedEffect(currentValue)` could fire a stale
+  item's lambda after row recycling).
+- `SearchBar`/`DockedSearchBar` share one `rememberSyncedSearchBarState`
+  helper (was ~70 duplicated lines); disabling collapses an expanded bar.
+- `RangeSlider` orders an inverted caller range before constructing
+  `RangeSliderState` (independent coercion preserved the inversion).
+- `Text` `AnnotatedString` overload gained `tabularNums`/`italic`
+  parity with the `String` overload.
+
+### Feature wiring (busy states applied to whole screens)
+
+- **`NewSurveyScreen`**: during `isSaving` only the two buttons were
+  disabled — every field stayed editable while the VM saves a snapshot
+  taken at tap time, and Back/tab-switch popped the entry-scoped VM
+  mid-save. Now: whole form frozen (`formEnabled`), toolbar
+  `backEnabled`, `BackHandler` swallow, tab bar disabled — mirroring
+  `CameraScreen`. Photo-import freeze retained on the attachment field.
+- **`SubmissionDetailScreen`**: during `isDeleting` *nothing* was
+  disabled (edit during delete could resurrect the record). Now mirrors
+  `MediaDetailScreen` exactly: `BackHandler` swallow, `backEnabled`,
+  all circle actions + tab bar disabled.
+- **`SignInScreen`**: fields freeze during submit; the forgot-password
+  and mode-toggle text clickables (previously role-less, sub-48dp,
+  always live — mode could flip mid-submit under the VM's captured
+  credentials) gained `Role.Button`, `enabled`, and 48dp targets.
+- **`MediaHomeScreen`**: Take Photo now disables during import (Pick
+  already did).
+- **Raw clickable rows** (foundation `clickable` is allowed by
+  `verifyUiKitOnly`, so these bypassed the kit undetected): Surveys
+  Export-All + SortPill and the alerts-sheet action rows gained merged
+  `Role.Button` semantics; the sheet row's icon no longer duplicates
+  its title as a content description. Heights left at the stitch 36dp
+  spec (role/semantics fixed, geometry untouched).
+- **`SurveysViewModel`**: sync/clear/sign-out gained the in-flight
+  guards every other VM action already had.
+
+### Verification
+
+New `:ui-kit` suite `DisabledStateTest` (16 tests): disabled field +
+trailing toggle, rejected-edit resync, search-field freeze,
+dropdown disable-while-open collapse + disabled-no-expand, date-field
+auto-close, circle button, custom filter chip, radio tile, both FAB
+forms, confirm-disabled dialog, both card paths, navigation-bar
+selected/disabled semantics, disabled list item, disabled segments.
+Learned en route: `selectable`/`clickable(role)` merge descendants, so
+the *text* node carries the tab/tile semantics (`onParent()` overshoots
+to the bar container); disabled semantics live on the inner
+editable-text node, not the field-shell container that carries the
+test tag (`hasEditableText` doesn't exist in this ui-test version —
+`SemanticsProperties.EditableText` matcher used instead).
+
+| Gate | Result |
+| :--- | :--- |
+| JVM suites (incl. domain/foundation) | **116/116** |
+| `verifyModuleDag` + `verifyUiKitOnly` | OK |
+| `lintDebug` (all modules) | clean |
+| `:ui-kit` connected (24 existing + 16 new) | **40/40** |
+| `:feature:fieldsync` / `:feature:media` connected | 3/3, 1/1 |
+| `:core:files` / `:core:persistence` / `:core:camera` / `:data` connected | 14/14, 6/6, 2/2, 6/6 |
+| `:app` FieldSync E2E | **1/1** (see false-green note) |
+| `:app:assembleRelease` (R8, `apksigner`-verified) + installed & driven | OK |
+
+False-green caught this pass: the first combined connected run
+reported BUILD SUCCESSFUL while `:app` had run **0 tests** — the debug
+APK failed to install over the previously installed signed release
+(`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Uninstalled, re-ran `:app`
+alone, XML-verified `tests=1` before counting it. (Samsung's
+`DELETE_FAILED_INTERNAL_ERROR` on first uninstall attempt is cosmetic —
+the package is actually removed; the retry/install succeeds.)
+Screenshot-verified the minified release on device: sign-in renders,
+submit navigates to the empty Surveys state.
+
+Deferred (unchanged): slider external-sync during drags (pass-13
+conscious trade; no repro attempted — parent snap-back during an
+active drag remains the known edge); `OutlinedTextField` state-based
+migration; `:ui-kit` snapshot tests/catalog; corrupt-DB index rebuild;
+HEIC API 26–27. One deliberate new limitation, recorded in code:
+`rememberSyncedTextFieldState` parents must adopt edits synchronously
+(one frame) — async/debounced parents will see late adoption land as
+an external change (documented on the adapter).
+
+## Fifteenth-pass audit — Dec 11, 2026 (app-wide notifications: `:core:notifications`)
+
+New `:core:notifications` module (documented DAG exception alongside
+`:core:camera`): `UiText` (Res/PluralRes/Raw — features map
+`AppError.userFacingKey` → resources; `:domain`/`:data` stay Android-free),
+`NotificationCenter` (Koin singleton bound in `:app`), platform
+`android.widget.Toast` presenter (plain text, cancel-previous, no custom
+view), and `:app`'s `NotificationHost` above NavDisplay as the single
+renderer for snackbars (ui-kit `SnackbarHostState` + new
+`SnackbarSeverity` tint/icon, mutex-serialised so severity can't race
+between queued items), dialogs (ui-kit `ConfirmDialog` + new
+`DialogButtonAction` extras) and toasts.
+
+Robustness properties replacing the per-screen `errorKey`/`errorSeq`
+pattern (deleted from all 8 ViewModels/screens):
+
+- Single remover: the center owns the queues (bounded FIFO deques +
+  StateFlow snapshots under one lock); host completion, cancel and clear
+  race safely — action/onDismiss callbacks fire exactly once, outside the
+  lock, guarded against throwing callbacks.
+- Suspend APIs (`showSnackbar`, `showDialog`, `confirmDialog`) always
+  complete (tap/dismiss/cancel/drop/overflow); caller cancellation
+  removes the pending item and rethrows. Enqueue never blocks; overflow
+  drops the incoming item instead of growing memory.
+- No replay/loss across rotation or navigation: items live in the
+  singleton, host effects are keyed by pending id, and a cancelled host
+  effect leaves the head queued for the next host.
+- Configurable actions with callbacks: `SnackbarAction(label, onClick)` +
+  `onDismiss`; dialogs take a full `PendingDialogAction` list
+  (CONFIRM/DESTRUCTIVE/DISMISS/NEUTRAL roles, stable ids, per-action
+  `onClick`) via `showDialog` (returns tapped id) or fire-and-forget
+  `dialog(...)`, with `confirmDialog`/`alertDialog` conveniences.
+  Composable-only triggers (camera rationale, forgot-password) use
+  `LocalNotificationCenter`; its wait is bound to the screen scope, so
+  leaving mid-dialog cancels and dequeues cleanly.
+
+Migrated all call sites: 8 snackbar screens, 4 dialog sites (delete ×2
+now confirm-then-delete in the VM, camera rationale, forgot-password),
+plus new success toasts after save/delete (enqueued before the navigation
+latch flips, rendering on the destination screen). `:ui-kit` gained
+`Icons.Error`; `Scaffold(snackbarHostState=…)` kept for previews/standalone.
+
+### Verification
+
+| Gate | Result |
+| :--- | :--- |
+| JVM suites (incl. domain/foundation, +17 new notifications) | **133/133** |
+| `verifyModuleDag` + `verifyUiKitOnly` | OK |
+| `lintDebug` (all modules) | clean |
+| `:ui-kit` connected | **40/40** |
+| `:feature:fieldsync` / `:feature:media` connected | 3/3, 1/1 |
+| `:app` connected (4 new `NotificationHostTest` + E2E journey) | **5/5** (XML-verified; first run hit the known signed-release install incompatibility — uninstalled, re-ran) |
+| `:app:assembleDebug` + `:app:assembleRelease` (R8) | OK |
+
+Recorded limitations (v1, by design): pending items do not survive
+process death (waiters complete with defaults); root-level snackbars
+overlay per-screen bottom bars for their duration; platform toasts are
+plain text (no styling possible) and severity is metadata for them.
+

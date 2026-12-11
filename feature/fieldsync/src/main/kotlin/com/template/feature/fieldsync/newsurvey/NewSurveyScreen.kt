@@ -3,6 +3,7 @@ package com.template.feature.fieldsync.newsurvey
 import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,7 +36,6 @@ import com.template.domain.survey.model.VegetationType
 import com.template.feature.fieldsync.R
 import com.template.feature.fieldsync.common.FieldsyncBottomBar
 import com.template.feature.fieldsync.common.TAB_SURVEYS
-import com.template.feature.fieldsync.common.surveyErrorKeyToRes
 import com.template.uikit.component.Button
 import com.template.uikit.component.ButtonVariant
 import com.template.uikit.component.Card
@@ -57,7 +57,6 @@ import com.template.uikit.component.TextColor
 import com.template.uikit.component.TextField
 import com.template.uikit.component.TextRole
 import com.template.uikit.component.TimeField
-import com.template.uikit.component.rememberSnackbarHostState
 import com.template.uikit.theme.Icons
 import com.template.uikit.theme.ShapeToken
 import com.template.uikit.theme.Theme
@@ -80,27 +79,28 @@ fun NewSurveyScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val snackbarHostState = rememberSnackbarHostState()
+
+    // While a save is in flight, system Back is swallowed (mirrors
+    // CameraScreen): popping the entry clears this entry-scoped VM and
+    // cancels the save mid-flight with no feedback. The toolbar back
+    // and tab bar are disabled by the same flag below.
+    BackHandler(enabled = state.isSaving) { }
 
     LaunchedEffect(state.savedSurveyId) {
         if (state.savedSurveyId != null) onSaved()
     }
-    val errorText = state.errorKey?.let { stringResource(surveyErrorKeyToRes(it)) }
-    LaunchedEffect(state.errorSeq) {
-        if (errorText != null) {
-            snackbarHostState.show(errorText)
-            viewModel.onErrorShown()
-        }
-    }
-
     Scaffold(
         modifier = modifier,
         title = stringResource(if (isEdit) R.string.fs_edit_title else R.string.fs_new_title),
         onBack = onBack,
         backContentDescription = stringResource(R.string.fs_back),
-        snackbarHostState = snackbarHostState,
+        backEnabled = !state.isSaving,
         bottomBar = {
-            FieldsyncBottomBar(selectedIndex = TAB_SURVEYS, onSelectTab = onSelectTab)
+            FieldsyncBottomBar(
+                selectedIndex = TAB_SURVEYS,
+                onSelectTab = onSelectTab,
+                enabled = !state.isSaving,
+            )
         },
     ) { innerPadding ->
         NewSurveyContent(
@@ -157,6 +157,10 @@ private fun NewSurveyContent(
     val spacing = Theme.spacing
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // A save snapshots the form in the VM; editing mid-save would be
+    // silently discarded when the success navigation fires. Freeze the
+    // whole form for the flight (buttons already disable on this flag).
+    val formEnabled = !state.isSaving
 
     if (state.isLoadingExisting) {
         LoadingState(modifier = modifier)
@@ -185,6 +189,7 @@ private fun NewSurveyContent(
             SectionCard(titleRes = R.string.fs_section_site) {
                 FormField(
                     label = stringResource(R.string.fs_field_location),
+                    enabled = formEnabled,
                     helperText = if (state.locationError) {
                         stringResource(R.string.fs_error_location_required)
                     } else {
@@ -195,6 +200,7 @@ private fun NewSurveyContent(
                     TextField(
                         value = state.locationName,
                         onValueChange = onLocationChange,
+                        enabled = formEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("survey_location_input"),
@@ -207,6 +213,7 @@ private fun NewSurveyContent(
 
                 FormField(
                     label = stringResource(R.string.fs_field_canopy),
+                    enabled = formEnabled,
                     helperText = if (state.canopyError) {
                         stringResource(R.string.fs_error_number)
                     } else {
@@ -217,6 +224,7 @@ private fun NewSurveyContent(
                     DecimalField(
                         value = state.canopyCover,
                         onValueChange = onCanopyChange,
+                        enabled = formEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("canopy_cover_input"),
@@ -225,6 +233,7 @@ private fun NewSurveyContent(
                 }
                 FormField(
                     label = stringResource(R.string.fs_field_vegetation),
+                    enabled = formEnabled,
                     helperText = stringResource(R.string.fs_field_vegetation_hint),
                     isError = state.vegetationError,
                 ) {
@@ -243,6 +252,7 @@ private fun NewSurveyContent(
                         onSelect = { index ->
                             onVegetationChange(VegetationType.entries[index])
                         },
+                        enabled = formEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("vegetation_dropdown"),
@@ -251,6 +261,7 @@ private fun NewSurveyContent(
 
                 FormField(
                     label = stringResource(R.string.fs_field_soil),
+                    enabled = formEnabled,
                     helperText = if (state.soilError) {
                         stringResource(R.string.fs_error_number)
                     } else {
@@ -261,6 +272,7 @@ private fun NewSurveyContent(
                     DecimalField(
                         value = state.soilMoisture,
                         onValueChange = onSoilChange,
+                        enabled = formEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("soil_moisture_input"),
@@ -280,16 +292,19 @@ private fun NewSurveyContent(
                         label = stringResource(R.string.fs_exposure_full_sun),
                         selected = state.exposure == ExposureCondition.FULL_SUN,
                         onClick = { onExposureChange(ExposureCondition.FULL_SUN) },
+                        enabled = formEnabled,
                     )
                     RadioTileOption(
                         label = stringResource(R.string.fs_exposure_partial),
                         selected = state.exposure == ExposureCondition.PARTIAL_SHADING,
                         onClick = { onExposureChange(ExposureCondition.PARTIAL_SHADING) },
+                        enabled = formEnabled,
                     )
                     RadioTileOption(
                         label = stringResource(R.string.fs_exposure_dense),
                         selected = state.exposure == ExposureCondition.DENSE_CANOPY,
                         onClick = { onExposureChange(ExposureCondition.DENSE_CANOPY) },
+                        enabled = formEnabled,
                     )
                 }
                 if (state.exposureError) FieldErrorText(number = false)
@@ -305,11 +320,13 @@ private fun NewSurveyContent(
                         label = stringResource(R.string.fs_flag_standing_water),
                         checked = state.standingWater,
                         onCheckedChange = onStandingWaterChange,
+                        enabled = formEnabled,
                     )
                     CheckboxTileOption(
                         label = stringResource(R.string.fs_flag_erosion),
                         checked = state.erosionRisk,
                         onCheckedChange = onErosionRiskChange,
+                        enabled = formEnabled,
                     )
                 }
             }
@@ -320,6 +337,7 @@ private fun NewSurveyContent(
                     DateField(
                         valueMillis = state.dateMillis,
                         onValueChange = onDateSelected,
+                        enabled = formEnabled,
                         label = stringResource(R.string.fs_field_date),
                         placeholder = stringResource(R.string.fs_pick_date),
                         isError = state.dateTimeError,
@@ -336,6 +354,7 @@ private fun NewSurveyContent(
                         hour = state.hour,
                         minute = state.minute,
                         onTimeChange = onTimeSelected,
+                        enabled = formEnabled,
                         label = stringResource(R.string.fs_field_time),
                         placeholder = stringResource(R.string.fs_pick_time),
                         isError = state.dateTimeError,
@@ -350,6 +369,7 @@ private fun NewSurveyContent(
 
                 FormField(
                     label = stringResource(R.string.fs_field_gps),
+                    enabled = formEnabled,
                     helperText = if (state.gpsError) {
                         stringResource(R.string.fs_error_gps)
                     } else {
@@ -360,6 +380,7 @@ private fun NewSurveyContent(
                     TextField(
                         value = state.gpsText,
                         onValueChange = onGpsChange,
+                        enabled = formEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("survey_gps_input"),
@@ -373,11 +394,12 @@ private fun NewSurveyContent(
             SectionCard(titleRes = R.string.fs_section_media) {
                 FormField(
                     label = stringResource(R.string.fs_attach_title),
+                    enabled = formEnabled && !state.isPhotoImporting,
                     optionalLabel = stringResource(R.string.fs_attach_optional),
                 ) {
                     ImageField(
                         model = state.photoModel,
-                        enabled = !state.isPhotoImporting,
+                        enabled = !state.isPhotoImporting && formEnabled,
                         onLaunchError = onPhotoLaunchFailed,
                         onImagePicked = { picked ->
                             // Bytes are copied into private storage by the
@@ -416,12 +438,14 @@ private fun NewSurveyContent(
 
                 FormField(
                     label = stringResource(R.string.fs_field_notes),
+                    enabled = formEnabled,
                     optionalLabel = stringResource(R.string.fs_attach_optional),
                     helperText = stringResource(R.string.fs_notes_hint),
                 ) {
                     TextAreaField(
                         value = state.notes,
                         onValueChange = onNotesChange,
+                        enabled = formEnabled,
                         maxLength = Survey.MAX_NOTES_LENGTH,
                         placeholder = stringResource(R.string.fs_notes_mock_placeholder),
                         modifier = Modifier

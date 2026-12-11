@@ -6,6 +6,10 @@ import com.template.core.files.AppFileStore
 import com.template.core.foundation.dispatch.DispatcherProvider
 import com.template.core.foundation.log.Logger
 import com.template.core.foundation.time.Clock
+import com.template.core.notifications.AndroidToastPresenter
+import com.template.core.notifications.DefaultNotificationCenter
+import com.template.core.notifications.NotificationCenter
+import com.template.core.notifications.ToastPresenter
 import com.template.core.permissions.AndroidPermissionPort
 import com.template.core.persistence.camera.CameraPreferencesDataSource
 import com.template.core.persistence.media.MediaDatabase
@@ -65,6 +69,13 @@ fun appModule(appContext: Context) = module {
     single<Clock> { Clock.SYSTEM }
     single<DispatcherProvider> { DispatcherProvider.Default }
 
+    // Notifications (:core:notifications): one app-wide queue (toasts via
+    // the platform Toast presenter, snackbars/dialogs rendered by
+    // NotificationHost in MainActivity). Singleton so pending items
+    // survive navigation/rotation with their screens.
+    single<ToastPresenter> { AndroidToastPresenter() }
+    single<NotificationCenter> { DefaultNotificationCenter(get()) }
+
     // Permissions (:core:permissions)
     single<PermissionPort> { AndroidPermissionPort(appContext, get()) }
 
@@ -120,17 +131,17 @@ fun appModule(appContext: Context) = module {
     single { DeleteSurveyPhotoUseCase(get()) }
 
     // Feature ViewModels (:feature:fieldsync)
-    viewModel { SignInViewModel(get()) }
-    viewModel { SurveysViewModel(get(), get(), get(), get(), get(), get(), get(), get()) }
-    viewModel { GuidelinesViewModel(get(), get(), get(), get(), get(), get()) }
+    viewModel { SignInViewModel(get(), get()) }
+    viewModel { SurveysViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { GuidelinesViewModel(get(), get(), get(), get(), get(), get(), get()) }
     viewModel {
         (surveyId: String) ->
-        SubmissionDetailViewModel(surveyId, get(), get(), get(), get(), get(), get(), get(), get())
+        SubmissionDetailViewModel(surveyId, get(), get(), get(), get(), get(), get(), get(), get(), get())
     }
-    viewModel { (surveyId: String) -> NewSurveyViewModel(surveyId, get(), get(), get(), get()) }
+    viewModel { (surveyId: String) -> NewSurveyViewModel(surveyId, get(), get(), get(), get(), get()) }
 
     // Feature ViewModels (:feature:media)
-    viewModel { MediaHomeViewModel(get(), get()) }
+    viewModel { MediaHomeViewModel(get(), get(), get()) }
     viewModel {
         CameraViewModel(
             ensurePermission = get(),
@@ -139,7 +150,8 @@ fun appModule(appContext: Context) = module {
             cameraPreferences = get(),
             cameraPort = get(),
             cameraControllerProvider = { get<AndroidCameraController>() },
+            notifier = get(),
         )
     }
-    viewModel { (mediaId: String) -> MediaDetailViewModel(mediaId, get(), get()) }
+    viewModel { (mediaId: String) -> MediaDetailViewModel(mediaId, get(), get(), get()) }
 }

@@ -1,5 +1,6 @@
 package com.template.feature.fieldsync.detail
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +30,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.template.core.notifications.LocalNotificationCenter
+import com.template.core.notifications.UiText
 import com.template.domain.survey.model.Survey
 import com.template.domain.survey.model.SurveyCategory
 import com.template.domain.survey.model.SyncStatus
@@ -37,12 +40,10 @@ import com.template.feature.fieldsync.common.FieldsyncBottomBar
 import com.template.feature.fieldsync.common.TAB_SURVEYS
 import com.template.feature.fieldsync.common.formatDecimal
 import com.template.feature.fieldsync.common.formatDetailTimestamp
-import com.template.feature.fieldsync.common.surveyErrorKeyToRes
 import com.template.uikit.component.Card
 import com.template.uikit.component.CardVariant
 import com.template.uikit.component.CarouselDots
 import com.template.uikit.component.CircleIconButton
-import com.template.uikit.component.ConfirmDialog
 import com.template.uikit.component.Divider
 import com.template.uikit.component.ErrorCard
 import com.template.uikit.component.HorizontalPager
@@ -57,7 +58,6 @@ import com.template.uikit.component.Text
 import com.template.uikit.component.TextColor
 import com.template.uikit.component.TextRole
 import com.template.uikit.component.rememberPagerState
-import com.template.uikit.component.rememberSnackbarHostState
 import com.template.uikit.theme.Icons
 import com.template.uikit.theme.ShapeToken
 import com.template.uikit.theme.Theme
@@ -75,52 +75,54 @@ fun SubmissionDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val snackbarHostState = rememberSnackbarHostState()
-    val scope = rememberCoroutineScope()
-    val shareMessage = stringResource(R.string.fs_share_unavailable)
+    val notifier = LocalNotificationCenter.current
     var showAlertsSheet by rememberSaveable { mutableStateOf(false) }
+
+    // While a delete is in flight, system Back is swallowed and every
+    // action on this screen disables (mirrors MediaDetailScreen):
+    // editing or navigating away mid-delete could resurrect the record
+    // or strand the user on a detail whose VM is deleting underneath.
+    BackHandler(enabled = state.isDeleting) { }
 
     LaunchedEffect(state.deleted) {
         if (state.deleted) onBack()
     }
-    val errorText = state.errorKey?.let { stringResource(surveyErrorKeyToRes(it)) }
-    LaunchedEffect(state.errorSeq) {
-        if (errorText != null) {
-            snackbarHostState.show(errorText)
-            viewModel.onErrorShown()
-        }
-    }
-
     Scaffold(
         modifier = modifier,
         title = stringResource(R.string.fs_detail_title),
         onBack = onBack,
         backContentDescription = stringResource(R.string.fs_back),
-        snackbarHostState = snackbarHostState,
+        backEnabled = !state.isDeleting,
         actions = {
             CircleIconButton(
                 onClick = onSearch,
                 icon = Icons.Search,
                 contentDescription = stringResource(R.string.fs_search_content_description),
+                enabled = !state.isDeleting,
                 testTag = "compact_search_button",
             )
             CircleIconButton(
                 onClick = { showAlertsSheet = true },
                 icon = Icons.Notifications,
                 contentDescription = stringResource(R.string.fs_notifications),
+                enabled = !state.isDeleting,
                 testTag = "compact_alerts_button",
             )
         },
         bottomBar = {
-            FieldsyncBottomBar(selectedIndex = TAB_SURVEYS, onSelectTab = onSelectTab)
+            FieldsyncBottomBar(
+                selectedIndex = TAB_SURVEYS,
+                onSelectTab = onSelectTab,
+                enabled = !state.isDeleting,
+            )
         },
     ) { innerPadding ->
         SubmissionDetailContent(
             state = state,
             onRetry = viewModel::retry,
             onEdit = onEdit,
-            onShare = { scope.launch { snackbarHostState.show(shareMessage) } },
-            onDeleteConfirmed = viewModel::onDeleteConfirmed,
+            onShare = { notifier?.snackbar(UiText.Res(R.string.fs_share_unavailable)) },
+            onDeleteClicked = viewModel::onDeleteClicked,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
@@ -152,10 +154,9 @@ private fun SubmissionDetailContent(
     onRetry: () -> Unit,
     onEdit: (String) -> Unit,
     onShare: () -> Unit,
-    onDeleteConfirmed: () -> Unit,
+    onDeleteClicked: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
     val survey = state.survey
     val spacing = Theme.spacing
 
@@ -302,18 +303,21 @@ private fun SubmissionDetailContent(
                                         onClick = { onEdit(survey.id) },
                                         icon = Icons.Edit,
                                         contentDescription = stringResource(R.string.fs_edit),
+                                        enabled = !state.isDeleting,
                                         testTag = "detail_edit_button",
                                     )
                                     CircleIconButton(
                                         onClick = onShare,
                                         icon = Icons.Share,
                                         contentDescription = stringResource(R.string.fs_share),
+                                        enabled = !state.isDeleting,
                                         testTag = "detail_share_button",
                                     )
                                     CircleIconButton(
-                                        onClick = { showDeleteConfirm = true },
+                                        onClick = onDeleteClicked,
                                         icon = Icons.Delete,
                                         contentDescription = stringResource(R.string.fs_delete),
+                                        enabled = !state.isDeleting,
                                         testTag = "detail_delete_button",
                                     )
                                 }
@@ -378,20 +382,6 @@ private fun SubmissionDetailContent(
         }
     }
 
-    if (showDeleteConfirm && survey != null) {
-        ConfirmDialog(
-            title = stringResource(R.string.fs_delete_confirm_title),
-            message = stringResource(R.string.fs_delete_confirm_message, survey.locationName),
-            confirmLabel = stringResource(R.string.fs_delete),
-            onConfirm = {
-                showDeleteConfirm = false
-                onDeleteConfirmed()
-            },
-            onDismiss = { showDeleteConfirm = false },
-            dismissLabel = stringResource(R.string.fs_cancel),
-            destructive = true,
-        )
-    }
 }
 
 @Composable
@@ -577,7 +567,7 @@ private fun SubmissionDetailPreview() {
             onRetry = {},
             onEdit = {},
             onShare = {},
-            onDeleteConfirmed = {},
+            onDeleteClicked = {},
         )
     }
 }

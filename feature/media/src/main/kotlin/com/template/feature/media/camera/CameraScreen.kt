@@ -24,7 +24,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,22 +32,22 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.template.core.camera.CameraPreview
+import com.template.core.notifications.LocalNotificationCenter
+import com.template.core.notifications.NotificationSeverity
+import com.template.core.notifications.UiText
 import com.template.domain.camera.model.CameraState
 import com.template.domain.camera.model.FlashMode
 import com.template.domain.permission.model.AppPermission
 import com.template.domain.permission.model.PermissionState
 import com.template.feature.media.R
-import com.template.feature.media.common.messageKeyToRes
 import com.template.uikit.component.Button
 import com.template.uikit.component.ButtonVariant
-import com.template.uikit.component.ConfirmDialog
 import com.template.uikit.component.ErrorBanner
 import com.template.uikit.component.LoadingState
 import com.template.uikit.component.Scaffold
 import com.template.uikit.component.Text
 import com.template.uikit.component.TextColor
 import com.template.uikit.component.TextRole
-import com.template.uikit.component.rememberSnackbarHostState
 import com.template.uikit.theme.LocalSpacing
 import kotlinx.coroutines.launch
 
@@ -71,11 +70,17 @@ fun CameraScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val spacing = LocalSpacing.current
-    val snackbarHostState = rememberSnackbarHostState()
+    val notifier = LocalNotificationCenter.current
 
-    var showRationale by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val genericError = stringResource(R.string.media_error_generic)
+
+    fun showGenericError() {
+        notifier?.snackbar(
+            UiText.Res(R.string.media_error_generic),
+            severity = NotificationSeverity.ERROR,
+        )
+    }
+
     // Synchronous launch guards: a fast double-tap must not double-launch
     // the permission contract (IllegalStateException: already active) or
     // crash on a device without a Settings activity.
@@ -95,7 +100,36 @@ fun CameraScreen(
             permissionLauncher.launch(AppPermission.CAMERA.androidName)
         } catch (t: IllegalStateException) {
             permissionLaunchInFlight = false
-            scope.launch { snackbarHostState.show(genericError) }
+            scope.launch { showGenericError() }
+        }
+    }
+
+    /**
+     * Rationale via the app-wide dialog queue (the permission launcher
+     * only exists in this composition, so the confirm lives here, not in
+     * the ViewModel). The scope is this screen's: leaving mid-dialog
+     * cancels the wait and removes the pending dialog from the queue.
+     */
+    // In-flight guard (mirrors permissionLaunchInFlight): a double-tap on
+    // the purpose screen must not queue a second, stale rationale dialog.
+    var rationaleInFlight by remember { mutableStateOf(false) }
+
+    fun showRationale() {
+        if (rationaleInFlight) return
+        val center = notifier ?: return
+        rationaleInFlight = true
+        scope.launch {
+            try {
+                val confirmed = center.confirmDialog(
+                    title = UiText.Res(R.string.camera_rationale_title),
+                    message = UiText.Res(R.string.camera_rationale_message),
+                    confirmLabel = UiText.Res(R.string.camera_continue),
+                    dismissLabel = UiText.Res(R.string.media_cancel),
+                )
+                if (confirmed) requestCameraPermission()
+            } finally {
+                rationaleInFlight = false
+            }
         }
     }
 
@@ -109,7 +143,7 @@ fun CameraScreen(
         } catch (t: Exception) {
             // No Settings activity (managed/headless device): surface the
             // generic error instead of crashing.
-            scope.launch { snackbarHostState.show(genericError) }
+            scope.launch { showGenericError() }
         }
     }
 
@@ -125,18 +159,6 @@ fun CameraScreen(
     val captureBusy = state.isCapturing || state.isCaptureInFlight
     BackHandler(enabled = captureBusy) { }
 
-    // Clear BEFORE showing, keyed by the failure sequence: rotation or
-    // leaving/re-entering can no longer replay a stale snackbar, and two
-    // identical consecutive errors still show twice.
-    val errorText = state.errorKey?.let { stringResource(messageKeyToRes(it)) }
-    LaunchedEffect(state.errorSeq) {
-        val text = errorText
-        if (text != null) {
-            viewModel.onErrorShown()
-            snackbarHostState.show(text)
-        }
-    }
-
     val capturedId = state.capturedMediaId
     LaunchedEffect(capturedId) {
         if (capturedId != null) {
@@ -151,7 +173,6 @@ fun CameraScreen(
         onBack = onBack,
         backContentDescription = stringResource(R.string.media_back),
         backEnabled = !captureBusy,
-        snackbarHostState = snackbarHostState,
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -267,7 +288,7 @@ fun CameraScreen(
                             title = stringResource(R.string.camera_denied_title),
                             message = stringResource(R.string.camera_denied_message),
                             primaryLabel = stringResource(R.string.camera_try_again),
-                            onPrimary = { showRationale = true },
+                            onPrimary = { showRationale() },
                         )
                     } else {
                         PermissionPurposeContent(
@@ -284,25 +305,11 @@ fun CameraScreen(
                         title = stringResource(R.string.camera_rationale_title),
                         message = stringResource(R.string.camera_rationale_message),
                         primaryLabel = stringResource(R.string.camera_continue),
-                        onPrimary = { showRationale = true },
+                        onPrimary = { showRationale() },
                     )
                 }
             }
         }
-    }
-
-    if (showRationale && state.permission !is PermissionState.Granted) {
-        ConfirmDialog(
-            title = stringResource(R.string.camera_rationale_title),
-            message = stringResource(R.string.camera_rationale_message),
-            confirmLabel = stringResource(R.string.camera_continue),
-            dismissLabel = stringResource(R.string.media_cancel),
-            onConfirm = {
-                showRationale = false
-                requestCameraPermission()
-            },
-            onDismiss = { showRationale = false },
-        )
     }
 }
 

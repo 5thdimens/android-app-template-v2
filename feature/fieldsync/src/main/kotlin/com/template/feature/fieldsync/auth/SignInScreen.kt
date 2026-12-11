@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,12 +23,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -35,12 +37,12 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.template.core.notifications.LocalNotificationCenter
+import com.template.core.notifications.UiText
 import com.template.feature.fieldsync.R
-import com.template.feature.fieldsync.common.surveyErrorKeyToRes
 import com.template.uikit.component.Button
 import com.template.uikit.component.Card
 import com.template.uikit.component.CardVariant
-import com.template.uikit.component.ConfirmDialog
 import com.template.uikit.component.ImeAction
 import com.template.uikit.component.Icon
 import com.template.uikit.component.IconTint
@@ -50,10 +52,10 @@ import com.template.uikit.component.Text
 import com.template.uikit.component.TextColor
 import com.template.uikit.component.TextField
 import com.template.uikit.component.TextRole
-import com.template.uikit.component.rememberSnackbarHostState
 import com.template.uikit.theme.Icons
 import com.template.uikit.theme.ShapeToken
 import com.template.uikit.theme.Theme
+import kotlinx.coroutines.launch
 
 @Composable
 fun SignInScreen(
@@ -62,20 +64,12 @@ fun SignInScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val snackbarHostState = rememberSnackbarHostState()
 
     LaunchedEffect(state.signedIn) {
         if (state.signedIn) onSignedIn()
     }
-    val errorText = state.generalErrorKey?.let { stringResource(surveyErrorKeyToRes(it)) }
-    LaunchedEffect(state.generalErrorKey) {
-        if (errorText != null) {
-            snackbarHostState.show(errorText)
-            viewModel.onErrorShown()
-        }
-    }
 
-    Scaffold(modifier = modifier, snackbarHostState = snackbarHostState) { innerPadding ->
+    Scaffold(modifier = modifier) { innerPadding ->
         SignInContent(
             state = state,
             onEmailChange = viewModel::onEmailChange,
@@ -110,7 +104,31 @@ private fun SignInContent(
     modifier: Modifier = Modifier,
 ) {
     val spacing = Theme.spacing
-    var showForgotDialog by rememberSaveable { mutableStateOf(false) }
+    val notifier = LocalNotificationCenter.current
+    val scope = rememberCoroutineScope()
+    val forgotEmail = state.email.ifBlank {
+        stringResource(R.string.fs_forgot_dialog_fallback_email)
+    }
+
+    // In-flight guard: rapid taps must not stack duplicate dialogs.
+    var forgotInFlight by remember { mutableStateOf(false) }
+
+    fun showForgotDialog() {
+        if (forgotInFlight) return
+        val center = notifier ?: return
+        forgotInFlight = true
+        scope.launch {
+            try {
+                center.alertDialog(
+                    title = UiText.Res(R.string.fs_forgot_dialog_title),
+                    message = UiText.Res(R.string.fs_forgot_dialog_message, forgotEmail),
+                    confirmLabel = UiText.Res(R.string.fs_dialog_ok),
+                )
+            } finally {
+                forgotInFlight = false
+            }
+        }
+    }
 
     Box(
         modifier = modifier
@@ -181,6 +199,7 @@ private fun SignInContent(
                             TextField(
                                 value = state.collectorName,
                                 onValueChange = onCollectorNameChange,
+                                enabled = !state.isSubmitting,
                                 modifier = Modifier.fillMaxWidth(),
                                 placeholder = stringResource(R.string.fs_collector_name_placeholder),
                                 isError = state.collectorNameError,
@@ -197,6 +216,7 @@ private fun SignInContent(
                         TextField(
                             value = state.email,
                             onValueChange = onEmailChange,
+                            enabled = !state.isSubmitting,
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = stringResource(R.string.fs_email_placeholder),
                             isError = state.emailError,
@@ -213,6 +233,7 @@ private fun SignInContent(
                         TextField(
                             value = state.password,
                             onValueChange = onPasswordChange,
+                            enabled = !state.isSubmitting,
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = stringResource(R.string.fs_password_placeholder),
                             isError = state.passwordError,
@@ -246,7 +267,11 @@ private fun SignInContent(
                                     color = TextColor.ON_PRIMARY_CONTAINER,
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .clickable { showForgotDialog = true }
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .clickable(
+                                            enabled = !state.isSubmitting,
+                                            role = Role.Button,
+                                        ) { showForgotDialog() }
                                         .padding(horizontal = spacing.xs, vertical = spacing.xs),
                                 )
                             }
@@ -325,7 +350,14 @@ private fun SignInContent(
                         role = TextRole.BODY_SMALL,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .clickable(onClick = onToggleAuthMode)
+                            .defaultMinSize(minHeight = 48.dp)
+                            // Frozen while submitting: flipping mode
+                            // mid-flight would swap the form context under
+                            // the in-flight sign-in (VM captured mode at
+                            // submit time) and clear its errors.
+                            .clickable(enabled = !state.isSubmitting, role = Role.Button) {
+                                onToggleAuthMode()
+                            }
                             .padding(horizontal = spacing.sm, vertical = 6.dp),
                     )
                 }
@@ -333,18 +365,6 @@ private fun SignInContent(
         }
     }
 
-    if (showForgotDialog) {
-        ConfirmDialog(
-            title = stringResource(R.string.fs_forgot_dialog_title),
-            message = stringResource(
-                R.string.fs_forgot_dialog_message,
-                state.email.ifBlank { stringResource(R.string.fs_forgot_dialog_fallback_email) },
-            ),
-            confirmLabel = stringResource(R.string.fs_dialog_ok),
-            onConfirm = { showForgotDialog = false },
-            onDismiss = { showForgotDialog = false },
-        )
-    }
 }
 
 @Preview(showBackground = true, widthDp = 390, heightDp = 760)

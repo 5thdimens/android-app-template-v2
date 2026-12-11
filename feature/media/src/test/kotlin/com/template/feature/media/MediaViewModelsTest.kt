@@ -2,6 +2,11 @@ package com.template.feature.media
 
 import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
+import com.template.core.notifications.DefaultNotificationCenter
+import com.template.core.notifications.NotificationCenter
+import com.template.core.notifications.NotificationSeverity
+import com.template.core.notifications.UiText
+import com.template.feature.media.common.messageKeyToRes
 import com.template.domain.camera.model.CameraConfig
 import com.template.domain.camera.model.CameraState
 import com.template.domain.camera.port.CameraPort
@@ -51,6 +56,12 @@ import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.time.Instant
+
+/** Taps the primary action of the center's head dialog (delete confirms). */
+private fun confirmHeadDialog(center: NotificationCenter) {
+    val pending = center.dialogs.value.single()
+    center.completeDialog(pending.id, actionId = pending.confirmAction!!.id)
+}
 
 private class FakePermissionPort : PermissionPort {
     val state = MutableStateFlow<PermissionState>(PermissionState.NotDetermined)
@@ -257,7 +268,8 @@ class MediaViewModelsTest {
     @Test
     fun home_import_success_updates_library_and_clears_importing() = runTest {
         val repo = FakeRepo()
-        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo))
+        val center = DefaultNotificationCenter()
+        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo), center)
         advanceUntilIdle()
 
         vm.importPicked({ ByteArrayInputStream(byteArrayOf(1, 2, 3)) }, "image/png")
@@ -266,19 +278,25 @@ class MediaViewModelsTest {
         val state = vm.state.first()
         assertTrue(!state.isImporting)
         assertEquals(1, state.items.size)
-        assertEquals(null, state.errorKey)
+        assertTrue(center.snackbars.value.isEmpty())
     }
 
     @Test
-    fun home_import_non_image_sets_error_key() = runTest {
+    fun home_import_non_image_enqueues_error_snackbar() = runTest {
         val repo = FakeRepo()
-        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo))
+        val center = DefaultNotificationCenter()
+        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo), center)
         advanceUntilIdle()
 
         vm.importPicked({ ByteArrayInputStream(byteArrayOf(1)) }, "video/mp4")
         advanceUntilIdle()
 
-        assertEquals("media_error_unsupported_type", vm.state.first().errorKey)
+        val snackbar = center.snackbars.value.single()
+        assertEquals(
+            UiText.Res(messageKeyToRes("media_error_unsupported_type")),
+            snackbar.message,
+        )
+        assertEquals(NotificationSeverity.ERROR, snackbar.severity)
     }
 
     @Test
@@ -315,17 +333,30 @@ class MediaViewModelsTest {
             sizeBytes = 10, createdAt = Instant.EPOCH, source = MediaSource.CAMERA,
         )
         repo.library.value = Result.Success(listOf(item))
-        val vm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo))
+        val center = DefaultNotificationCenter()
+        val vm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo), center)
         advanceUntilIdle()
         assertEquals("id-9", vm.state.first().item?.id)
 
-        vm.onDeleteConfirmed()
-        vm.onDeleteConfirmed()
+        vm.onDeleteClicked()
+        vm.onDeleteClicked()
+        advanceUntilIdle()
+
+        // The confirm dialog is queued; nothing deleted until it is tapped,
+        // and the double-tap did not stack a second dialog.
+        assertEquals(0, repo.deleteCalls)
+        assertEquals(1, center.dialogs.value.size)
+        confirmHeadDialog(center)
         advanceUntilIdle()
 
         assertEquals(1, repo.deleteCalls)
         assertTrue(vm.state.first().deleted)
         assertTrue(!vm.state.first().isDeleting)
+        // Success toast enqueued (renders on the library after the pop).
+        assertEquals(
+            UiText.Res(R.string.media_deleted_toast),
+            center.toasts.value.single().message,
+        )
 
         // The UI clears the latch after acting on it (popping back).
         vm.onDeletedNavigated()
@@ -348,19 +379,27 @@ class MediaViewModelsTest {
             sizeBytes = 10, createdAt = Instant.EPOCH, source = MediaSource.CAMERA,
         )
         repo.library.value = Result.Success(listOf(item))
-        val vm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo))
+        val center = DefaultNotificationCenter()
+        val vm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo), center)
         advanceUntilIdle()
 
-        vm.onDeleteConfirmed()
+        vm.onDeleteClicked()
+        advanceUntilIdle()
+        confirmHeadDialog(center)
         advanceUntilIdle()
 
         assertTrue(!vm.state.first().deleted)
         assertTrue(!vm.state.first().isDeleting)
-        assertEquals("media_error_generic", vm.state.first().errorKey)
+        assertEquals(
+            UiText.Res(messageKeyToRes("media_error_generic")),
+            center.snackbars.value.single().message,
+        )
 
         // In-flight guard must reset after failure so a retry can run.
         repo.deleteFailure = null
-        vm.onDeleteConfirmed()
+        vm.onDeleteClicked()
+        advanceUntilIdle()
+        confirmHeadDialog(center)
         advanceUntilIdle()
         assertTrue(vm.state.first().deleted)
         assertEquals(2, repo.deleteCalls)
@@ -381,6 +420,7 @@ class MediaViewModelsTest {
             cameraPreferences = prefs,
             cameraPort = camera,
             cameraControllerProvider = { error("must not be resolved in JVM tests") },
+            notifier = DefaultNotificationCenter(),
         )
         advanceUntilIdle()
 
@@ -413,6 +453,7 @@ class MediaViewModelsTest {
                 ),
             )
         }
+        val center = DefaultNotificationCenter()
         val vm = CameraViewModel(
             ensurePermission = EnsureCameraPermissionUseCase(permission),
             capturePhoto = CapturePhotoUseCase(camera, repo, prefs, FakeFileStore()),
@@ -420,13 +461,17 @@ class MediaViewModelsTest {
             cameraPreferences = prefs,
             cameraPort = camera,
             cameraControllerProvider = { error("must not be resolved in JVM tests") },
+            notifier = center,
         )
         advanceUntilIdle()
 
         vm.onFlipLensClicked()
         advanceUntilIdle()
 
-        assertEquals("media_error_generic", vm.state.first().errorKey)
+        assertEquals(
+            UiText.Res(messageKeyToRes("media_error_generic")),
+            center.snackbars.value.single().message,
+        )
         assertEquals(CameraConfig(), vm.state.first().config)
         assertEquals(listOf(CameraConfig().flippedLens()), prefs.attempted)
 
@@ -457,6 +502,7 @@ class MediaViewModelsTest {
             cameraPreferences = prefs,
             cameraPort = camera,
             cameraControllerProvider = { error("must not be resolved in JVM tests") },
+            notifier = DefaultNotificationCenter(),
         )
         advanceUntilIdle()
 
@@ -475,20 +521,23 @@ class MediaViewModelsTest {
     }
 
     @Test
-    fun camera_permission_check_failure_surfaces_error_key() = runTest {
+    fun camera_permission_check_failure_surfaces_error_snackbar() = runTest {
         val permission = FakePermissionPort().apply {
             checkThrowable = IOException("prefs locked")
         }
-        val vm = cameraViewModel(permission, FakeCameraPort(), FakeRepo())
+        val center = DefaultNotificationCenter()
+        val vm = cameraViewModel(permission, FakeCameraPort(), FakeRepo(), center)
         advanceUntilIdle()
 
         assertEquals(PermissionState.NotDetermined, vm.state.first().permission)
-        assertEquals("media_error_generic", vm.state.first().errorKey)
+        assertEquals(
+            UiText.Res(messageKeyToRes("media_error_generic")),
+            center.snackbars.value.single().message,
+        )
         // Unresolved + failed: the screen must show retryable loading, not
         // the purpose screen.
         assertTrue(!vm.state.first().permissionResolved)
         assertTrue(vm.state.first().permissionFailed)
-        assertTrue(vm.state.first().errorSeq > 0)
     }
 
     @Test
@@ -531,7 +580,7 @@ class MediaViewModelsTest {
             sizeBytes = 10, createdAt = Instant.EPOCH, source = MediaSource.CAMERA,
         )
         repo.library.value = Result.Success(listOf(item))
-        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo))
+        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo), DefaultNotificationCenter())
         advanceUntilIdle()
         assertEquals(1, vm.state.first().items.size)
 
@@ -559,7 +608,7 @@ class MediaViewModelsTest {
                 subsystem = AppError.Subsystem.MEDIA,
             ),
         )
-        val vm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo))
+        val vm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo), DefaultNotificationCenter())
         advanceUntilIdle()
 
         assertTrue(vm.state.first().loadFailed)
@@ -575,13 +624,12 @@ class MediaViewModelsTest {
 
         assertTrue(!vm.state.first().loadFailed)
         assertEquals("id-9", vm.state.first().item?.id)
-        assertEquals(null, vm.state.first().errorKey)
     }
 
     @Test
     fun home_retry_joins_previous_collector() = runTest {
         val repo = FakeRepo()
-        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo))
+        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo), DefaultNotificationCenter())
         advanceUntilIdle()
         assertEquals(1, repo.activeCollectors)
 
@@ -604,8 +652,8 @@ class MediaViewModelsTest {
         )
         repo.library.value = Result.Success(listOf(item))
         val store = ViewModelStore()
-        val homeVm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo))
-        val detailVm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo))
+        val homeVm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo), DefaultNotificationCenter())
+        val detailVm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo), DefaultNotificationCenter())
         advanceUntilIdle()
         assertEquals(2, repo.activeCollectors)
 
@@ -631,6 +679,7 @@ class MediaViewModelsTest {
             cameraPreferences = prefs,
             cameraPort = camera,
             cameraControllerProvider = { error("must not be resolved in JVM tests") },
+            notifier = DefaultNotificationCenter(),
         )
         advanceUntilIdle()
         assertEquals(1, permission.activeCollectors)
@@ -667,6 +716,7 @@ class MediaViewModelsTest {
             cameraPreferences = prefs,
             cameraPort = camera,
             cameraControllerProvider = { error("must not be resolved in JVM tests") },
+            notifier = DefaultNotificationCenter(),
         )
         advanceUntilIdle()
         assertTrue(!vm.state.first().prefsLoaded)
@@ -685,7 +735,8 @@ class MediaViewModelsTest {
             state.value = PermissionState.Granted
         }
         val camera = FakeCameraPort().apply { stateThrowable = IOException("hal stream died") }
-        val vm = cameraViewModel(permission, camera, FakeRepo())
+        val center = DefaultNotificationCenter()
+        val vm = cameraViewModel(permission, camera, FakeRepo(), center)
         advanceUntilIdle()
 
         // Collector restarted (backoff skipped by the test scheduler) and
@@ -694,7 +745,7 @@ class MediaViewModelsTest {
         advanceUntilIdle()
 
         assertEquals(CameraState.Bound(CameraConfig().flippedLens()), vm.state.first().camera)
-        assertTrue(vm.state.first().errorSeq > 0)
+        assertTrue(center.snackbars.value.isNotEmpty())
     }
 
     @Test
@@ -711,6 +762,7 @@ class MediaViewModelsTest {
             cameraPreferences = prefs,
             cameraPort = camera,
             cameraControllerProvider = { error("must not be resolved in JVM tests") },
+            notifier = DefaultNotificationCenter(),
         )
         advanceUntilIdle()
 
@@ -728,7 +780,7 @@ class MediaViewModelsTest {
             sizeBytes = 10, createdAt = Instant.EPOCH, source = MediaSource.CAMERA,
         )
         repo.library.value = Result.Success(listOf(item))
-        val vm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo))
+        val vm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo), DefaultNotificationCenter())
         advanceUntilIdle()
         assertEquals("id-9", vm.state.first().item?.id)
 
@@ -758,6 +810,7 @@ class MediaViewModelsTest {
                 ),
             )
         }
+        val center = DefaultNotificationCenter()
         val vm = CameraViewModel(
             ensurePermission = EnsureCameraPermissionUseCase(permission),
             capturePhoto = CapturePhotoUseCase(camera, repo, prefs, FakeFileStore()),
@@ -765,6 +818,7 @@ class MediaViewModelsTest {
             cameraPreferences = prefs,
             cameraPort = camera,
             cameraControllerProvider = { error("must not be resolved in JVM tests") },
+            notifier = center,
         )
         advanceUntilIdle()
 
@@ -780,7 +834,7 @@ class MediaViewModelsTest {
         // Conflated intermediate (FRONT/ON) never persisted; latest applied.
         assertEquals(listOf(first, latest), prefs.attempted)
         assertEquals(latest, vm.state.first().config)
-        assertTrue(vm.state.first().errorSeq > 0)
+        assertTrue(center.snackbars.value.isNotEmpty())
 
         // Next tap composes from the truth (latest), not the clobbered state.
         prefs.firstUpdateFailure = null
@@ -802,6 +856,7 @@ class MediaViewModelsTest {
             cameraPreferences = prefs,
             cameraPort = camera,
             cameraControllerProvider = { error("must not be resolved in JVM tests") },
+            notifier = DefaultNotificationCenter(),
         )
         advanceUntilIdle()
 
@@ -839,7 +894,7 @@ class MediaViewModelsTest {
     @Test
     fun home_triple_retry_keeps_single_collector() = runTest {
         val repo = FakeRepo()
-        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo))
+        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo), DefaultNotificationCenter())
         advanceUntilIdle()
 
         vm.retry()
@@ -863,7 +918,7 @@ class MediaViewModelsTest {
                 ),
             )
         }
-        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo))
+        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo), DefaultNotificationCenter())
         advanceUntilIdle()
         assertTrue(vm.state.first().loadFailed)
         // The collector terminated after the terminal Failure emission.
@@ -886,10 +941,13 @@ class MediaViewModelsTest {
             sizeBytes = 10, createdAt = Instant.EPOCH, source = MediaSource.CAMERA,
         )
         repo.library.value = Result.Success(listOf(item))
-        val vm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo))
+        val center = DefaultNotificationCenter()
+        val vm = MediaDetailViewModel("id-9", ObserveMediaByIdUseCase(repo), DeleteMediaUseCase(repo), center)
         advanceUntilIdle()
 
-        vm.onDeleteConfirmed()
+        vm.onDeleteClicked()
+        advanceUntilIdle()
+        confirmHeadDialog(center)
         advanceUntilIdle()
         assertTrue(vm.state.first().deleted)
 
@@ -905,13 +963,15 @@ class MediaViewModelsTest {
 
         assertTrue(vm.state.first().deleted)
         assertTrue(!vm.state.first().loadFailed)
-        assertEquals(null, vm.state.first().errorKey)
+        // No error snackbar from the post-delete failure (deleted latch).
+        assertTrue(center.snackbars.value.isEmpty())
     }
 
     private fun cameraViewModel(
         permission: FakePermissionPort,
         camera: FakeCameraPort,
         repo: FakeRepo,
+        notifier: NotificationCenter = DefaultNotificationCenter(),
     ): CameraViewModel {
         val prefs = FakePrefs()
         return CameraViewModel(
@@ -923,6 +983,7 @@ class MediaViewModelsTest {
             cameraControllerProvider = {
                 error("Preview controller must not be resolved in JVM tests")
             },
+            notifier = notifier,
         )
     }
 }

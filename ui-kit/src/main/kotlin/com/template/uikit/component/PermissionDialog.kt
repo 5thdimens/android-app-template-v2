@@ -19,6 +19,8 @@ fun PermissionRationaleDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     dismissLabel: String? = null,
+    confirmEnabled: Boolean = true,
+    dismissEnabled: Boolean = true,
 ) {
     ConfirmDialog(
         title = title,
@@ -27,5 +29,7 @@ fun PermissionRationaleDialog(
         onConfirm = onConfirm,
         onDismiss = onDismiss,
         dismissLabel = dismissLabel,
+        confirmEnabled = confirmEnabled,
+        dismissEnabled = dismissEnabled,
     )
 }

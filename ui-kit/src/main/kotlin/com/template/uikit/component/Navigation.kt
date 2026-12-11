@@ -1,7 +1,7 @@
 package com.template.uikit.component
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +41,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Icons
@@ -55,6 +58,8 @@ data class NavItem(
     val badgeDot: Boolean = false,
     /** Filled glyph shown while selected (stitch tab bar swaps outline→filled). */
     val selectedIcon: Icons? = null,
+    /** Per-destination disabled state (combined with the bar-wide `enabled`). */
+    val enabled: Boolean = true,
 )
 
 @Composable
@@ -81,6 +86,8 @@ fun NavigationBar(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    /** Bar-wide freeze (e.g. while a save/delete is in flight on this tab). */
+    enabled: Boolean = true,
 ) {
     val colors = Theme.colors
     Surface(color = colors.surface, modifier = modifier.fillMaxWidth()) {
@@ -96,6 +103,7 @@ fun NavigationBar(
             ) {
                 items.forEachIndexed { index, item ->
                     val selected = index == selectedIndex
+                    val itemEnabled = enabled && item.enabled
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -103,7 +111,14 @@ fun NavigationBar(
                             .weight(1f)
                             .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelect(index) }
+                            // Tab semantics parity with Material's
+                            // NavigationBarItem: role + selected state are
+                            // announced, disabled items drop out entirely.
+                            .selectable(
+                                selected = selected,
+                                enabled = itemEnabled,
+                                role = Role.Tab,
+                            ) { onSelect(index) }
                             .padding(vertical = 4.dp),
                     ) {
                         Box(
@@ -111,7 +126,11 @@ fun NavigationBar(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(
-                                    if (selected) colors.primaryContainer else Color.Transparent,
+                                    if (selected && itemEnabled) {
+                                        colors.primaryContainer
+                                    } else {
+                                        Color.Transparent
+                                    },
                                 )
                                 .padding(horizontal = 16.dp, vertical = 4.dp),
                         ) {
@@ -124,10 +143,10 @@ fun NavigationBar(
                                             item.icon
                                         },
                                         contentDescription = item.label,
-                                        tint = if (selected) {
-                                            IconTint.ON_PRIMARY_CONTAINER
-                                        } else {
-                                            IconTint.ON_SURFACE_VARIANT
+                                        tint = when {
+                                            !itemEnabled -> IconTint.ON_SURFACE_VARIANT
+                                            selected -> IconTint.ON_PRIMARY_CONTAINER
+                                            else -> IconTint.ON_SURFACE_VARIANT
                                         },
                                         modifier = Modifier.size(22.dp),
                                     )
@@ -140,10 +159,10 @@ fun NavigationBar(
                                         item.icon
                                     },
                                     contentDescription = item.label,
-                                    tint = if (selected) {
-                                        IconTint.ON_PRIMARY_CONTAINER
-                                    } else {
-                                        IconTint.ON_SURFACE_VARIANT
+                                    tint = when {
+                                        !itemEnabled -> IconTint.ON_SURFACE_VARIANT
+                                        selected -> IconTint.ON_PRIMARY_CONTAINER
+                                        else -> IconTint.ON_SURFACE_VARIANT
                                     },
                                     modifier = Modifier.size(22.dp),
                                 )
@@ -152,7 +171,11 @@ fun NavigationBar(
                         Text(
                             text = item.label,
                             role = TextRole.LABEL_MEDIUM,
-                            color = if (selected) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
+                            color = if (selected && itemEnabled) {
+                                TextColor.ON_SURFACE
+                            } else {
+                                TextColor.ON_SURFACE_VARIANT
+                            },
                         )
                     }
                 }
@@ -180,6 +203,7 @@ fun NavigationRail(
             NavigationRailItem(
                 selected = index == selectedIndex,
                 onClick = { onSelect(index) },
+                enabled = item.enabled,
                 icon = { NavIcon(item) },
                 label = { Text(text = item.label, role = null) },
                 colors = NavigationRailItemDefaults.colors(
@@ -269,15 +293,22 @@ fun NavigationDrawerItem(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     icon: Icons? = null,
     badgeText: String? = null,
     badgeDot: Boolean = false,
 ) {
+    // Material3 1.5's state-based drawer item dropped `enabled`; the
+    // wrapper owns it via a guarded click + disabled() semantics.
     MaterialNavigationDrawerItem(
         label = { Text(text = label, role = null) },
         selected = selected,
-        onClick = onClick,
-        modifier = modifier,
+        onClick = { if (enabled) onClick() },
+        modifier = if (enabled) {
+            modifier
+        } else {
+            modifier.semantics { disabled() }
+        },
         icon = icon?.let { glyph -> { Icon(icon = glyph, contentDescription = null) } },
         badge = if (badgeText != null || badgeDot) {
             { Badge(text = badgeText) }
@@ -290,6 +321,7 @@ fun NavigationDrawerItem(
 data class TabItem(
     val label: String,
     val icon: Icons? = null,
+    val enabled: Boolean = true,
 )
 
 enum class TabsVariant { PRIMARY, SECONDARY, SCROLLABLE_PRIMARY, SCROLLABLE_SECONDARY }
@@ -309,6 +341,7 @@ fun Tabs(
             Tab(
                 selected = index == selectedIndex,
                 onClick = { onSelect(index) },
+                enabled = item.enabled,
                 text = { Text(text = item.label, role = null) },
                 icon = item.icon?.let { glyph ->
                     { Icon(icon = glyph, contentDescription = null) }

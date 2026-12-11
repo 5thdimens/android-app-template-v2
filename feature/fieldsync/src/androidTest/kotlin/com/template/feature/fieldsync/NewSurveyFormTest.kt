@@ -20,6 +20,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
+import com.template.core.notifications.DefaultNotificationCenter
+import com.template.core.notifications.NotificationCenter
+import com.template.feature.fieldsync.common.surveyErrorKeyToUiText
 import com.template.domain.media.model.StoredFile
 import com.template.domain.media.port.FileStorePort
 import com.template.domain.survey.model.ExposureCondition
@@ -149,13 +152,18 @@ class NewSurveyFormTest {
         hasSetTextAction() and hasAnyAncestor(hasTestTag(tag)),
     )
 
-    private fun newViewModel(repo: FakeSurveyRepository, store: FakeFileStore) =
+    private fun newViewModel(
+        repo: FakeSurveyRepository,
+        store: FakeFileStore,
+        notifier: NotificationCenter = DefaultNotificationCenter(),
+    ) =
         NewSurveyViewModel(
             surveyId = "",
             observeSurveyById = ObserveSurveyByIdUseCase(repo),
             saveSurvey = SaveSurveyUseCase(repo),
             importSurveyPhoto = ImportSurveyPhotoUseCase(store),
             deleteSurveyPhoto = DeleteSurveyPhotoUseCase(store),
+            notifier = notifier,
         )
 
     private fun setForm(vm: NewSurveyViewModel, onSaved: () -> Unit) {
@@ -243,7 +251,8 @@ class NewSurveyFormTest {
     @Test
     fun invalidGps_blocksSaveUntilFixed() {
         val repo = FakeSurveyRepository()
-        val vm = newViewModel(repo, FakeFileStore())
+        val center = DefaultNotificationCenter()
+        val vm = newViewModel(repo, FakeFileStore(), center)
         var saved = false
         setForm(vm) { saved = true }
 
@@ -253,7 +262,11 @@ class NewSurveyFormTest {
         assertEquals("gps replacement must reach VM", "not-a-fix", vm.state.value.gpsText)
         composeRule.onNodeWithText("Queue Sync").performScrollTo().performClick()
         composeRule.waitForIdle()
-        assertEquals("gps errorKey must surface", "survey_error_gps", vm.state.value.errorKey)
+        assertEquals(
+            "gps error must enqueue a snackbar",
+            surveyErrorKeyToUiText("survey_error_gps"),
+            center.snackbars.value.single().message,
+        )
         // The same GPS message renders twice (inline helper + snackbar),
         // so assert on VM state + existence rather than a single node.
         composeRule.waitUntil(timeoutMillis = 5_000) {

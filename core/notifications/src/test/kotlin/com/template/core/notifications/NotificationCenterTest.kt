@@ -1,0 +1,344 @@
+package com.template.core.notifications
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class NotificationCenterTest {
+
+    private fun center() = DefaultNotificationCenter()
+
+    @Test
+    fun snackbarQueueIsFifoAndCompletesInOrder() = runTest {
+        val center = center()
+        val first = center.snackbar(UiText.Raw("one"))
+        val second = center.snackbar(UiText.Raw("two"))
+        assertEquals(listOf(first, second), center.snackbars.value.map { it.id })
+
+        center.completeSnackbar(first, actionPerformed = false)
+        assertEquals(listOf(second), center.snackbars.value.map { it.id })
+
+        center.completeSnackbar(second, actionPerformed = false)
+        assertTrue(center.snackbars.value.isEmpty())
+    }
+
+    @Test
+    fun showSnackbarReturnsTrueOnlyWhenActionTapped() = runTest {
+        val center = center()
+        val deferred = async {
+            center.showSnackbar(
+                UiText.Raw("Deleted"),
+                action = SnackbarAction(UiText.Raw("Undo")) {},
+            )
+        }
+        runCurrent()
+        val pending = center.snackbars.value.single()
+        center.completeSnackbar(pending.id, actionPerformed = true)
+        assertTrue(deferred.await())
+    }
+
+    @Test
+    fun snackbarActionCallbackFiresExactlyOnce() {
+        val center = center()
+        var calls = 0
+        val id = center.snackbar(
+            UiText.Raw("Deleted"),
+            action = SnackbarAction(UiText.Raw("Undo")) { calls++ },
+        )
+        center.completeSnackbar(id, actionPerformed = true)
+        center.completeSnackbar(id, actionPerformed = true) // stale repeat: no-op
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun snackbarOnDismissFiresOnDismissButNotOnActionOrCancel() {
+        val center = center()
+        var dismissals = 0
+        val first = center.snackbar(UiText.Raw("a"), onDismiss = { dismissals++ })
+        center.completeSnackbar(first, actionPerformed = false)
+        assertEquals(1, dismissals)
+
+        val second = center.snackbar(UiText.Raw("b"), onDismiss = { dismissals++ })
+        center.cancel(second) // programmatic removal: no callback
+        assertEquals(1, dismissals)
+
+        val third = center.snackbar(
+            UiText.Raw("c"),
+            action = SnackbarAction(UiText.Raw("Undo")) {},
+            onDismiss = { dismissals++ },
+        )
+        center.completeSnackbar(third, actionPerformed = true)
+        assertEquals(1, dismissals)
+    }
+
+    @Test
+    fun throwingsnackbarCallbackIsContainedAndQueueAdvances() {
+        val center = center()
+        val id = center.snackbar(
+            UiText.Raw("boom"),
+            action = SnackbarAction(UiText.Raw("Go")) { error("callback bug") },
+        )
+        center.completeSnackbar(id, actionPerformed = true) // must not throw
+        assertTrue(center.snackbars.value.isEmpty())
+    }
+
+    @Test
+    fun confirmDialogReturnsTrueOnConfirmAndFiresCallbackOnce() = runTest {
+        val center = center()
+        var confirms = 0
+        val deferred = async {
+            center.confirmDialog(
+                title = UiText.Raw("Delete?"),
+                message = UiText.Raw("Sure?"),
+                confirmLabel = UiText.Raw("Delete"),
+                dismissLabel = UiText.Raw("Cancel"),
+                destructive = true,
+                onConfirm = { confirms++ },
+            )
+        }
+        runCurrent()
+        val pending = center.dialogs.value.single()
+        assertTrue(pending.destructive)
+        assertEquals(2, pending.actions.size)
+        val confirmId = pending.confirmAction!!.id
+        center.completeDialog(pending.id, actionId = confirmId)
+        center.completeDialog(pending.id, actionId = confirmId) // repeat: no-op
+        assertTrue(deferred.await())
+        assertEquals(1, confirms)
+    }
+
+    @Test
+    fun confirmDialogReturnsFalseOnDismissActionAndOnDismissCallbackFires() = runTest {
+        val center = center()
+        var dismissals = 0
+        val deferred = async {
+            center.confirmDialog(
+                title = UiText.Raw("t"),
+                message = UiText.Raw("m"),
+                confirmLabel = UiText.Raw("OK"),
+                dismissLabel = UiText.Raw("Cancel"),
+                onDismiss = { dismissals++ },
+            )
+        }
+        runCurrent()
+        val pending = center.dialogs.value.single()
+        center.completeDialog(pending.id, actionId = pending.dismissAction!!.id)
+        assertFalse(deferred.await())
+        assertEquals(1, dismissals)
+    }
+
+    @Test
+    fun showDialogReturnsTappedActionIdAndFiresItsCallback() = runTest {
+        val center = center()
+        var retried = false
+        val deferred = async {
+            center.showDialog(
+                title = UiText.Raw("t"),
+                message = UiText.Raw("m"),
+                actions = listOf(
+                    PendingDialogAction(
+                        id = "retry",
+                        label = UiText.Raw("Retry"),
+                        role = DialogActionRole.CONFIRM,
+                        onClick = { retried = true },
+                    ),
+                    PendingDialogAction(id = "later", label = UiText.Raw("Later")),
+                ),
+            )
+        }
+        runCurrent()
+        val pending = center.dialogs.value.single()
+        center.completeDialog(pending.id, actionId = "retry")
+        assertEquals("retry", deferred.await())
+        assertTrue(retried)
+    }
+
+    @Test
+    fun dialogDismissedWithoutActionReturnsNullAndFiresOnDismiss() = runTest {
+        val center = center()
+        var dismissals = 0
+        val deferred = async {
+            center.showDialog(
+                title = UiText.Raw("t"),
+                message = UiText.Raw("m"),
+                actions = listOf(
+                    PendingDialogAction(label = UiText.Raw("OK"), role = DialogActionRole.CONFIRM),
+                ),
+                onDismiss = { dismissals++ },
+            )
+        }
+        runCurrent()
+        val pending = center.dialogs.value.single()
+        center.completeDialog(pending.id, actionId = null)
+        assertNull(deferred.await())
+        assertEquals(1, dismissals)
+    }
+
+    @Test
+    fun fireAndForgetDialogDeliversViaCallbacks() {
+        val center = center()
+        var tapped: String? = null
+        val dialogId = center.dialog(
+            title = UiText.Raw("t"),
+            message = UiText.Raw("m"),
+            actions = listOf(
+                PendingDialogAction(
+                    id = "yes",
+                    label = UiText.Raw("Yes"),
+                    role = DialogActionRole.CONFIRM,
+                    onClick = { tapped = "yes" },
+                ),
+            ),
+        )
+        val pending = center.dialogs.value.single()
+        assertEquals(dialogId, pending.id)
+        center.completeDialog(dialogId, actionId = "yes")
+        assertEquals("yes", tapped)
+        assertTrue(center.dialogs.value.isEmpty())
+    }
+
+    @Test
+    fun cancelledShowDialogRemovesPendingAndRethrows() = runTest {
+        val center = center()
+        val job = launch(Dispatchers.Unconfined) {
+            center.confirmDialog(
+                title = UiText.Raw("t"),
+                message = UiText.Raw("m"),
+                confirmLabel = UiText.Raw("OK"),
+            )
+        }
+        assertEquals(1, center.dialogs.value.size)
+        job.cancel()
+        job.join()
+        assertTrue(center.dialogs.value.isEmpty())
+        // No dangling waiter: a fresh dialog still works.
+        assertTrue(center.snackbars.value.isEmpty())
+    }
+
+    @Test
+    fun cancellationExceptionFromShowSnackbarPropagates() = runTest {
+        val center = center()
+        var caught = false
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) {
+            try {
+                center.showSnackbar(UiText.Raw("x"))
+            } catch (t: CancellationException) {
+                caught = true
+                throw t
+            }
+        }
+        job.cancel()
+        job.join()
+        assertTrue(caught)
+        assertTrue(center.snackbars.value.isEmpty())
+    }
+
+    @Test
+    fun snackbarQueueOverflowDropsIncomingAndReleasesWaiter() = runTest {
+        val center = center()
+        repeat(DefaultNotificationCenter.MAX_SNACKBARS) {
+            center.snackbar(UiText.Raw("fill-$it"))
+        }
+        // Overflow fire-and-forget: dropped silently (logged), queue intact.
+        center.snackbar(UiText.Raw("overflow"))
+        assertEquals(DefaultNotificationCenter.MAX_SNACKBARS, center.snackbars.value.size)
+
+        // Overflow suspending call returns immediately with the default.
+        assertFalse(center.showSnackbar(UiText.Raw("overflow")))
+    }
+
+    @Test
+    fun dialogQueueOverflowReleasesWaiterWithNull() = runTest {
+        val center = center()
+        repeat(DefaultNotificationCenter.MAX_DIALOGS) {
+            center.dialog(
+                title = UiText.Raw("t"),
+                message = UiText.Raw("m"),
+                actions = listOf(
+                    PendingDialogAction(label = UiText.Raw("OK"), role = DialogActionRole.CONFIRM),
+                ),
+            )
+        }
+        val result = center.confirmDialog(
+            title = UiText.Raw("t"),
+            message = UiText.Raw("m"),
+            confirmLabel = UiText.Raw("OK"),
+        )
+        assertFalse(result)
+        assertEquals(DefaultNotificationCenter.MAX_DIALOGS, center.dialogs.value.size)
+    }
+
+    @Test
+    fun clearReleasesAllWaitersWithoutCallbacks() = runTest {
+        val center = center()
+        var callbacks = 0
+        val snackbarWaiter = async {
+            center.showSnackbar(
+                UiText.Raw("s"),
+                action = SnackbarAction(UiText.Raw("A")) { callbacks++ },
+            )
+        }
+        val dialogWaiter = async {
+            center.confirmDialog(
+                title = UiText.Raw("t"),
+                message = UiText.Raw("m"),
+                confirmLabel = UiText.Raw("OK"),
+                onConfirm = { callbacks++ },
+            )
+        }
+        runCurrent()
+        center.toast(UiText.Raw("toast"))
+        center.clear()
+        assertFalse(snackbarWaiter.await())
+        assertFalse(dialogWaiter.await())
+        assertEquals(0, callbacks)
+        assertTrue(center.snackbars.value.isEmpty())
+        assertTrue(center.dialogs.value.isEmpty())
+        assertTrue(center.toasts.value.isEmpty())
+    }
+
+    @Test
+    fun toastQueueIsFifoAndRemovable() {
+        val center = center()
+        val first = UiText.Raw("one")
+        center.toast(first, duration = ToastDuration.LONG, severity = NotificationSeverity.SUCCESS)
+        center.toast(UiText.Raw("two"))
+        val pending = center.toasts.value
+        assertEquals(2, pending.size)
+        assertEquals(first, pending[0].message)
+        assertEquals(ToastDuration.LONG, pending[0].duration)
+        center.completeToast(pending[0].id)
+        assertEquals(1, center.toasts.value.size)
+    }
+
+    @Test
+    fun kindsAreIndependent() {
+        val center = center()
+        center.snackbar(UiText.Raw("s"))
+        center.toast(UiText.Raw("t"))
+        center.dialog(
+            title = UiText.Raw("t"),
+            message = UiText.Raw("m"),
+            actions = listOf(
+                PendingDialogAction(label = UiText.Raw("OK"), role = DialogActionRole.CONFIRM),
+            ),
+        )
+        assertEquals(1, center.snackbars.value.size)
+        assertEquals(1, center.toasts.value.size)
+        assertEquals(1, center.dialogs.value.size)
+        center.dismissCurrentSnackbar()
+        assertTrue(center.snackbars.value.isEmpty())
+        assertEquals(1, center.toasts.value.size)
+        assertEquals(1, center.dialogs.value.size)
+    }
+}

@@ -15,10 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -26,10 +23,8 @@ import androidx.compose.ui.res.stringResource
 import com.template.domain.media.model.MediaItem
 import com.template.domain.media.model.MediaSource
 import com.template.feature.media.R
-import com.template.feature.media.common.messageKeyToRes
 import com.template.uikit.component.Button
 import com.template.uikit.component.ButtonVariant
-import com.template.uikit.component.ConfirmDialog
 import com.template.uikit.component.EmptyState
 import com.template.uikit.component.ErrorCard
 import com.template.uikit.component.Image
@@ -37,7 +32,6 @@ import com.template.uikit.component.LoadingState
 import com.template.uikit.component.Scaffold
 import com.template.uikit.component.Text
 import com.template.uikit.component.TextRole
-import com.template.uikit.component.rememberSnackbarHostState
 import com.template.uikit.theme.Icons
 import com.template.uikit.theme.LocalSpacing
 import java.io.File
@@ -58,18 +52,6 @@ fun MediaDetailScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val spacing = LocalSpacing.current
-    val snackbarHostState = rememberSnackbarHostState()
-    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
-
-    // Clear BEFORE showing, keyed by the failure sequence (no replay).
-    val errorText = state.errorKey?.let { stringResource(messageKeyToRes(it)) }
-    LaunchedEffect(state.errorSeq) {
-        val text = errorText
-        if (text != null) {
-            viewModel.onErrorShown()
-            snackbarHostState.show(text)
-        }
-    }
 
     // While a delete is in flight, system Back is swallowed: popping now
     // would cancel the delete and leave the outcome unknown to the user.
@@ -90,7 +72,6 @@ fun MediaDetailScreen(
         onBack = onBack,
         backContentDescription = stringResource(R.string.media_back),
         backEnabled = !state.isDeleting,
-        snackbarHostState = snackbarHostState,
     ) { innerPadding ->
         when {
             state.isLoading -> LoadingState(
@@ -179,7 +160,7 @@ fun MediaDetailScreen(
 
                     Button(
                         text = stringResource(R.string.media_delete),
-                        onClick = { showDeleteConfirm = true },
+                        onClick = viewModel::onDeleteClicked,
                         enabled = !state.isDeleting,
                         variant = ButtonVariant.DESTRUCTIVE,
                         icon = Icons.Delete,
@@ -190,20 +171,6 @@ fun MediaDetailScreen(
         }
     }
 
-    if (showDeleteConfirm) {
-        ConfirmDialog(
-            title = stringResource(R.string.media_delete_confirm_title),
-            message = stringResource(R.string.media_delete_confirm_message),
-            confirmLabel = stringResource(R.string.media_delete),
-            dismissLabel = stringResource(R.string.media_cancel),
-            destructive = true,
-            onConfirm = {
-                showDeleteConfirm = false
-                viewModel.onDeleteConfirmed()
-            },
-            onDismiss = { showDeleteConfirm = false },
-        )
-    }
 }
 
 @Composable

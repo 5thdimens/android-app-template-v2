@@ -3,8 +3,10 @@ package com.template.feature.fieldsync.auth
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.template.core.foundation.result.Result
+import com.template.core.notifications.NotificationCenter
+import com.template.core.notifications.NotificationSeverity
 import com.template.domain.survey.usecase.SignInUseCase
-import com.template.feature.fieldsync.common.surveyErrorKeyToRes
+import com.template.feature.fieldsync.common.toSurveyUiText
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,7 +24,6 @@ data class SignInUiState(
     val passwordError: Boolean = false,
     val collectorNameError: Boolean = false,
     val isSubmitting: Boolean = false,
-    val generalErrorKey: String? = null,
     val signedIn: Boolean = false,
 ) {
     /** Single inline error line, stitch priority: email > password > name. */
@@ -40,6 +41,7 @@ enum class SignInFieldError { EMAIL, PASSWORD, COLLECTOR_NAME }
 /** Local sign-in (UDF): validates inline, then delegates to [SignInUseCase]. */
 class SignInViewModel(
     private val signIn: SignInUseCase,
+    private val notifier: NotificationCenter,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SignInUiState())
@@ -48,11 +50,11 @@ class SignInViewModel(
     private var submitInFlight = false
 
     fun onEmailChange(value: String) {
-        _state.update { it.copy(email = value, emailError = false, generalErrorKey = null) }
+        _state.update { it.copy(email = value, emailError = false) }
     }
 
     fun onPasswordChange(value: String) {
-        _state.update { it.copy(password = value, passwordError = false, generalErrorKey = null) }
+        _state.update { it.copy(password = value, passwordError = false) }
     }
 
     fun onCollectorNameChange(value: String) {
@@ -70,7 +72,6 @@ class SignInViewModel(
                 emailError = false,
                 passwordError = false,
                 collectorNameError = false,
-                generalErrorKey = null,
             )
         }
     }
@@ -95,16 +96,16 @@ class SignInViewModel(
         submitInFlight = true
         viewModelScope.launch {
             try {
-                _state.update { it.copy(isSubmitting = true, generalErrorKey = null) }
+                _state.update { it.copy(isSubmitting = true) }
                 when (val result = signIn(email, current.password)) {
                     is Result.Success -> _state.update {
                         it.copy(isSubmitting = false, signedIn = true)
                     }
-                    is Result.Failure -> _state.update {
-                        it.copy(
-                            isSubmitting = false,
-                            generalErrorKey = (result.error as? com.template.core.foundation.error.AppError.Business)
-                                ?.userFacingKey ?: "survey_error_generic",
+                    is Result.Failure -> {
+                        _state.update { it.copy(isSubmitting = false) }
+                        notifier.snackbar(
+                            result.error.toSurveyUiText(),
+                            severity = NotificationSeverity.ERROR,
                         )
                     }
                 }
@@ -114,15 +115,8 @@ class SignInViewModel(
         }
     }
 
-    fun onErrorShown() {
-        _state.update { it.copy(generalErrorKey = null) }
-    }
-
     companion object {
         const val MIN_PASSWORD_LENGTH: Int = 4
         val EMAIL_REGEX = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
     }
 }
-
-/** Resource for the VM's general error key (screen-side mapping). */
-fun signInErrorRes(key: String?) = surveyErrorKeyToRes(key)

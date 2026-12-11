@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Last-resort copy when a UiText resource cannot be resolved by the
+         host (defensive only: ids are compile-time checked at call sites). -->
+    <string name="notification_fallback_text">Something went wrong. Please try again.</string>
+    <string name="notification_ok">OK</string>
+    <string name="notification_cancel">Cancel</string>
+</resources>

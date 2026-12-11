@@ -1,0 +1,185 @@
+package com.template.app.notification
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import com.template.core.foundation.log.Logger
+import com.template.core.notifications.LocalNotificationCenter
+import com.template.core.notifications.DialogActionRole
+import com.template.core.notifications.NotificationCenter
+import com.template.core.notifications.NotificationSeverity
+import com.template.core.notifications.PendingDialog
+import com.template.core.notifications.SnackbarDuration
+import com.template.core.notifications.ToastPresenter
+import com.template.uikit.component.ConfirmDialog
+import com.template.uikit.component.DialogButtonAction
+import com.template.uikit.component.Scaffold
+import com.template.uikit.component.SnackbarResult
+import com.template.uikit.component.rememberSnackbarHostState
+import com.template.uikit.theme.Icons
+import kotlinx.coroutines.CancellationException
+
+private const val TAG = "NotificationHost"
+
+/**
+ * App-wide notification renderer — the only place toasts, snackbars and
+ * dialogs are actually drawn.
+ *
+ * Sits above the navigation host (see `MainActivity`), so a message raised
+ * by any screen's ViewModel renders regardless of navigation, and one
+ * enqueued just before navigating away (e.g. a success toast after a save
+ * that pops back) still shows on the destination screen.
+ *
+ * - Snackbar: head-of-queue driver. `LaunchedEffect` is keyed by pending
+ *   id, so completing/removing the head automatically runs the next item;
+ *   a cancelled effect (host recreated) leaves the item queued for the
+ *   next host instead of losing or duplicating it.
+ * - Dialog: head-of-queue rendered with ui-kit's `ConfirmDialog`; the
+ *   button/back-press decisions complete the pending item in the center.
+ * - Toast: head item is handed to the platform [ToastPresenter] and then
+ *   removed (fire-and-forget); the presenter cancels any previous toast.
+ *
+ * Runner failures are contained: a throwing render completes the item
+ * with its default result and logs, instead of wedging the queue head
+ * forever. Cancellation always propagates (structured concurrency).
+ */
+@Composable
+fun NotificationHost(
+    center: NotificationCenter,
+    toastPresenter: ToastPresenter,
+    logger: Logger,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val context = LocalContext.current
+    val snackbarHostState = rememberSnackbarHostState()
+    val snackbars by center.snackbars.collectAsState()
+    val dialogs by center.dialogs.collectAsState()
+    val toasts by center.toasts.collectAsState()
+
+    val pendingSnackbar = snackbars.firstOrNull()
+    val pendingDialog = dialogs.firstOrNull()
+    val pendingToast = toasts.firstOrNull()
+
+    LaunchedEffect(pendingSnackbar?.id) {
+        val pending = pendingSnackbar ?: return@LaunchedEffect
+        try {
+            val result = snackbarHostState.show(
+                message = pending.message.resolve(context),
+                actionLabel = pending.action?.label?.resolve(context),
+                duration = pending.duration.toUiKit(),
+                severity = pending.severity.toUiKit(),
+            )
+            center.completeSnackbar(
+                pending.id,
+                actionPerformed = result == SnackbarResult.ACTION_PERFORMED,
+            )
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Exception) {
+            logger.warn(TAG, "Snackbar render failed; dropping item", t)
+            center.completeSnackbar(pending.id, actionPerformed = false)
+        }
+    }
+
+    LaunchedEffect(pendingToast?.id) {
+        val pending = pendingToast ?: return@LaunchedEffect
+        try {
+            toastPresenter.show(
+                context = context,
+                text = pending.message.resolve(context),
+                duration = pending.duration,
+            )
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Exception) {
+            logger.warn(TAG, "Toast render failed; dropping item", t)
+        } finally {
+            // Removed even on failure so one bad toast cannot block the queue.
+            // (On cancellation this still runs — correct: the item was
+            // already handed off or the host is going away with it.)
+            center.completeToast(pending.id)
+        }
+    }
+
+    CompositionLocalProvider(LocalNotificationCenter provides center) {
+        Scaffold(
+            modifier = modifier,
+            snackbarHostState = snackbarHostState,
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                content()
+            }
+        }
+    }
+
+    pendingDialog?.let { dialog ->
+        // Configurable actions: primary (CONFIRM/DESTRUCTIVE role) fills
+        // the confirm slot, DISMISS fills the dismiss slot, every other
+        // action renders as an extra button with its own callback. Each
+        // tap completes the pending item with that action's id; a
+        // back-press/scrim dismiss resolves to the dismiss action's id
+        // when one exists, else null (unless the dialog is non-dismissible).
+        val confirmAction = dialog.confirmAction ?: dialog.actions.first()
+        val dismissAction = dialog.dismissAction
+        ConfirmDialog(
+            title = dialog.title.resolve(context),
+            message = dialog.message.resolve(context),
+            confirmLabel = confirmAction.label.resolve(context),
+            onConfirm = { center.completeDialog(dialog.id, actionId = confirmAction.id) },
+            // Back/scrim are gated by DialogProperties below (dismissible),
+            // while the explicit dismiss BUTTON always resolves the dialog.
+            onDismiss = {
+                center.completeDialog(dialog.id, actionId = dismissAction?.id)
+            },
+            dismissOnBackPress = dialog.dismissible,
+            dismissOnClickOutside = dialog.dismissible,
+            dismissLabel = dismissAction?.label?.resolve(context),
+            destructive = dialog.destructive,
+            icon = dialog.icon(),
+            extraActions = dialog.extraActions.map { extra ->
+                DialogButtonAction(
+                    label = extra.label.resolve(context),
+                    onClick = { center.completeDialog(dialog.id, actionId = extra.id) },
+                    destructive = extra.role == DialogActionRole.DESTRUCTIVE,
+                )
+            },
+        )
+    }
+}
+
+private fun SnackbarDuration.toUiKit(): com.template.uikit.component.SnackbarDuration = when (this) {
+    SnackbarDuration.SHORT -> com.template.uikit.component.SnackbarDuration.SHORT
+    SnackbarDuration.LONG -> com.template.uikit.component.SnackbarDuration.LONG
+    SnackbarDuration.INDEFINITE -> com.template.uikit.component.SnackbarDuration.INDEFINITE
+}
+
+private fun NotificationSeverity.toUiKit(): com.template.uikit.component.SnackbarSeverity = when (this) {
+    NotificationSeverity.INFO -> com.template.uikit.component.SnackbarSeverity.INFO
+    NotificationSeverity.SUCCESS -> com.template.uikit.component.SnackbarSeverity.SUCCESS
+    NotificationSeverity.WARNING -> com.template.uikit.component.SnackbarSeverity.WARNING
+    NotificationSeverity.ERROR -> com.template.uikit.component.SnackbarSeverity.ERROR
+}
+
+/**
+ * Dialog glyph by severity. Destructive and plain dialogs keep today's
+ * icon-less look; only explicit warning/error severities gain a glyph.
+ */
+private fun PendingDialog.icon(): Icons? = when {
+    destructive -> null
+    severity == NotificationSeverity.ERROR -> Icons.Error
+    severity == NotificationSeverity.WARNING -> Icons.Warning
+    severity == NotificationSeverity.SUCCESS -> Icons.CheckCircle
+    else -> null
+}

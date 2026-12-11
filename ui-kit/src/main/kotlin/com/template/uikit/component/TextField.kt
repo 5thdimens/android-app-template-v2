@@ -34,12 +34,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction as UiImeAction
 import androidx.compose.ui.text.input.KeyboardType as UiKeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -84,8 +86,14 @@ internal fun ImeAction.toMaterial(): UiImeAction = when (this) {
  * the internal [TextFieldState] owns cursor/selection/composition, external
  * changes are pushed in only when they differ (typing therefore never
  * resets the cursor), and internal edits are forwarded to [onValueChange].
- * Callers must accept forwarded edits into [value] (all in-repo consumers
- * do; rejections should be expressed as an [InputTransformation] instead).
+ *
+ * Parents must adopt forwarded edits into [value] **synchronously**
+ * (all in-repo consumers update a `StateFlow` in the callback). If a parent
+ * rejects an edit, or transforms it into a different string, the field
+ * resyncs to the authoritative [value] instead of diverging from it —
+ * but a parent that adopts asynchronously (debounce/repo round-trip)
+ * will see its late value land as an external change. Prefer expressing
+ * filtering as an [InputTransformation], which never reaches this adapter.
  */
 @Composable
 internal fun rememberSyncedTextFieldState(
@@ -97,15 +105,50 @@ internal fun rememberSyncedTextFieldState(
     val currentOnChange by rememberUpdatedState(onValueChange)
     LaunchedEffect(value) {
         if (state.text.toString() != value) {
-            state.setTextAndPlaceCursorAtEnd(value)
+            state.syncExternalValue(value)
         }
     }
     LaunchedEffect(state) {
         snapshotFlow { state.text.toString() }.collect { next ->
-            if (next != currentValue) currentOnChange(next)
+            if (next != currentValue) {
+                currentOnChange(next)
+                // Give the parent one frame to adopt the edit into [value]
+                // (a synchronous StateFlow update recomposes within it). If
+                // it rejected the edit or adopted a transformed string, the
+                // authoritative value still differs: resync rather than
+                // leaving the field showing text the parent never accepted.
+                withFrameNanos {}
+                if (state.text.toString() == next && next != currentValue) {
+                    state.syncExternalValue(currentValue)
+                }
+            }
         }
     }
     return state
+}
+
+/**
+ * Pushes an authoritative external [newValue] into this state. When the
+ * new text is a prefix-extension/removal of the current text (the common
+ * programmatic-append/clear cases) the selection is preserved (clamped)
+ * instead of being thrown to the end; unrelated replacements keep the
+ * place-cursor-at-end behavior.
+ */
+private fun TextFieldState.syncExternalValue(newValue: String) {
+    val current = text.toString()
+    if (current == newValue) return
+    if (newValue.startsWith(current) || current.startsWith(newValue)) {
+        val sel = selection
+        edit {
+            replace(0, current.length, newValue)
+            selection = TextRange(
+                sel.start.coerceIn(0, newValue.length),
+                sel.end.coerceIn(0, newValue.length),
+            )
+        }
+    } else {
+        setTextAndPlaceCursorAtEnd(newValue)
+    }
 }
 
 /** Bridges the wrapper's single IME callback to the state-based handler. */
@@ -215,11 +258,11 @@ internal fun FieldShell(
 }
 
 @Composable
-private fun FieldLabelLine(label: String) {
+private fun FieldLabelLine(label: String, enabled: Boolean = true) {
     Text(
         text = label,
         role = TextRole.LABEL_MEDIUM,
-        color = TextColor.ON_SURFACE,
+        color = if (enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
         modifier = Modifier.padding(bottom = 4.dp),
     )
 }
@@ -323,7 +366,7 @@ fun TextField(
     val leadingWidth = if (compactHorizontalPadding) 36.dp else 40.dp
 
     Column(modifier = modifier) {
-        if (label != null) FieldLabelLine(label)
+        if (label != null) FieldLabelLine(label, enabled)
         FieldShell(
             shape = shape.resolve(),
             active = active,
@@ -427,6 +470,10 @@ fun TextField(
                                 onClick = trailingIconOnClick,
                                 icon = trailingIcon,
                                 contentDescription = trailingIconContentDescription ?: "",
+                                // The affordance belongs to the field: a
+                                // disabled field's clear/visibility toggle
+                                // must not stay clickable.
+                                enabled = enabled,
                             )
                         } else {
                             Icon(
@@ -539,6 +586,7 @@ fun TextAreaField(
     supportingText: String? = null,
     isError: Boolean = false,
     enabled: Boolean = true,
+    readOnly: Boolean = false,
     minLines: Int = 3,
     maxLines: Int = 5,
     keyboardType: KeyboardType = KeyboardType.TEXT,
@@ -551,7 +599,7 @@ fun TextAreaField(
     val lengthGuard = remember(maxLength) { maxLength?.let(::rejectBeyondLength) }
     val colors = Theme.colors
     Column(modifier = modifier) {
-        if (label != null) FieldLabelLine(label)
+        if (label != null) FieldLabelLine(label, enabled)
         FieldShell(active = isFocused, isError = isError, enabled = enabled, minHeight = 96.dp) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 Box(
@@ -569,8 +617,11 @@ fun TextAreaField(
                     BasicTextField(
                         state = textFieldState,
                         enabled = enabled,
+                        readOnly = readOnly,
                         inputTransformation = lengthGuard,
-                        textStyle = Theme.typography.bodyMedium.copy(color = colors.onSurface),
+                        textStyle = Theme.typography.bodyMedium.copy(
+                            color = if (enabled) colors.onSurface else colors.onSurfaceVariant,
+                        ),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = keyboardType.toMaterial(),
                             imeAction = imeAction.toMaterial(),
@@ -658,6 +709,9 @@ fun OutlinedTextField(
                         onClick = trailingIconOnClick,
                         icon = glyph,
                         contentDescription = trailingIconContentDescription ?: "",
+                        // Same rule as [TextField]: the trailing affordance
+                        // belongs to the field and dies with it.
+                        enabled = enabled,
                     )
                 } else {
                     Icon(icon = glyph, contentDescription = trailingIconContentDescription)

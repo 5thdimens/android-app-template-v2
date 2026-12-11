@@ -16,6 +16,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.tooling.preview.Preview
 import com.template.feature.fieldsync.R
@@ -164,14 +167,17 @@ private fun SheetActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(Theme.shapes.medium)
-            .clickable(onClick = onClick),
+            .semantics(mergeDescendants = true) { role = Role.Button }
+            .clickable(role = Role.Button, onClick = onClick),
     ) {
         Row(
             modifier = Modifier.padding(spacing.md),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(spacing.md),
         ) {
-            Icon(icon = icon, contentDescription = title, tint = IconTint.ON_SURFACE)
+            // Decorative: the title text below already names the row;
+            // a content description here made TalkBack read it twice.
+            Icon(icon = icon, contentDescription = null, tint = IconTint.ON_SURFACE)
             Column(modifier = Modifier.weight(1f)) {
                 Text(text = title, role = TextRole.TITLE_MEDIUM)
                 Text(

@@ -391,6 +391,7 @@ Implemented in this repo, following §§1–3 with the Kotlin/Compose column:
 | `:core:files` | Private-storage file store (`filesDir/media`, `filesDir/survey`, `filesDir/tmp`), atomic promote, size caps, path guard |
 | `:core:persistence` | Room (`media.db`, WAL, exported schema) + DataStore camera prefs |
 | `:core:camera` | CameraX controller (domain `CameraPort`) + Compose `CameraPreview` widget |
+| `:core:notifications` | App-wide notification queue: `UiText` (Res/PluralRes/Raw) copy model, `NotificationCenter` (bounded FIFO toast/snackbar/dialog queues, configurable actions with exactly-once callbacks, suspend or fire-and-forget APIs), platform `android.widget.Toast` presenter; rendered by `:app`'s `NotificationHost`. Features depend on it as with `:core:camera`'s widget (documented DAG exception) |
 | `:data` | `MediaRepositoryImpl`: keeps Room rows and private files consistent (register/import/delete/prune) |
 | `:ui-kit` | Full Material3 design system: complete light/dark color schemes, typography + shape + spacing tokens, curated `Icons`, and opinionated wrappers for the Material3 catalog under their plain Material names (buttons/FABs/segmented, text fields, selection, chips, cards/surfaces, scaffold/top/bottom app bars, navigation bar/rail/drawer/tabs, dialogs/bottom sheet, snackbar, progress incl. expressive wavy/loading, menus/exposed dropdown, search bars, date/time pickers, carousel, pull-to-refresh, tooltips, swipe-to-dismiss), app states, Coil `Image`. Inside `:ui-kit` implementations refer to the real Material3 components via `Material*`-aliased imports. `:app`/`:feature:*` must not import Material3 or icons directly (enforced by `verifyUiKitOnly`; foundation layout APIs exempt) |
 | `:feature:media` | Home grid (Photo Picker import), CameraX screen (permission state machine), Detail/delete; MVI/UDF |
@@ -412,10 +413,14 @@ Implemented in this repo, following §§1–3 with the Kotlin/Compose column:
 ### Documented deviation
 
 Section 1 rule 3 ("features never depend on concrete `:core:*` infra") is
-relaxed for exactly one presentation widget: `:feature:media` depends on
+relaxed for presentation infrastructure only: `:feature:media` depends on
 `:core:camera` to compose `CameraPreview` (a bound `PreviewView` cannot live
-in `:ui-kit` without dragging CameraX into the design system). All capture
-operations still flow feature → ViewModel → use case → `:domain` port.
+in `:ui-kit` without dragging CameraX into the design system), and features
+depend on `:core:notifications` for the app-wide toast/snackbar/dialog queue
+(a `NotificationCenter` port; rendering stays in `:app` + `:ui-kit`). All
+capture operations still flow feature → ViewModel → use case → `:domain` port,
+and `:domain`/`:data` never reference notification types (features map
+`AppError` to `UiText`).
 
 ### Toolchain notes
 

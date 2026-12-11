@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Notifications need no permissions: toasts are plain text shown by
+         the foreground activity's host, snackbars/dialogs are in-app UI. -->
+</manifest>

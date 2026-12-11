@@ -106,6 +106,8 @@
     <string name="fs_share">Share</string>
     <string name="fs_share_unavailable">Sharing isn\'t available — field data stays on this device.</string>
     <string name="fs_delete">Delete</string>
+    <string name="fs_deleted_toast">Submission deleted.</string>
+    <string name="fs_saved_toast">Survey saved.</string>
     <string name="fs_delete_confirm_title">Delete Submission?</string>
     <string name="fs_delete_confirm_message">Remove \"%1$s\" from local Sector 4 storage? This cannot be undone.</string>
     <string name="fs_cancel">Cancel</string>

@@ -58,6 +58,7 @@ fun EmptyState(
     imageModel: Any? = null,
     imageContentDescription: String? = null,
     actionIcon: com.template.uikit.theme.Icons? = null,
+    actionEnabled: Boolean = true,
 ) {
     val spacing = LocalSpacing.current
     Column(
@@ -95,6 +96,7 @@ fun EmptyState(
                 text = actionLabel,
                 onClick = onAction,
                 icon = actionIcon,
+                enabled = actionEnabled,
                 modifier = Modifier.padding(top = spacing.lg),
             )
         }
@@ -110,6 +112,7 @@ fun ErrorCard(
     // components never hardcode user-visible copy).
     retryLabel: String,
     modifier: Modifier = Modifier,
+    retryEnabled: Boolean = true,
 ) {
     Surface(
         modifier = modifier.padding(LocalSpacing.current.md),
@@ -123,6 +126,7 @@ fun ErrorCard(
                     text = retryLabel,
                     onClick = onRetry,
                     variant = ButtonVariant.TEXT,
+                    enabled = retryEnabled,
                     modifier = Modifier.padding(top = LocalSpacing.current.sm),
                 )
             }
@@ -140,6 +144,7 @@ fun ErrorBanner(
     modifier: Modifier = Modifier,
     retryLabel: String? = null,
     onRetry: (() -> Unit)? = null,
+    retryEnabled: Boolean = true,
 ) {
     Surface(
         modifier = modifier,
@@ -156,6 +161,7 @@ fun ErrorBanner(
                     text = retryLabel,
                     onClick = onRetry,
                     variant = ButtonVariant.TEXT,
+                    enabled = retryEnabled,
                 )
             }
         }

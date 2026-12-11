@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Icons
@@ -147,7 +148,7 @@ fun CircleIconButton(
     var chain = modifier
         .size(48.dp)
         .clip(CircleShape)
-        .clickable(enabled = enabled, onClick = onClick)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
     if (testTag != null) chain = chain.testTag(testTag)
     Box(contentAlignment = Alignment.Center, modifier = chain) {
         Surface(
@@ -160,7 +161,11 @@ fun CircleIconButton(
                 Icon(
                     icon = icon,
                     contentDescription = contentDescription,
-                    tint = IconTint.ON_SURFACE,
+                    // Disabled disc keeps its fill (the caller may need the
+                    // affordance visible in layout) but the glyph drops to
+                    // the muted ink so the state reads at a glance — the
+                    // Material variants dim their glyphs the same way.
+                    tint = if (enabled) IconTint.ON_SURFACE else IconTint.ON_SURFACE_VARIANT,
                     modifier = Modifier.size(20.dp),
                 )
             }

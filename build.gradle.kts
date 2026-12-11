@@ -30,12 +30,17 @@ tasks.register("verifyModuleDag") {
         ":core:files" to setOf(":core:foundation", ":domain"),
         ":core:persistence" to setOf(":core:foundation", ":domain"),
         ":core:camera" to setOf(":core:foundation", ":domain"),
+        // Presentation infra (toast/snackbar/dialog queue): features depend
+        // on it exactly like :core:camera's preview widget — ViewModels need
+        // to raise notifications without a Context or screen-local host.
+        ":core:notifications" to setOf(":core:foundation"),
         ":data" to setOf(":core:foundation", ":domain", ":core:persistence"),
-        ":feature:media" to setOf(":core:foundation", ":domain", ":ui-kit", ":core:camera"),
-        ":feature:fieldsync" to setOf(":core:foundation", ":domain", ":ui-kit"),
+        ":feature:media" to setOf(":core:foundation", ":domain", ":ui-kit", ":core:camera", ":core:notifications"),
+        ":feature:fieldsync" to setOf(":core:foundation", ":domain", ":ui-kit", ":core:notifications"),
         ":app" to setOf(
             ":core:foundation", ":domain", ":ui-kit", ":core:permissions",
-            ":core:files", ":core:persistence", ":core:camera", ":data", ":feature:media",
+            ":core:files", ":core:persistence", ":core:camera", ":core:notifications",
+            ":data", ":feature:media",
             ":feature:fieldsync",
         ),
     )

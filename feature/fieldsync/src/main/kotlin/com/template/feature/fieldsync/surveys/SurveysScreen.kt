@@ -32,9 +32,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.template.core.notifications.LocalNotificationCenter
+import com.template.core.notifications.UiText
 import com.template.domain.survey.model.Survey
 import com.template.domain.survey.model.SurveyCategory
 import com.template.domain.survey.model.SyncStatus
@@ -42,7 +47,6 @@ import com.template.feature.fieldsync.R
 import com.template.feature.fieldsync.common.FieldsyncBottomBar
 import com.template.feature.fieldsync.common.TAB_SURVEYS
 import com.template.feature.fieldsync.common.formatListTimestamp
-import com.template.feature.fieldsync.common.surveyErrorKeyToRes
 import com.template.uikit.component.Button
 import com.template.uikit.component.Card
 import com.template.uikit.component.CardVariant
@@ -61,7 +65,6 @@ import com.template.uikit.component.Text
 import com.template.uikit.component.TextColor
 import com.template.uikit.component.TextRole
 import com.template.uikit.component.TopAppBarVariant
-import com.template.uikit.component.rememberSnackbarHostState
 import com.template.uikit.theme.Icons
 import com.template.uikit.theme.ShapeToken
 import com.template.uikit.theme.Theme
@@ -78,19 +81,9 @@ fun SurveysScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val snackbarHostState = rememberSnackbarHostState()
-    val scope = rememberCoroutineScope()
+    val notifier = LocalNotificationCenter.current
     val searchFocusRequester = remember { FocusRequester() }
-    val exportMessage = stringResource(R.string.fs_export_unavailable)
     var showAlertsSheet by rememberSaveable { mutableStateOf(false) }
-
-    val errorText = state.errorKey?.let { stringResource(surveyErrorKeyToRes(it)) }
-    LaunchedEffect(state.errorSeq) {
-        if (errorText != null) {
-            snackbarHostState.show(errorText)
-            viewModel.onErrorShown()
-        }
-    }
 
     val downloaded = state.templatesDownloaded
     Scaffold(
@@ -109,7 +102,6 @@ fun SurveysScreen(
         // the template download.
         onBack = if (downloaded) null else viewModel::onDownloadTemplates,
         backContentDescription = stringResource(R.string.fs_back),
-        snackbarHostState = snackbarHostState,
         actions = {
             CircleIconButton(
                 onClick = {
@@ -144,7 +136,9 @@ fun SurveysScreen(
             onRetry = viewModel::retry,
             onOpenNewSurvey = onOpenNewSurvey,
             onOpenDetail = onOpenDetail,
-            onExportAll = { scope.launch { snackbarHostState.show(exportMessage) } },
+            onExportAll = {
+                notifier?.snackbar(UiText.Res(R.string.fs_export_unavailable))
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
@@ -296,7 +290,8 @@ private fun SurveysContent(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
-                                .clickable(onClick = onExportAll)
+                                .semantics(mergeDescendants = true) { role = Role.Button }
+                                .clickable(role = Role.Button, onClick = onExportAll)
                                 .padding(spacing.xs),
                         ) {
                             Text(
@@ -433,7 +428,8 @@ private fun SortPill(newestFirst: Boolean, onClick: () -> Unit) {
         modifier = Modifier
             .defaultMinSize(minHeight = spacing.tileSm)
             .clip(androidx.compose.foundation.shape.CircleShape)
-            .clickable(onClick = onClick),
+            .semantics(mergeDescendants = true) { role = Role.Button }
+            .clickable(role = Role.Button, onClick = onClick),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

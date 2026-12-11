@@ -12,7 +12,13 @@ import com.template.domain.survey.usecase.ObserveSessionEmailUseCase
 import com.template.domain.survey.usecase.ObserveSurveyByIdUseCase
 import com.template.domain.survey.usecase.ObserveSurveysUseCase
 import com.template.domain.survey.usecase.SignOutUseCase
+import com.template.core.notifications.NotificationCenter
+import com.template.core.notifications.NotificationSeverity
+import com.template.core.notifications.UiText
 import com.template.domain.survey.usecase.SyncAllPendingUseCase
+import com.template.feature.fieldsync.R
+import com.template.feature.fieldsync.common.surveyErrorKeyToUiText
+import com.template.feature.fieldsync.common.toSurveyUiText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,8 +34,6 @@ data class SubmissionDetailUiState(
     val loadFailed: Boolean = false,
     val isDeleting: Boolean = false,
     val deleted: Boolean = false,
-    val errorKey: String? = null,
-    val errorSeq: Long = 0,
     /** Alerts-sheet data: signed-in email + queued submission count. */
     val sessionEmail: String = "",
     val pendingCount: Int = 0,
@@ -46,6 +50,7 @@ class SubmissionDetailViewModel(
     private val clearAllSurveys: ClearAllSurveysUseCase,
     private val signOut: SignOutUseCase,
     private val deleteSurveyPhoto: DeleteSurveyPhotoUseCase,
+    private val notifier: NotificationCenter,
 ) : ViewModel() {
 
     /** Photo refs of all currently observed surveys (clear-all cleanup). */
@@ -86,26 +91,47 @@ class SubmissionDetailViewModel(
         startObserving()
     }
 
-    fun onDeleteConfirmed() {
-        if (deleteInFlight || _state.value.isDeleting) return
+    /**
+     * Delete button: confirms via the app-wide dialog queue, then deletes.
+     * The in-flight guard covers confirm+delete, so double-taps can never
+     * stack dialogs. Success enqueues a toast before the deleted latch
+     * pops the screen — it renders on the list underneath.
+     */
+    fun onDeleteClicked() {
+        if (deleteInFlight || _state.value.isDeleting || _state.value.deleted) return
         deleteInFlight = true
         viewModelScope.launch {
             try {
-                _state.update { it.copy(isDeleting = true, errorKey = null) }
+                val confirmed = notifier.confirmDialog(
+                    title = UiText.Res(R.string.fs_delete_confirm_title),
+                    message = UiText.Res(
+                        R.string.fs_delete_confirm_message,
+                        _state.value.survey?.locationName.orEmpty(),
+                    ),
+                    confirmLabel = UiText.Res(R.string.fs_delete),
+                    dismissLabel = UiText.Res(R.string.fs_cancel),
+                    destructive = true,
+                    severity = NotificationSeverity.ERROR,
+                )
+                if (!confirmed) return@launch
+                _state.update { it.copy(isDeleting = true) }
                 when (val result = deleteSurvey(surveyId)) {
                     is Result.Success -> {
                         // The survey row is gone; its private photo goes too.
                         _state.value.survey?.photoRef?.let { deleteSurveyPhoto(it) }
+                        notifier.toast(
+                            UiText.Res(R.string.fs_deleted_toast),
+                            severity = NotificationSeverity.SUCCESS,
+                        )
                         _state.update {
                             it.copy(isDeleting = false, deleted = true)
                         }
                     }
-                    is Result.Failure -> _state.update {
-                        it.copy(
-                            isDeleting = false,
-                            errorKey = (result.error as? com.template.core.foundation.error.AppError.Business)
-                                ?.userFacingKey ?: "survey_error_generic",
-                            errorSeq = it.errorSeq + 1,
+                    is Result.Failure -> {
+                        _state.update { it.copy(isDeleting = false) }
+                        notifier.snackbar(
+                            result.error.toSurveyUiText(),
+                            severity = NotificationSeverity.ERROR,
                         )
                     }
                 }
@@ -118,9 +144,7 @@ class SubmissionDetailViewModel(
     fun onSyncAllPending() {
         viewModelScope.launch {
             if (syncAllPending() is Result.Failure) {
-                _state.update {
-                    it.copy(errorKey = "survey_error_generic", errorSeq = it.errorSeq + 1)
-                }
+                showGenericError()
             }
         }
     }
@@ -130,9 +154,7 @@ class SubmissionDetailViewModel(
         viewModelScope.launch {
             when (clearAllSurveys()) {
                 is Result.Success -> allPhotoRefs.forEach { deleteSurveyPhoto(it) }
-                is Result.Failure -> _state.update {
-                    it.copy(errorKey = "survey_error_generic", errorSeq = it.errorSeq + 1)
-                }
+                is Result.Failure -> showGenericError()
             }
         }
     }
@@ -141,8 +163,11 @@ class SubmissionDetailViewModel(
         viewModelScope.launch { signOut() }
     }
 
-    fun onErrorShown() {
-        _state.update { it.copy(errorKey = null) }
+    private fun showGenericError() {
+        notifier.snackbar(
+            surveyErrorKeyToUiText("survey_error_generic"),
+            severity = NotificationSeverity.ERROR,
+        )
     }
 
     private fun startObserving() {

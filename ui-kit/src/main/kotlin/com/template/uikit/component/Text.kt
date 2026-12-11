@@ -118,12 +118,18 @@ fun Text(
     textAlign: TextAlign? = null,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
+    tabularNums: Boolean = false,
+    italic: Boolean = false,
 ) {
+    val base = role?.toTextStyle() ?: androidx.compose.material3.LocalTextStyle.current
     MaterialText(
         text = text,
         modifier = modifier,
         color = color.resolve(),
-        style = role?.toTextStyle() ?: androidx.compose.material3.LocalTextStyle.current,
+        style = base.copy(
+            fontFeatureSettings = if (tabularNums) "tnum" else base.fontFeatureSettings,
+            fontStyle = if (italic) androidx.compose.ui.text.font.FontStyle.Italic else base.fontStyle,
+        ),
         textAlign = textAlign,
         maxLines = maxLines,
         overflow = overflow,

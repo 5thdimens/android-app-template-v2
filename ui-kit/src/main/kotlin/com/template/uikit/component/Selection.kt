@@ -180,12 +180,20 @@ fun RadioTileOption(
     val colors = Theme.colors
     val status = Theme.statusColors
     val container by animateColorAsState(
-        targetValue = if (selected) colors.surfaceVariant else status.surface3,
+        targetValue = when {
+            !enabled -> colors.surfaceVariant.copy(alpha = 0.55f)
+            selected -> colors.surfaceVariant
+            else -> status.surface3
+        },
         animationSpec = tween(Theme.motion.stateChangeMs),
         label = "radio_tile_bg",
     )
     val border by animateColorAsState(
-        targetValue = if (selected) colors.primary else Color.Transparent,
+        targetValue = when {
+            !enabled -> colors.outlineVariant.copy(alpha = 0.6f)
+            selected -> colors.primary
+            else -> Color.Transparent
+        },
         animationSpec = tween(Theme.motion.stateChangeMs),
         label = "radio_tile_border",
     )
@@ -210,7 +218,7 @@ fun RadioTileOption(
                     .fillMaxWidth()
                     .background(container)
                     .border(
-                        width = if (selected) 1.5.dp else 1.dp,
+                        width = if (selected && enabled) 1.5.dp else 1.dp,
                         color = border,
                         shape = RoundedCornerShape(14.dp),
                     )
@@ -257,12 +265,20 @@ fun CheckboxTileOption(
     val colors = Theme.colors
     val status = Theme.statusColors
     val container by animateColorAsState(
-        targetValue = if (checked) colors.surfaceVariant else status.surface3,
+        targetValue = when {
+            !enabled -> colors.surfaceVariant.copy(alpha = 0.55f)
+            checked -> colors.surfaceVariant
+            else -> status.surface3
+        },
         animationSpec = tween(Theme.motion.stateChangeMs),
         label = "checkbox_tile_bg",
     )
     val border by animateColorAsState(
-        targetValue = if (checked) colors.primary else Color.Transparent,
+        targetValue = when {
+            !enabled -> colors.outlineVariant.copy(alpha = 0.6f)
+            checked -> colors.primary
+            else -> Color.Transparent
+        },
         animationSpec = tween(Theme.motion.stateChangeMs),
         label = "checkbox_tile_border",
     )
@@ -287,7 +303,7 @@ fun CheckboxTileOption(
                     .fillMaxWidth()
                     .background(container)
                     .border(
-                        width = if (checked) 1.5.dp else 1.dp,
+                        width = if (checked && enabled) 1.5.dp else 1.dp,
                         color = border,
                         shape = RoundedCornerShape(14.dp),
                     )
@@ -345,18 +361,23 @@ fun RangeSlider(
     steps: Int = 0,
     onValueChangeFinished: (() -> Unit)? = null,
 ) {
+    // An inverted range (start > endInclusive) is a caller bug, but
+    // coercing each end independently would preserve the inversion and
+    // crash inside RangeSliderState; order the pair first.
+    val orderedStart = minOf(value.start, value.endInclusive).coerceIn(valueRange)
+    val orderedEnd = maxOf(value.start, value.endInclusive).coerceIn(valueRange)
     val rangeState = remember(valueRange, steps) {
         RangeSliderState(
-            value.start.coerceIn(valueRange),
-            value.endInclusive.coerceIn(valueRange),
+            orderedStart,
+            orderedEnd,
             steps,
             valueRange,
         )
     }
     LaunchedEffect(value, valueRange, steps) {
-        if (rangeState.startValue != value.start || rangeState.endValue != value.endInclusive) {
-            rangeState.startValue = value.start.coerceIn(valueRange)
-            rangeState.endValue = value.endInclusive.coerceIn(valueRange)
+        if (rangeState.startValue != orderedStart || rangeState.endValue != orderedEnd) {
+            rangeState.startValue = orderedStart
+            rangeState.endValue = orderedEnd
         }
     }
     MaterialRangeSlider(

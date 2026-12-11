@@ -14,6 +14,10 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
+import com.template.app.notification.NotificationHost
+import com.template.core.foundation.log.Logger
+import com.template.core.notifications.NotificationCenter
+import com.template.core.notifications.ToastPresenter
 import com.template.feature.fieldsync.GuidelinesRoute
 import com.template.feature.fieldsync.NewSurveyRoute
 import com.template.feature.fieldsync.SignInRoute
@@ -28,6 +32,8 @@ import com.template.feature.fieldsync.surveys.SurveysScreen
 import com.template.uikit.component.Text
 import com.template.uikit.theme.Theme
 import org.koin.androidx.compose.koinViewModel
+import org.koin.core.component.KoinComponent
+import org.koin.core.component.inject
 import org.koin.core.parameter.parametersOf
 
 /**
@@ -46,12 +52,29 @@ import org.koin.core.parameter.parametersOf
  * pre-auth root so system-back from Surveys exits instead of returning to
  * the sign-in form.
  */
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), KoinComponent {
+
+    // App-wide notification queue + platform toast presenter + logger,
+    // resolved lazily from the composition root (started by the
+    // Application before this activity exists).
+    private val notificationCenter: NotificationCenter by inject()
+    private val toastPresenter: ToastPresenter by inject()
+    private val notificationLogger: Logger by inject()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             Theme {
+                // App-wide notification host (toast/snackbar/dialog queue):
+                // sits ABOVE NavDisplay so messages raised by any screen's
+                // ViewModel render on the current screen and survive the
+                // navigation they may trigger (e.g. saved/deleted toasts).
+                NotificationHost(
+                    center = notificationCenter,
+                    toastPresenter = toastPresenter,
+                    logger = notificationLogger,
+                ) {
                 val backStack = rememberNavBackStack(SignInRoute)
 
                 fun push(route: NavKey) {
@@ -150,6 +173,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                 )
+                }
             }
         }
     }

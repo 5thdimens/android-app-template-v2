@@ -79,6 +79,7 @@ dependencies {
     implementation(project(":core:files"))
     implementation(project(":core:persistence"))
     implementation(project(":core:camera"))
+    implementation(project(":core:notifications"))
     implementation(project(":data"))
     implementation(project(":feature:media"))
     implementation(project(":feature:fieldsync"))

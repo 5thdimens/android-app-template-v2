@@ -19,6 +19,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -109,13 +110,19 @@ fun ExposedDropdownMenu(
 ) {
     // Saveable so an open menu survives rotation like the media dialogs.
     var expanded by rememberSaveable { mutableStateOf(false) }
+    // Disabling must not leave an interactive menu floating over a field
+    // the caller just froze (e.g. save in flight): collapse on disable —
+    // the anchor's own enabled=false does not dismiss an open popup.
+    LaunchedEffect(enabled) {
+        if (!enabled) expanded = false
+    }
     val colors = Theme.colors
     Column(modifier = modifier) {
         if (label != null) {
             Text(
                 text = label,
                 role = TextRole.LABEL_MEDIUM,
-                color = TextColor.ON_SURFACE,
+                color = if (enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
                 modifier = Modifier.padding(bottom = 4.dp),
             )
         }

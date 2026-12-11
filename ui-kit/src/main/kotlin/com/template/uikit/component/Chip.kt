@@ -137,9 +137,12 @@ fun FilterChip(
         // fill with inverse text when selected, surface-2 fill with a
         // line-2 hairline when not; label-medium at 16x9dp padding.
         Surface(
-            color = if (selected) SurfaceColor.ON_BACKGROUND else SurfaceColor.SURFACE_VARIANT,
+            // Disabled loses the selected ink-fill (and its text contrast
+            // treatment): a disabled selected chip must not read as a
+            // selected enabled one.
+            color = if (selected && enabled) SurfaceColor.ON_BACKGROUND else SurfaceColor.SURFACE_VARIANT,
             shape = com.template.uikit.theme.ShapeToken.FULL,
-            bordered = !selected,
+            bordered = !(selected && enabled),
             modifier = modifier
                 .clip(CircleShape)
                 .clickable(enabled = enabled, role = Role.Checkbox, onClick = onClick)
@@ -148,7 +151,11 @@ fun FilterChip(
             Text(
                 text = label,
                 role = TextRole.LABEL_MEDIUM,
-                color = if (selected) TextColor.INVERSE_ON_SURFACE else TextColor.ON_SURFACE,
+                color = when {
+                    selected && enabled -> TextColor.INVERSE_ON_SURFACE
+                    enabled -> TextColor.ON_SURFACE
+                    else -> TextColor.ON_SURFACE_VARIANT
+                },
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
             )
         }

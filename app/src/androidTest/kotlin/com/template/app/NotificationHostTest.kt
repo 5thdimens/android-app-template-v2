@@ -1,0 +1,239 @@
+package com.template.app
+
+import android.content.Context
+import android.view.KeyEvent
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import com.template.app.notification.NotificationHost
+import com.template.core.foundation.log.NoOpLogger
+import com.template.core.notifications.DefaultNotificationCenter
+import com.template.core.notifications.DialogActionRole
+import com.template.core.notifications.NotificationSeverity
+import com.template.core.notifications.PendingDialogAction
+import com.template.core.notifications.SnackbarAction
+import com.template.core.notifications.SnackbarDuration
+import com.template.core.notifications.ToastDuration
+import com.template.core.notifications.ToastPresenter
+import com.template.core.notifications.UiText
+import com.template.uikit.component.Text
+import com.template.uikit.theme.Theme
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+/** Records platform-toast calls instead of touching `android.widget.Toast`. */
+private class FakeToastPresenter : ToastPresenter {
+    data class Call(val text: String, val duration: ToastDuration)
+
+    val calls = mutableListOf<Call>()
+
+    override fun show(context: Context, text: String, duration: ToastDuration) {
+        calls += Call(text, duration)
+    }
+
+    override fun cancel() = Unit
+}
+
+class NotificationHostTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private fun setHost(
+        center: DefaultNotificationCenter,
+        presenter: FakeToastPresenter = FakeToastPresenter(),
+    ) {
+        composeRule.setContent {
+            Theme {
+                NotificationHost(
+                    center = center,
+                    toastPresenter = presenter,
+                    logger = NoOpLogger,
+                ) {
+                    Text(text = "host content")
+                }
+            }
+        }
+    }
+
+    private fun awaitText(text: String) {
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test
+    fun snackbar_showsMessageAndActionCallbackFiresOnce() {
+        val center = DefaultNotificationCenter()
+        var undoCalls = 0
+        center.snackbar(
+            UiText.Raw("Photo deleted"),
+            action = SnackbarAction(UiText.Raw("Undo")) { undoCalls++ },
+            duration = SnackbarDuration.INDEFINITE,
+        )
+        setHost(center)
+
+        awaitText("Photo deleted")
+        composeRule.onNodeWithText("Photo deleted").assertIsDisplayed()
+        composeRule.onNodeWithText("Undo").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            undoCalls == 1 && center.snackbars.value.isEmpty()
+        }
+        assertEquals(1, undoCalls)
+    }
+
+    @Test
+    fun snackbar_errorSeverityRenders() {
+        val center = DefaultNotificationCenter()
+        center.snackbar(
+            UiText.Raw("Save failed"),
+            duration = SnackbarDuration.INDEFINITE,
+            severity = NotificationSeverity.ERROR,
+        )
+        setHost(center)
+
+        awaitText("Save failed")
+        composeRule.onNodeWithText("Save failed").assertIsDisplayed()
+        center.dismissCurrentSnackbar()
+    }
+
+    @Test
+    fun dialog_extraActionCallbackFiresAndDialogCloses() {
+        val center = DefaultNotificationCenter()
+        var retryCalls = 0
+        var confirmCalls = 0
+        center.dialog(
+            title = UiText.Raw("Delete submission?"),
+            message = UiText.Raw("This cannot be undone."),
+            actions = listOf(
+                PendingDialogAction(
+                    label = UiText.Raw("Cancel"),
+                    role = DialogActionRole.DISMISS,
+                ),
+                PendingDialogAction(
+                    id = "retry",
+                    label = UiText.Raw("Retry"),
+                    onClick = { retryCalls++ },
+                ),
+                PendingDialogAction(
+                    label = UiText.Raw("Delete"),
+                    role = DialogActionRole.DESTRUCTIVE,
+                    onClick = { confirmCalls++ },
+                ),
+            ),
+        )
+        setHost(center)
+
+        awaitText("Delete submission?")
+        composeRule.onNodeWithText("Delete submission?").assertIsDisplayed()
+        composeRule.onNodeWithText("Retry").assertIsDisplayed()
+        composeRule.onNodeWithText("Cancel").assertIsDisplayed()
+        composeRule.onNodeWithText("Delete").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Retry").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            retryCalls == 1 && center.dialogs.value.isEmpty()
+        }
+        assertEquals(1, retryCalls)
+        assertEquals(0, confirmCalls)
+        assertTrue(
+            composeRule.onAllNodesWithText("Delete submission?")
+                .fetchSemanticsNodes().isEmpty(),
+        )
+    }
+
+    @Test
+    fun nonDismissibleDialog_survivesBackPressAndCancelButtonStillWorks() {
+        val center = DefaultNotificationCenter()
+        var dismissCalls = 0
+        center.dialog(
+            title = UiText.Raw("Working"),
+            message = UiText.Raw("Please wait."),
+            actions = listOf(
+                PendingDialogAction(
+                    label = UiText.Raw("Cancel"),
+                    role = DialogActionRole.DISMISS,
+                    onClick = { dismissCalls++ },
+                ),
+                PendingDialogAction(
+                    label = UiText.Raw("Delete"),
+                    role = DialogActionRole.DESTRUCTIVE,
+                ),
+            ),
+            dismissible = false,
+        )
+        setHost(center)
+        awaitText("Working")
+
+        // Back press must neither dismiss the dialog nor complete it.
+        InstrumentationRegistry.getInstrumentation()
+            .sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        composeRule.waitForIdle()
+        assertEquals(1, center.dialogs.value.size)
+        composeRule.onNodeWithText("Working").assertIsDisplayed()
+
+        // The explicit Cancel button must still work on a non-dismissible dialog.
+        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            dismissCalls == 1 && center.dialogs.value.isEmpty()
+        }
+    }
+
+    @Test
+    fun dialog_longExtraActionLabelsWrapAndStayClickable() {
+        val center = DefaultNotificationCenter()
+        var extraCalls = 0
+        center.dialog(
+            title = UiText.Raw("Delete submission?"),
+            message = UiText.Raw("This cannot be undone."),
+            actions = listOf(
+                PendingDialogAction(
+                    label = UiText.Raw("Cancel"),
+                    role = DialogActionRole.DISMISS,
+                ),
+                PendingDialogAction(
+                    id = "later",
+                    label = UiText.Raw("Remind me later please"),
+                    onClick = { extraCalls++ },
+                ),
+                PendingDialogAction(
+                    label = UiText.Raw("Delete this submission"),
+                    role = DialogActionRole.DESTRUCTIVE,
+                ),
+            ),
+        )
+        setHost(center)
+
+        awaitText("Delete submission?")
+        composeRule.onNodeWithText("Remind me later please").assertIsDisplayed()
+        composeRule.onNodeWithText("Delete this submission").assertIsDisplayed()
+        composeRule.onNodeWithText("Remind me later please").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            extraCalls == 1 && center.dialogs.value.isEmpty()
+        }
+    }
+
+    @Test
+    fun toast_isHandedToPlatformPresenterWithTextAndDuration() {
+        val center = DefaultNotificationCenter()
+        val presenter = FakeToastPresenter()
+        setHost(center, presenter)
+        composeRule.onNodeWithText("host content").assertIsDisplayed()
+
+        center.toast(UiText.Raw("Survey saved."), duration = ToastDuration.LONG)
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            presenter.calls.size == 1 && center.toasts.value.isEmpty()
+        }
+        assertEquals(
+            FakeToastPresenter.Call("Survey saved.", ToastDuration.LONG),
+            presenter.calls.single(),
+        )
+    }
+}

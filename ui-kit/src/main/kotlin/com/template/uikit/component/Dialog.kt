@@ -1,8 +1,11 @@
 package com.template.uikit.component
 
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet as MaterialModalBottomSheet
 import androidx.compose.material3.SheetState
@@ -14,6 +17,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.window.Dialog as MaterialDialog
+import androidx.compose.ui.window.DialogProperties
 import com.template.uikit.theme.Icons
 import com.template.uikit.theme.ShapeToken
 import com.template.uikit.theme.Theme
@@ -21,9 +25,22 @@ import com.template.uikit.theme.resolve
 import kotlinx.coroutines.launch
 
 /**
+ * One extra (neutral) button on a [ConfirmDialog], with its own callback.
+ * Rendered alongside the confirm button; typically 0–2 per dialog.
+ */
+data class DialogButtonAction(
+    val label: String,
+    val onClick: () -> Unit,
+    val destructive: Boolean = false,
+    val enabled: Boolean = true,
+)
+
+/**
  * Confirmation dialog (delete confirms, permission rationale, …). Owns
  * only presentation — all copy is caller-supplied, as before. Confirm
  * action is a text button by default, destructive-red when [destructive].
+ * [extraActions] are additional configurable buttons (each with its own
+ * callback), rendered before the confirm button.
  * Render conditionally (`if (show) ConfirmDialog(...)`) as with the
  * Material original so exit animations run on dismissal.
  */
@@ -38,18 +55,57 @@ fun ConfirmDialog(
     dismissLabel: String? = null,
     destructive: Boolean = false,
     icon: Icons? = null,
+    // For async confirms the caller keeps the dialog up and disables the
+    // buttons while in flight instead of racing a close-then-call.
+    confirmEnabled: Boolean = true,
+    dismissEnabled: Boolean = true,
+    extraActions: List<DialogButtonAction> = emptyList(),
+    // False makes the dialog non-dismissible by back press / scrim tap
+    // (in-flight work); the explicit buttons keep working either way.
+    dismissOnBackPress: Boolean = true,
+    dismissOnClickOutside: Boolean = true,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = dismissOnBackPress,
+            dismissOnClickOutside = dismissOnClickOutside,
+        ),
         modifier = modifier,
         icon = icon?.let { glyph -> { Icon(icon = glyph, contentDescription = null) } },
         title = { Text(text = title, role = null) },
         text = { Text(text = message, role = null) },
         confirmButton = {
+            // FlowRow (not Row): extra actions + confirm wrap onto a second
+            // line instead of overflowing the dialog on narrow screens.
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow {
+                extraActions.forEach { extra ->
+                    if (extra.destructive) {
+                        Button(
+                            onClick = extra.onClick,
+                            variant = ButtonVariant.TEXT,
+                            enabled = extra.enabled,
+                        ) {
+                            Text(text = extra.label, role = TextRole.LABEL_LARGE, color = TextColor.ERROR)
+                        }
+                    } else {
+                        Button(
+                            text = extra.label,
+                            onClick = extra.onClick,
+                            variant = ButtonVariant.TEXT,
+                            enabled = extra.enabled,
+                        )
+                    }
+                }
             if (destructive) {
                 // Stitch delete-confirm spec: a text button in the error
                 // colour, not a filled destructive pill.
-                Button(onClick = onConfirm, variant = ButtonVariant.TEXT) {
+                Button(
+                    onClick = onConfirm,
+                    variant = ButtonVariant.TEXT,
+                    enabled = confirmEnabled,
+                ) {
                     Text(text = confirmLabel, role = TextRole.LABEL_LARGE, color = TextColor.ERROR)
                 }
             } else {
@@ -57,7 +113,9 @@ fun ConfirmDialog(
                     text = confirmLabel,
                     onClick = onConfirm,
                     variant = ButtonVariant.TEXT,
+                    enabled = confirmEnabled,
                 )
+            }
             }
         },
         dismissButton = dismissLabel?.let { label ->
@@ -66,6 +124,7 @@ fun ConfirmDialog(
                     text = label,
                     onClick = onDismiss,
                     variant = ButtonVariant.TEXT,
+                    enabled = dismissEnabled,
                 )
             }
         },
@@ -80,9 +139,19 @@ fun ConfirmDialog(
 fun Dialog(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
+    // Set either false for a non-dismissible (in-flight) dialog: back /
+    // scrim taps then do nothing instead of cancelling the operation.
+    dismissOnBackPress: Boolean = true,
+    dismissOnClickOutside: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    MaterialDialog(onDismissRequest = onDismissRequest) {
+    MaterialDialog(
+        onDismissRequest = onDismissRequest,
+        properties = androidx.compose.ui.window.DialogProperties(
+            dismissOnBackPress = dismissOnBackPress,
+            dismissOnClickOutside = dismissOnClickOutside,
+        ),
+    ) {
         Surface(
             modifier = modifier,
             color = SurfaceColor.SURFACE_CONTAINER_HIGH,
@@ -141,12 +210,22 @@ fun ModalBottomSheet(
     state: BottomSheetState,
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
+    // False locks the sheet against swipe-to-dismiss (programmatic
+    // hide/dismiss still work) — for sheets hosting an in-flight action.
+    gesturesEnabled: Boolean = true,
+    showDragHandle: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     MaterialModalBottomSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         sheetState = state.delegate,
+        sheetGesturesEnabled = gesturesEnabled,
+        dragHandle = if (showDragHandle) {
+            { BottomSheetDefaults.DragHandle() }
+        } else {
+            null
+        },
         content = content,
     )
 }

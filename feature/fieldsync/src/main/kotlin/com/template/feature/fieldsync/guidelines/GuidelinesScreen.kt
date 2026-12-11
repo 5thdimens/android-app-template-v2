@@ -29,7 +29,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.template.feature.fieldsync.R
 import com.template.feature.fieldsync.common.FieldsyncBottomBar
 import com.template.feature.fieldsync.common.TAB_GUIDELINES
-import com.template.feature.fieldsync.common.surveyErrorKeyToRes
 import com.template.uikit.component.Card
 import com.template.uikit.component.CardVariant
 import com.template.uikit.component.CircleIconButton
@@ -43,7 +42,6 @@ import com.template.uikit.component.Text
 import com.template.uikit.component.TextColor
 import com.template.uikit.component.TextRole
 import com.template.uikit.component.TopAppBarVariant
-import com.template.uikit.component.rememberSnackbarHostState
 import com.template.uikit.theme.Icons
 import com.template.uikit.theme.ShapeToken
 import com.template.uikit.theme.Theme
@@ -56,24 +54,12 @@ fun GuidelinesScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val snackbarHostState = rememberSnackbarHostState()
     var showAlertsSheet by rememberSaveable { mutableStateOf(false) }
-
-    val errorText = state.errorKey?.let {
-        stringResource(surveyErrorKeyToRes(it))
-    }
-    LaunchedEffect(state.errorSeq) {
-        if (errorText != null) {
-            snackbarHostState.show(errorText)
-            viewModel.onErrorShown()
-        }
-    }
 
     Scaffold(
         modifier = modifier,
         title = stringResource(R.string.fs_guidelines_title),
         topAppBarVariant = TopAppBarVariant.LARGE,
-        snackbarHostState = snackbarHostState,
         actions = {
             CircleIconButton(
                 onClick = viewModel::onToggleSearch,

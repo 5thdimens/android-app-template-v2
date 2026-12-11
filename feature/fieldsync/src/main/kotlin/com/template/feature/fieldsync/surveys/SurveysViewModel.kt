@@ -3,6 +3,8 @@ package com.template.feature.fieldsync.surveys
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.template.core.foundation.result.Result
+import com.template.core.notifications.NotificationCenter
+import com.template.core.notifications.NotificationSeverity
 import com.template.domain.survey.model.Survey
 import com.template.domain.survey.model.SurveyCategory
 import com.template.domain.survey.model.SyncStatus
@@ -14,6 +16,8 @@ import com.template.domain.survey.usecase.ObserveSurveysUseCase
 import com.template.domain.survey.usecase.ObserveTemplatesDownloadedUseCase
 import com.template.domain.survey.usecase.SignOutUseCase
 import com.template.domain.survey.usecase.SyncAllPendingUseCase
+import com.template.feature.fieldsync.common.surveyErrorKeyToUiText
+import com.template.feature.fieldsync.common.toSurveyUiText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,9 +38,6 @@ data class SurveysUiState(
     val filter: SurveyFilter = SurveyFilter.ALL,
     val newestFirst: Boolean = true,
     val loadFailed: Boolean = false,
-    val errorKey: String? = null,
-    val errorSeq: Long = 0,
-    val actionMessage: String? = null,
     val sessionEmail: String = "",
 ) {
     /** Queued submissions (pending + drafts) — the alerts-sheet count. */
@@ -86,6 +87,7 @@ class SurveysViewModel(
     private val clearAllSurveys: ClearAllSurveysUseCase,
     private val signOut: SignOutUseCase,
     private val deleteSurveyPhoto: DeleteSurveyPhotoUseCase,
+    private val notifier: NotificationCenter,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SurveysUiState())
@@ -93,6 +95,9 @@ class SurveysViewModel(
 
     private var observeJob: Job? = null
     private var downloadInFlight = false
+    private var syncInFlight = false
+    private var clearInFlight = false
+    private var signOutInFlight = false
 
     init {
         startObserving()
@@ -104,7 +109,7 @@ class SurveysViewModel(
     }
 
     fun retry() {
-        _state.update { it.copy(isLoading = true, loadFailed = false, errorKey = null) }
+        _state.update { it.copy(isLoading = true, loadFailed = false) }
         startObserving()
     }
 
@@ -127,13 +132,10 @@ class SurveysViewModel(
             try {
                 when (val result = downloadTemplates()) {
                     is Result.Success -> Unit // observation picks the seeds up
-                    is Result.Failure -> _state.update {
-                        it.copy(
-                            errorKey = (result.error as? com.template.core.foundation.error.AppError.Business)
-                                ?.userFacingKey ?: "survey_error_generic",
-                            errorSeq = it.errorSeq + 1,
-                        )
-                    }
+                    is Result.Failure -> notifier.snackbar(
+                        result.error.toSurveyUiText(),
+                        severity = NotificationSeverity.ERROR,
+                    )
                 }
             } finally {
                 downloadInFlight = false
@@ -143,41 +145,55 @@ class SurveysViewModel(
 
     /** Alerts sheet: mark the queued submissions synced (observation updates the pills). */
     fun onSyncAllPending() {
+        if (syncInFlight) return
+        syncInFlight = true
         viewModelScope.launch {
-            if (syncAllPending() is Result.Failure) {
-                _state.update {
-                    it.copy(errorKey = "survey_error_generic", errorSeq = it.errorSeq + 1)
+            try {
+                if (syncAllPending() is Result.Failure) {
+                    showGenericError()
                 }
+            } finally {
+                syncInFlight = false
             }
         }
     }
 
     /** Alerts sheet: drop all surveys + the templates gate; the empty state takes over. */
     fun onClearAllSurveys() {
+        if (clearInFlight) return
+        clearInFlight = true
         viewModelScope.launch {
-            when (clearAllSurveys()) {
-                is Result.Success -> _state.value.surveys
-                    .mapNotNull { it.photoRef }
-                    .forEach { deleteSurveyPhoto(it) }
-                is Result.Failure -> _state.update {
-                    it.copy(errorKey = "survey_error_generic", errorSeq = it.errorSeq + 1)
+            try {
+                when (clearAllSurveys()) {
+                    is Result.Success -> _state.value.surveys
+                        .mapNotNull { it.photoRef }
+                        .forEach { deleteSurveyPhoto(it) }
+                    is Result.Failure -> showGenericError()
                 }
+            } finally {
+                clearInFlight = false
             }
         }
     }
 
     /** Alerts sheet sign-out; the host navigates back to Sign In. */
     fun onSignOut() {
-        viewModelScope.launch { signOut() }
+        if (signOutInFlight) return
+        signOutInFlight = true
+        viewModelScope.launch {
+            try {
+                signOut()
+            } finally {
+                signOutInFlight = false
+            }
+        }
     }
 
-    /** One-shot snackbar copy key set by transient actions (export/share stubs live in the screen; this is for VM-raised messages). */
-    fun onActionMessage(message: String?) {
-        _state.update { it.copy(actionMessage = message) }
-    }
-
-    fun onErrorShown() {
-        _state.update { it.copy(errorKey = null) }
+    private fun showGenericError() {
+        notifier.snackbar(
+            surveyErrorKeyToUiText("survey_error_generic"),
+            severity = NotificationSeverity.ERROR,
+        )
     }
 
     private fun startObserving() {

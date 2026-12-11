@@ -22,6 +22,8 @@ import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -176,50 +178,48 @@ enum class FabColor {
     PRIMARY_CONTAINER, SECONDARY_CONTAINER, TERTIARY_CONTAINER, SURFACE,
 }
 
-/** Floating action button (icon-only). */
+/**
+ * Floating action button (icon-only). Material FABs expose no `enabled`
+ * parameter, so this wrapper owns the disabled state: the click is
+ * guarded, colors drop to the M3 disabled FAB pair (onSurface 12% / 38%),
+ * and `disabled()` semantics are published.
+ */
 @Composable
 fun FloatingActionButton(
     onClick: () -> Unit,
     icon: Icons,
     contentDescription: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     size: FabSize = FabSize.DEFAULT,
     color: FabColor = FabColor.PRIMARY_CONTAINER,
 ) {
-    val (container, contentColor) = when (color) {
-        FabColor.PRIMARY_CONTAINER ->
-            Theme.colors.primaryContainer to Theme.colors.onPrimaryContainer
-
-        FabColor.SECONDARY_CONTAINER ->
-            Theme.colors.secondaryContainer to Theme.colors.onSecondaryContainer
-
-        FabColor.TERTIARY_CONTAINER ->
-            Theme.colors.tertiaryContainer to Theme.colors.onTertiaryContainer
-
-        FabColor.SURFACE ->
-            Theme.colors.surfaceContainerHigh to Theme.colors.primary
-    }
+    val (fabContainer, fabContent) = fabColors(color, enabled)
+    val fabModifier = if (enabled) modifier else modifier.semantics { disabled() }
+    val fabOnClick: () -> Unit = { if (enabled) onClick() }
+    val container = fabContainer
+    val contentColor = fabContent
     val iconContent: @Composable () -> Unit = { Icon(icon, contentDescription) }
     when (size) {
         FabSize.SMALL -> SmallFloatingActionButton(
-            onClick = onClick,
-            modifier = modifier,
+            onClick = fabOnClick,
+            modifier = fabModifier,
             containerColor = container,
             contentColor = contentColor,
             content = iconContent,
         )
 
         FabSize.DEFAULT -> MaterialFloatingActionButton(
-            onClick = onClick,
-            modifier = modifier,
+            onClick = fabOnClick,
+            modifier = fabModifier,
             containerColor = container,
             contentColor = contentColor,
             content = iconContent,
         )
 
         FabSize.LARGE -> LargeFloatingActionButton(
-            onClick = onClick,
-            modifier = modifier,
+            onClick = fabOnClick,
+            modifier = fabModifier,
             containerColor = container,
             contentColor = contentColor,
             content = iconContent,
@@ -227,17 +227,14 @@ fun FloatingActionButton(
     }
 }
 
-/** Extended (labelled) floating action button. */
+/** Resolves a [FabColor] to its container/content pair, honoring [enabled]. */
 @Composable
-fun ExtendedFloatingActionButton(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    icon: Icons? = null,
-    iconContentDescription: String? = null,
-    color: FabColor = FabColor.PRIMARY_CONTAINER,
-) {
-    val (container, contentColor) = when (color) {
+private fun fabColors(color: FabColor, enabled: Boolean): Pair<androidx.compose.ui.graphics.Color, androidx.compose.ui.graphics.Color> {
+    if (!enabled) {
+        return Theme.colors.onSurface.copy(alpha = 0.12f) to
+            Theme.colors.onSurface.copy(alpha = 0.38f)
+    }
+    return when (color) {
         FabColor.PRIMARY_CONTAINER ->
             Theme.colors.primaryContainer to Theme.colors.onPrimaryContainer
 
@@ -250,9 +247,23 @@ fun ExtendedFloatingActionButton(
         FabColor.SURFACE ->
             Theme.colors.surfaceContainerHigh to Theme.colors.primary
     }
+}
+
+/** Extended (labelled) floating action button. Disabled handling as [FloatingActionButton]. */
+@Composable
+fun ExtendedFloatingActionButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: Icons? = null,
+    iconContentDescription: String? = null,
+    color: FabColor = FabColor.PRIMARY_CONTAINER,
+) {
+    val (container, contentColor) = fabColors(color, enabled)
     MaterialExtendedFloatingActionButton(
-        onClick = onClick,
-        modifier = modifier,
+        onClick = { if (enabled) onClick() },
+        modifier = if (enabled) modifier else modifier.semantics { disabled() },
         shape = CircleShape,
         containerColor = container,
         contentColor = contentColor,

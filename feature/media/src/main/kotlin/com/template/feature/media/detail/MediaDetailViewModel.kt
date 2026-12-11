@@ -4,9 +4,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.template.core.foundation.result.Result
 import com.template.domain.media.model.MediaItem
+import com.template.core.notifications.NotificationCenter
+import com.template.core.notifications.NotificationSeverity
+import com.template.core.notifications.UiText
 import com.template.domain.media.usecase.DeleteMediaUseCase
 import com.template.domain.media.usecase.ObserveMediaByIdUseCase
-import com.template.feature.media.common.userFacingKeyOrGeneric
+import com.template.feature.media.R
+import com.template.feature.media.common.toUiText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,9 +23,6 @@ data class MediaDetailUiState(
     val isLoading: Boolean = true,
     val item: MediaItem? = null,
     val isDeleting: Boolean = false,
-    val errorKey: String? = null,
-    /** Monotonic sequence bumped on EVERY failure (see MediaHomeUiState). */
-    val errorSeq: Long = 0,
     /** True when the library observation failed (distinct from "item gone"): UI offers Retry. */
     val loadFailed: Boolean = false,
     /** Set after a successful delete; the UI pops back to the library. */
@@ -33,6 +34,7 @@ class MediaDetailViewModel(
     private val mediaId: String,
     private val observeById: ObserveMediaByIdUseCase,
     private val deleteMedia: DeleteMediaUseCase,
+    private val notifier: NotificationCenter,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(MediaDetailUiState())
@@ -53,7 +55,7 @@ class MediaDetailViewModel(
         // Keep showing retained content while retrying (isLoading would
         // blank it); only a first load shows the loading state.
         _state.update {
-            it.copy(isLoading = it.item == null, loadFailed = false, errorKey = null)
+            it.copy(isLoading = it.item == null, loadFailed = false)
         }
         startObserving()
     }
@@ -77,17 +79,24 @@ class MediaDetailViewModel(
                                 item = result.value,
                             )
                         }
-                        is Result.Failure -> _state.update {
+                        is Result.Failure -> {
                             // Same deleted latch as the success branch: a
                             // failure racing the pop must not flash a
                             // retry UI for a deleted item (retry() would
                             // no-op on the latch — a dead end).
-                            if (it.deleted) it else it.copy(
-                                isLoading = false,
-                                loadFailed = true,
-                                errorKey = result.error.userFacingKeyOrGeneric(),
-                                errorSeq = it.errorSeq + 1,
-                            )
+                            val wasDeleted = _state.value.deleted
+                            if (!wasDeleted) {
+                                _state.update {
+                                    if (it.deleted) it else it.copy(
+                                        isLoading = false,
+                                        loadFailed = true,
+                                    )
+                                }
+                                notifier.snackbar(
+                                    result.error.toUiText(),
+                                    severity = NotificationSeverity.ERROR,
+                                )
+                            }
                         }
                     }
                 }
@@ -101,19 +110,41 @@ class MediaDetailViewModel(
         }
     }
 
-    fun onDeleteConfirmed() {
-        if (deleteInFlight || _state.value.deleted) return
+    /**
+     * Delete button: confirms via the app-wide dialog queue, then deletes.
+     * The in-flight guard covers the whole confirm+delete sequence, so a
+     * double-tap can never stack two dialogs or two deletes. On success a
+     * toast is enqueued BEFORE the deleted latch flips the screen away —
+     * the queue is app-wide, so it renders on the library screen.
+     */
+    fun onDeleteClicked() {
+        if (deleteInFlight || _state.value.deleted || _state.value.isDeleting) return
         deleteInFlight = true
         viewModelScope.launch {
             try {
-                _state.update { it.copy(isDeleting = true, errorKey = null) }
+                val confirmed = notifier.confirmDialog(
+                    title = UiText.Res(R.string.media_delete_confirm_title),
+                    message = UiText.Res(R.string.media_delete_confirm_message),
+                    confirmLabel = UiText.Res(R.string.media_delete),
+                    dismissLabel = UiText.Res(R.string.media_cancel),
+                    destructive = true,
+                    severity = NotificationSeverity.ERROR,
+                )
+                if (!confirmed) return@launch
+                _state.update { it.copy(isDeleting = true) }
                 when (val result = deleteMedia(mediaId)) {
-                    is Result.Success -> _state.update { it.copy(isDeleting = false, deleted = true) }
-                    is Result.Failure -> _state.update {
-                        it.copy(
-                            isDeleting = false,
-                            errorKey = result.error.userFacingKeyOrGeneric(),
-                            errorSeq = it.errorSeq + 1,
+                    is Result.Success -> {
+                        notifier.toast(
+                            UiText.Res(R.string.media_deleted_toast),
+                            severity = NotificationSeverity.SUCCESS,
+                        )
+                        _state.update { it.copy(isDeleting = false, deleted = true) }
+                    }
+                    is Result.Failure -> {
+                        _state.update { it.copy(isDeleting = false) }
+                        notifier.snackbar(
+                            result.error.toUiText(),
+                            severity = NotificationSeverity.ERROR,
                         )
                     }
                 }
@@ -121,10 +152,6 @@ class MediaDetailViewModel(
                 deleteInFlight = false
             }
         }
-    }
-
-    fun onErrorShown() {
-        _state.update { it.copy(errorKey = null) }
     }
 
     /**
