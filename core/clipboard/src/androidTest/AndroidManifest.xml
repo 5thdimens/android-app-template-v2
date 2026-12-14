@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Hosts clipboard tests in a resumed, focused activity (Android 10+
+         only lets the focused app read the clipboard). -->
+    <application>
+        <activity
+            android:name="com.template.core.clipboard.ClipboardTestActivity"
+            android:exported="false" />
+    </application>
+</manifest>

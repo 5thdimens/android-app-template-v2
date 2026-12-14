@@ -4,6 +4,8 @@ import android.content.Context
 import com.template.core.camera.AndroidCameraController
 import com.template.core.files.AppFileStore
 import com.template.core.foundation.dispatch.DispatcherProvider
+import com.template.core.clipboard.AndroidClipboardPort
+import com.template.core.foundation.clipboard.ClipboardPort
 import com.template.core.foundation.log.Logger
 import com.template.core.foundation.time.Clock
 import com.template.core.notifications.AndroidToastPresenter
@@ -75,6 +77,10 @@ fun appModule(appContext: Context) = module {
     // survive navigation/rotation with their screens.
     single<ToastPresenter> { AndroidToastPresenter() }
     single<NotificationCenter> { DefaultNotificationCenter(get()) }
+
+    // Clipboard (:core:clipboard): platform ClipboardManager behind the
+    // foundation port; ViewModels inject ClipboardPort, never a Context.
+    single<ClipboardPort> { AndroidClipboardPort(appContext) }
 
     // Permissions (:core:permissions)
     single<PermissionPort> { AndroidPermissionPort(appContext, get()) }

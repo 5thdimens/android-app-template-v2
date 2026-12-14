@@ -34,12 +34,13 @@ tasks.register("verifyModuleDag") {
         // on it exactly like :core:camera's preview widget — ViewModels need
         // to raise notifications without a Context or screen-local host.
         ":core:notifications" to setOf(":core:foundation"),
+        ":core:clipboard" to setOf(":core:foundation"),
         ":data" to setOf(":core:foundation", ":domain", ":core:persistence"),
-        ":feature:media" to setOf(":core:foundation", ":domain", ":ui-kit", ":core:camera", ":core:notifications"),
-        ":feature:fieldsync" to setOf(":core:foundation", ":domain", ":ui-kit", ":core:notifications"),
+        ":feature:media" to setOf(":core:foundation", ":domain", ":ui-kit", ":core:camera", ":core:notifications", ":core:clipboard"),
+        ":feature:fieldsync" to setOf(":core:foundation", ":domain", ":ui-kit", ":core:notifications", ":core:clipboard"),
         ":app" to setOf(
             ":core:foundation", ":domain", ":ui-kit", ":core:permissions",
-            ":core:files", ":core:persistence", ":core:camera", ":core:notifications",
+            ":core:files", ":core:persistence", ":core:camera", ":core:notifications", ":core:clipboard",
             ":data", ":feature:media",
             ":feature:fieldsync",
         ),

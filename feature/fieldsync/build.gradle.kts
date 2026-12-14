@@ -41,6 +41,7 @@ dependencies {
     implementation(project(":domain"))
     implementation(project(":ui-kit"))
     implementation(project(":core:notifications"))
+    implementation(project(":core:clipboard"))
 
     // Compose UI types come transitively (api) from :ui-kit — the single
     // component funnel enforced by verifyUiKitOnly. No direct material3/ui/icons here.

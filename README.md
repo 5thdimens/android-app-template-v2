@@ -26,6 +26,7 @@ concurrency, lifecycle, release hardening).
 | `:core:persistence` | Room DB + DataStore camera preferences |
 | `:core:camera` | CameraX controller + Compose `CameraPreview` widget |
 | `:core:notifications` | App-wide toast/snackbar/dialog queue (`NotificationCenter`, `UiText` copy model, platform-Toast presenter); rendered by `:app`'s `NotificationHost` above NavDisplay |
+| `:core:clipboard` | Platform clipboard behind the foundation `ClipboardPort` (copy/get/has/clear plain text, never throws) |
 | `:app` | Composition root (Koin), Navigation3 host, release signing/R8 |
 
 Dependency rules are enforced mechanically:
