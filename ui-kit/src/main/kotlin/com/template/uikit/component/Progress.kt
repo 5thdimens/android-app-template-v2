@@ -3,6 +3,7 @@ package com.template.uikit.component
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.material3.CircularProgressIndicator as MaterialCircularProgressIndicator
 import androidx.compose.material3.CircularWavyProgressIndicator as MaterialCircularWavyProgressIndicator
 import androidx.compose.material3.ContainedLoadingIndicator as MaterialContainedLoadingIndicator
@@ -12,22 +13,42 @@ import androidx.compose.material3.LinearWavyProgressIndicator as MaterialLinearW
 import androidx.compose.material3.LoadingIndicator as MaterialLoadingIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import com.template.uikit.theme.Theme
 
 /**
  * Circular progress. [progress] in 0f..1f = determinate; `null` =
- * indeterminate (the common loading case).
+ * indeterminate (the common loading case). [color]/[strokeWidth]
+ * default to the Material defaults, as does a `null` [trackColor]
+ * (the per-mode Material track colour), preserving every existing
+ * call site; design-system callers (e.g. `LoadingOverlay`) pass
+ * Breeze tokens to pin the Stitch spinner track.
  */
 @Composable
 fun CircularProgressIndicator(
     modifier: Modifier = Modifier,
     progress: Float? = null,
+    color: Color = ProgressIndicatorDefaults.circularColor,
+    trackColor: Color? = null,
+    strokeWidth: Dp = ProgressIndicatorDefaults.CircularStrokeWidth,
 ) {
     if (progress != null) {
-        MaterialCircularProgressIndicator(progress = { progress }, modifier = modifier)
+        MaterialCircularProgressIndicator(
+            progress = { progress },
+            modifier = modifier,
+            color = color,
+            trackColor = trackColor ?: ProgressIndicatorDefaults.circularDeterminateTrackColor,
+            strokeWidth = strokeWidth,
+        )
     } else {
-        MaterialCircularProgressIndicator(modifier = modifier)
+        MaterialCircularProgressIndicator(
+            modifier = modifier,
+            color = color,
+            trackColor = trackColor ?: ProgressIndicatorDefaults.circularIndeterminateTrackColor,
+            strokeWidth = strokeWidth,
+        )
     }
 }
 

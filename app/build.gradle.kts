@@ -81,6 +81,8 @@ dependencies {
     implementation(project(":core:camera"))
     implementation(project(":core:notifications"))
     implementation(project(":core:clipboard"))
+    implementation(project(":core:network"))
+    implementation(project(":core:location"))
     implementation(project(":data"))
     implementation(project(":feature:media"))
     implementation(project(":feature:fieldsync"))

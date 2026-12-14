@@ -66,6 +66,11 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.filled.WbSunny
+// Connectivity / GPS status glyphs (extended set, Connectivity.kt widgets).
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
@@ -162,6 +167,10 @@ enum class Icons(
     Logout(MaterialIcons.AutoMirrored.Filled.Logout),
     // Outlined variants used inside form fields / compliance rows (stitch
     // `calendar_today`, `check_circle`, `schedule` are outlined glyphs).
+    Wifi(MaterialIcons.Filled.Wifi),
+    WifiOff(MaterialIcons.Filled.WifiOff),
+    GpsFixed(MaterialIcons.Filled.GpsFixed),
+    LocationOff(MaterialIcons.Filled.LocationOff),
     CalendarToday(MaterialIcons.Outlined.CalendarToday),
     CheckCircleOutlined(MaterialIcons.Outlined.CheckCircleOutline),
     ScheduleOutlined(MaterialIcons.Outlined.Schedule),

@@ -13,6 +13,8 @@ import com.template.core.notifications.DefaultNotificationCenter
 import com.template.core.notifications.NotificationCenter
 import com.template.core.notifications.ToastPresenter
 import com.template.core.permissions.AndroidPermissionPort
+import com.template.core.network.AndroidNetworkPort
+import com.template.core.location.AndroidLocationPort
 import com.template.core.persistence.camera.CameraPreferencesDataSource
 import com.template.core.persistence.media.MediaDatabase
 import com.template.data.media.MediaRepositoryImpl
@@ -29,6 +31,11 @@ import com.template.domain.media.usecase.ImportPickedImageUseCase
 import com.template.domain.media.usecase.ObserveMediaByIdUseCase
 import com.template.domain.media.usecase.ObserveMediaLibraryUseCase
 import com.template.domain.permission.port.PermissionPort
+import com.template.domain.network.port.NetworkPort
+import com.template.domain.network.usecase.ObserveNetworkUseCase
+import com.template.domain.location.port.LocationPort
+import com.template.domain.location.usecase.GetCurrentLocationUseCase
+import com.template.domain.location.usecase.ObserveLocationUpdatesUseCase
 import com.template.domain.survey.port.SessionPort
 import com.template.domain.survey.port.SurveyRepositoryPort
 import com.template.domain.survey.usecase.ClearAllSurveysUseCase
@@ -85,6 +92,12 @@ fun appModule(appContext: Context) = module {
     // Permissions (:core:permissions)
     single<PermissionPort> { AndroidPermissionPort(appContext, get()) }
 
+    // Network + foreground GPS (:core:network / :core:location): platform
+    // ConnectivityManager/LocationManager behind domain ports; ViewModels
+    // inject the ports/use cases, never a Context.
+    single<NetworkPort> { AndroidNetworkPort(appContext, get(), get()) }
+    single<LocationPort> { AndroidLocationPort(appContext, get(), get(), get()) }
+
     // Private file store (:core:files)
     single<FileStorePort> { AppFileStore(appContext, get(), get(), get()) }
 
@@ -111,6 +124,9 @@ fun appModule(appContext: Context) = module {
 
     // Use cases (:domain)
     single { EnsureCameraPermissionUseCase(get()) }
+    single { ObserveNetworkUseCase(get()) }
+    single { GetCurrentLocationUseCase(get()) }
+    single { ObserveLocationUpdatesUseCase(get()) }
     single { CapturePhotoUseCase(get(), get(), get(), get(), get()) }
     single { UpdateCameraConfigUseCase(get(), get(), get()) }
     single { ImportPickedImageUseCase(get(), get()) }

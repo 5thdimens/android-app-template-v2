@@ -35,12 +35,18 @@ tasks.register("verifyModuleDag") {
         // to raise notifications without a Context or screen-local host.
         ":core:notifications" to setOf(":core:foundation"),
         ":core:clipboard" to setOf(":core:foundation"),
+        // Device-state infra behind domain ports (like :core:permissions):
+        // features/ViewModels observe Flow state, never ConnectivityManager/
+        // LocationManager or a Context.
+        ":core:network" to setOf(":core:foundation", ":domain"),
+        ":core:location" to setOf(":core:foundation", ":domain"),
         ":data" to setOf(":core:foundation", ":domain", ":core:persistence"),
         ":feature:media" to setOf(":core:foundation", ":domain", ":ui-kit", ":core:camera", ":core:notifications", ":core:clipboard"),
         ":feature:fieldsync" to setOf(":core:foundation", ":domain", ":ui-kit", ":core:notifications", ":core:clipboard"),
         ":app" to setOf(
             ":core:foundation", ":domain", ":ui-kit", ":core:permissions",
             ":core:files", ":core:persistence", ":core:camera", ":core:notifications", ":core:clipboard",
+            ":core:network", ":core:location",
             ":data", ":feature:media",
             ":feature:fieldsync",
         ),
@@ -51,19 +57,37 @@ tasks.register("verifyModuleDag") {
     doLast {
         // Single- or double-quoted project("...") / project('...') forms.
         val projectDep = Regex("""project\(\s*["']([^"']+)["']\s*\)""")
+        // Configuration keyword classifying each edge. Test edges may use
+        // the main allowlist plus the documented test-only allowlist;
+        // main edges may NOT use the test-only allowlist (previously the
+        // two sets were merged for every edge, so promoting a test-only
+        // edge like :data -> :core:files into `implementation` passed
+        // silently — a false green in the DAG gate).
+        val configuration = Regex(
+            """\b(androidTestImplementation|testImplementation|implementation|api|compileOnly|runtimeOnly|ksp|kapt)\b"""
+        )
         val violations = mutableListOf<String>()
         for ((module, allowed) in allowedMain) {
             val buildFile = file(module.removePrefix(":").replace(':', '/') + "/build.gradle.kts")
             check(buildFile.exists()) { "Missing build file for $module: $buildFile" }
-            // Strip // line comments first so a commented-out dependency
-            // cannot false-positive (or mask the shape of real edges).
-            val uncommented = buildFile.readLines().joinToString("\n") { line ->
-                line.substringBefore("//")
+            val mainDeps = mutableSetOf<String>()
+            val testDeps = mutableSetOf<String>()
+            for (rawLine in buildFile.readLines()) {
+                // Strip // line comments first so a commented-out
+                // dependency cannot false-positive (or mask real edges).
+                val line = rawLine.substringBefore("//")
+                val config = configuration.find(line)?.groupValues?.get(1)
+                val isTestEdge = config == "testImplementation" || config == "androidTestImplementation"
+                for (match in projectDep.findAll(line)) {
+                    (if (isTestEdge) testDeps else mainDeps) += match.groupValues[1]
+                }
             }
-            val deps = projectDep.findAll(uncommented).map { it.groupValues[1] }.toSet()
-            val permitted = allowed + (allowedTestOnly[module] ?: emptySet())
-            for (dep in deps - permitted) {
+            for (dep in mainDeps - allowed) {
                 violations += "$module -> $dep (not in DAG allowlist)"
+            }
+            val permittedTest = allowed + (allowedTestOnly[module] ?: emptySet())
+            for (dep in testDeps - permittedTest) {
+                violations += "$module -> $dep (test-only edge not in DAG allowlist)"
             }
         }
         check(violations.isEmpty()) {

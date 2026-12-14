@@ -36,6 +36,79 @@ class FakePermissionPort(initial: PermissionState = PermissionState.NotDetermine
     }
 }
 
+class FakeNetworkPort(
+    initial: com.template.domain.network.model.NetworkState =
+        com.template.domain.network.model.NetworkState.OFFLINE,
+) : com.template.domain.network.port.NetworkPort {
+    private val _state = MutableStateFlow(initial)
+
+    /** When set, [state] throws on collection (failure injection). */
+    var stateThrowable: Throwable? = null
+
+    var openSettingsCalls = 0
+
+    override val state: Flow<com.template.domain.network.model.NetworkState>
+        get() = stateThrowable?.let { flow { throw it } } ?: _state
+
+    override suspend fun current(): com.template.domain.network.model.NetworkState = _state.value
+
+    override fun openNetworkSettings() {
+        openSettingsCalls++
+    }
+
+    fun set(state: com.template.domain.network.model.NetworkState) {
+        _state.value = state
+    }
+}
+
+open class FakeLocationPort : com.template.domain.location.port.LocationPort {
+
+    var enabled = true
+
+    var currentResult: AppResult<com.template.domain.location.model.LocationFix> = Result.Success(
+        com.template.domain.location.model.LocationFix(
+            latitude = 37.7749,
+            longitude = -122.4194,
+            accuracyMeters = 8f,
+            capturedAtMillis = 1_700_000_000_000L,
+            provider = "gps",
+        ),
+    )
+
+    /** When set, [current] throws this instead of returning. */
+    var currentThrowable: Throwable? = null
+
+    /** When set, [updates] returns this flow instead of the default. */
+    var updatesOverride: Flow<AppResult<com.template.domain.location.model.LocationFix>>? = null
+
+    var lastRequest: com.template.domain.location.model.LocationRequest? = null
+    var openSettingsCalls = 0
+
+    override suspend fun isEnabled(): Boolean = enabled
+
+    override suspend fun current(
+        request: com.template.domain.location.model.LocationRequest,
+    ): AppResult<com.template.domain.location.model.LocationFix> {
+        lastRequest = request
+        currentThrowable?.let { throw it }
+        return currentResult
+    }
+
+    override fun updates(
+        request: com.template.domain.location.model.LocationRequest,
+    ): Flow<AppResult<com.template.domain.location.model.LocationFix>> {
+        lastRequest = request
+        return updatesOverride ?: flow { emit(currentResult) }
+    }
+
+    override suspend fun lastKnown(): AppResult<com.template.domain.location.model.LocationFix> =
+        currentResult
+
+    override fun openLocationSettings() {
+        openSettingsCalls++
+    }
+}
+
 class FakeCameraPort : CameraPort {
     private val _state = MutableStateFlow<CameraState>(CameraState.Unbound)
     override val state: Flow<CameraState> = _state

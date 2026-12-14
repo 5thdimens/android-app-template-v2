@@ -27,6 +27,8 @@ concurrency, lifecycle, release hardening).
 | `:core:camera` | CameraX controller + Compose `CameraPreview` widget |
 | `:core:notifications` | App-wide toast/snackbar/dialog queue (`NotificationCenter`, `UiText` copy model, platform-Toast presenter); rendered by `:app`'s `NotificationHost` above NavDisplay |
 | `:core:clipboard` | Platform clipboard behind the foundation `ClipboardPort` (copy/get/has/clear plain text, never throws) |
+| `:core:network` | Connectivity observation (`ConnectivityManager` default-network callbacks) behind the domain `NetworkPort` — online/validated/metered/transport as a `Flow`; no `INTERNET` permission, no HTTP client |
+| `:core:location` | Foreground GPS/location (`LocationManager`, platform only — no Play Services) behind the domain `LocationPort`: one-shot fix, update stream, last-known, typed `AppResult` failures |
 | `:app` | Composition root (Koin), Navigation3 host, release signing/R8 |
 
 Dependency rules are enforced mechanically:
@@ -92,6 +94,39 @@ raise notifications outside a ViewModel (e.g. the camera permission
 rationale, whose launcher lives in the screen) can read
 `LocalNotificationCenter.current` instead.
 
+## Network & GPS
+
+Inject the domain ports/use cases — ViewModels never see a `Context`,
+`ConnectivityManager`, or `LocationManager`:
+
+```kotlin
+// Connectivity: react to offline / captive-portal / metered states.
+observeNetwork().collect { state ->
+    // state.isOnline (connected + validated), state.isMetered, state.transport
+}
+
+// One-shot GPS fix (typed failures: permission denied, provider off, timeout).
+// Each feature maps AppError -> UiText its own way (media: error.toUiText(),
+// fieldsync: error.toSurveyUiText()); both map the location_* keys above.
+when (val result = getCurrentLocation(LocationRequest.HIGH_ACCURACY)) {
+    is Result.Success -> fixToForm(result.value) // latitude/longitude/accuracy…
+    is Result.Failure -> notifier.snackbar(result.error.toSurveyUiText(), NotificationSeverity.ERROR)
+}
+
+// Live updates: collecting starts OS updates, cancelling stops them.
+observeLocationUpdates(LocationRequest.BALANCED).collect { … }
+```
+
+Notes: an app cannot toggle Wi-Fi/data/GPS radios (Android 10+) — the
+ports offer system-Settings deep-links (`openNetworkSettings()` /
+`openLocationSettings()`) instead. Location permission *status* flows
+through `PermissionPort` (`AppPermission.LOCATION_FINE`/`LOCATION_COARSE`);
+the system dialog + rationale stay in feature UI (like Camera). UI
+widgets: `NetworkStatusBanner` (hidden while online) and
+`LocationStatusCard` in `:ui-kit`, fed by display models mapped from the
+domain states. GPS is foreground-only and never persisted or transmitted
+by `:core:location`.
+
 ## Build & test
 
 Requires JDK 17 (the pure-JVM modules auto-provision it via toolchain
@@ -103,6 +138,8 @@ resolution; Android modules compile with the host JDK ≥17).
 ./gradlew :core:files:connectedDebugAndroidTest             \
           :core:persistence:connectedDebugAndroidTest        \
           :data:connectedDebugAndroidTest                    \
+          :core:network:connectedDebugAndroidTest            \
+          :core:location:connectedDebugAndroidTest           \
           :feature:media:connectedDebugAndroidTest           \
           :app:connectedDebugAndroidTest                     # on device/emulator
 ```
@@ -149,7 +186,11 @@ build on a real device after touching them.
 - Files only under `filesDir` (`media/` permanent library, `survey/` survey photos, `tmp/` in-progress);
   the file store canonical-path-guards every ref.
 - No `MediaStore`, external storage, `FileProvider`, share intents, or
-  storage/media permissions — CAMERA is the only app permission.
+  storage/media permissions. Runtime permissions are CAMERA and foreground
+  location (`ACCESS_FINE/COARSE_LOCATION`, `:core:location` — requested by
+  feature UI, never background location); `ACCESS_NETWORK_STATE` is the
+  normal (install-time) permission behind `:core:network` connectivity
+  observation. There is no `INTERNET` permission and no HTTP client.
 - `allowBackup="false"` plus backup/data-extraction rules excluding every
   domain: photos, DB and preferences never leave the sandbox, including
   device-to-device transfer.

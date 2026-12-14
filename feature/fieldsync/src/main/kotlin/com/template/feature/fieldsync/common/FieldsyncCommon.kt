@@ -57,12 +57,29 @@ fun surveyErrorKeyToRes(key: String?): Int = when (key) {
     "survey_error_gps" -> R.string.fs_error_gps
     "survey_error_photo_failed" -> R.string.fs_error_photo_failed
     "survey_error_photo_launch" -> R.string.fs_error_photo_launch
+    "location_error_permission_denied" -> R.string.fs_error_location_permission_denied
+    "location_error_provider_off" -> R.string.fs_error_location_provider_off
+    "location_error_no_fix" -> R.string.fs_error_location_no_fix
+    "location_error_timeout" -> R.string.fs_error_location_timeout
     else -> R.string.fs_error_generic
 }
 
-/** Error → localisable notification copy (business key, else generic). */
-fun AppError.toSurveyUiText(): UiText =
-    UiText.Res(surveyErrorKeyToRes((this as? AppError.Business)?.userFacingKey))
+/**
+ * Error → localisable notification copy (business key, else generic).
+ * The location timeout is an `AppError.Network` (no userFacingKey), so it
+ * is matched by code here — mirroring the media slice's mapping.
+ */
+fun AppError.toSurveyUiText(): UiText {
+    val key = (this as? AppError.Business)?.userFacingKey
+        ?: when (
+            (this as? AppError.System)?.code
+                ?: (this as? AppError.Network)?.code
+        ) {
+            "ERR_LOCATION_TIMEOUT" -> "location_error_timeout"
+            else -> null
+        }
+    return UiText.Res(surveyErrorKeyToRes(key))
+}
 
 /** User-facing key → notification copy, for failures raised as bare keys. */
 fun surveyErrorKeyToUiText(key: String?): UiText = UiText.Res(surveyErrorKeyToRes(key))

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Connectivity *observation* only (default-network state/capabilities).
+         Deliberately NO android.permission.INTERNET: this module sends and
+         receives nothing; a future HTTP client would declare it separately. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+</manifest>

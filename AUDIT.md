@@ -1574,3 +1574,122 @@ slot now follows the Stitch "No Surveys Yet" spec (240x128,
 object-cover, object-top) instead of center-cropping the portrait asset
 in half (`EmptyStateTest`, screenshot-verified).
 
+## Eighteenth-pass audit — Dec 14, 2026 (network/location slice hardening)
+
+Deep audit of the uncommitted `:core:network` / `:core:location` slice
+(ports, use cases, ui-kit `Connectivity`/`LoadingOverlay`, and the new
+`LOCATION_FINE`/`COARSE` permission entries), fixing everything found.
+Scope decision with the maintainer: harden the infrastructure only — no
+feature wiring (same pattern as `:core:clipboard`).
+
+### P1 — fixed
+
+1. **Malformed platform fixes could crash/hang**
+   (`AndroidLocationPort`): `Location.toDomainFix()` fed `LocationFix`'s
+   `require()` checks, so a NaN/out-of-range emulator or mock fix threw
+   inside main-looper callbacks (updates listener, API 30+ resume,
+   `lastKnownFix`). Fixes are now sanitized at the boundary
+   (`toDomainFixOrNull`): invalid coordinates reject the fix, non-finite
+   optionals drop to null. Device tests cover NaN coords, out-of-range,
+   NaN accuracy / negative speed.
+2. **One-shot fetches never fell back**: providers were tried sequentially
+   and the first (GPS) ate the whole timeout indoors. `current()` now
+   *races* all candidate providers (`select` over asyncs; first valid fix
+   wins, losers cancelled via scope — legacy listeners removed, API 30+
+   `CancellationSignal` honoured). Legacy `onProviderDisabled` completes
+   null immediately instead of hanging to budget; malformed legacy fixes
+   keep waiting for a valid one.
+3. **Coarse-only grants mishandled**: without FINE permission the GPS
+   provider is no longer a candidate (it threw `SecurityException` →
+   misleading terminal permission-denied in `updates()` with no network
+   fallback). `updates()` additionally fails over to the next candidate
+   when the active provider is disabled mid-stream and re-registers on
+   re-enable, staying open for recovery instead of dying on first loss.
+4. **`updates()` seed race + stale seed**: the cached seed is now sent
+   only if no live fix beat it (atomic flag + monotonic timestamp guard
+   dropping out-of-order fixes) and only when ≤5 min old. Future-dated
+   fixes are never "fresh" for the one-shot cache shortcut.
+5. **Permission rationale cross-talk**: `AndroidPermissionPort` kept one
+   shared `lastKnownRationale` for all permissions — harmless when CAMERA
+   was alone, wrong once LOCATION_FINE/COARSE joined (one permission's
+   permanent-denial verdict leaked into another's no-Activity query, the
+   pass-8 bug class). Verdicts are now stored per permission.
+6. **FINE/COARSE group semantics**: a LOCATION_FINE query is satisfied by
+   an approximate COARSE grant (Android 12+), matching the location
+   port's any-of acceptance; LOCATION_COARSE stays exact. Proven on
+   device with a simulated-permissions `ContextWrapper` (AGP installs
+   test targets with `-g`, so real grants cannot express
+   approximate-only, and revoking can kill the host process).
+
+### P2 — fixed
+
+- **Retry in the new observe use cases**: `ObserveNetworkUseCase` /
+  `ObserveLocationUpdatesUseCase` now retry transient throws with the
+  repo's per-collection reset-on-emission backoff (3 attempts) before
+  degrading; terminal typed failures arriving as values (permission/
+  provider) still pass through unretried. `AndroidNetworkPort` closes
+  exceptionally on registration failure (after the OFFLINE snapshot) so
+  the retry can actually resubscribe. Recovery tests added in
+  `:domain` (throw-once-then-emit fakes).
+- **Port convention conformance**: both new ports now take
+  `DispatcherProvider`/`Clock`/`Logger` (defaults matching
+  `AppFileStore`/`AndroidPermissionPort` precedent; wired via `get()`
+  in `AppModules`). No more direct `System.currentTimeMillis()`; network
+  snapshots run on IO in `current()`; registration/snapshot failures are
+  logged sanitized.
+- **Location error copy**: strings added in both features
+  (`media_error_location_*`, `fs_error_location_*`) and both mappers now
+  map the three `location_error_*` keys plus `ERR_LOCATION_TIMEOUT` by
+  code (it is an `AppError.Network`, which carries no `userFacingKey` —
+  media's `userFacingKeyOrGeneric` now checks System *and* Network
+  codes; fieldsync's `toSurveyUiText` likewise). Stale KDoc claiming
+  API 30+ fixes "cannot be cancelled" corrected (they cancel via
+  `CancellationSignal`); README snippet now names a real mapper.
+- **`verifyModuleDag` false green**: test-only and main edges were merged
+  into one allowlist, so promoting `:data`'s test-only `:core:files`
+  edge into `implementation` passed silently. Edges are now classified
+  per line by configuration keyword; proven red by temporarily promoting
+  the edge (violation reported), then reverted.
+- **Transport mapping**: VPN is reported before the underlying physical
+  transport (a tunneled default network previously masqueraded as plain
+  Wi-Fi/cellular); unused `core-ktx` dropped from `:core:network`.
+
+### P3 — fixed
+
+- `NetworkStatusBanner`: NO_INTERNET now shows the Wi-Fi-off glyph (was
+  a healthy-signal glyph); `message` is optional (online callers have
+  none to pass).
+- `LocationStatusCard`: actions auto-disable while Loading (double-fetch
+  guard); spinner sized 24dp (was default-size in a pointless Row);
+  KDoc states supportingText carries the explanation for text-less
+  states.
+- `LoadingOverlay`: content stays out of the a11y tree until the exit
+  fade actually completes (frame-clock measured, matching the touch
+  block window — a wall-clock `delay` would race the animation under
+  the manual test clock); KDoc documents that Back is not consumed.
+
+### Verification (SM-A015F, API 31, all XML-counted)
+
+Baseline (pre-fix): `verifyModuleDag`/`verifyUiKitOnly` OK, JVM suites
+green. Post-fix: `verifyModuleDag` red→green proof as above;
+`lintDebug` clean (all modules); JVM suites **147/147** (pass-17's 134 +
+the network/location suite's 11 + 2 new retry tests);
+`:app:assembleDebug` + signed `:app:assembleRelease` (R8) succeed.
+Connected: `:core:permissions` 1/1 (new suite), `:core:network` 2/2,
+`:core:location` 7/7 (incl. 2 new malformed-fix tests), `:ui-kit`
+**58/58** (incl. new Connectivity/LoadingOverlay cases), `:feature:
+fieldsync` 4/4, `:feature:media` 1/1, `:app` 10/10. The FieldSync E2E
+failed twice at the sign-in wait (the recorded Samsung overlay flake —
+passes 11/17) while manual sign-in on the same build worked; green on
+the third attempt and in the final full `:app` run. Merged release
+manifest (`aapt dump permissions`): CAMERA + ACCESS_FINE/COARSE_LOCATION
++ ACCESS_NETWORK_STATE (+ auto-added dynamic-receiver) only — no
+INTERNET, no background location. Logcat crash buffer: zero
+`com.template.app` entries. One gradle daemon died mid-verification
+under host memory pressure; immediate retry green, no code change.
+
+Deferred (unchanged): feature wiring of network/GPS (maintainer
+decision this pass), API 26–29 legacy location path is compile-only on
+this API 31 device, corrupt-DB index rebuild, HEIC API 26–27, `:ui-kit`
+snapshot tests.
+

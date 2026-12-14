@@ -1,18 +1,45 @@
 package com.template.uikit.component
 
+import android.os.Build
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Theme
 import com.template.uikit.theme.LocalSpacing
@@ -43,6 +70,210 @@ fun LoadingState(modifier: Modifier = Modifier, message: String? = null) {
                 modifier = Modifier.padding(top = LocalSpacing.current.md),
                 textAlign = TextAlign.Center,
             )
+        }
+    }
+}
+
+/**
+ * Blocking loading overlay over live content (Stitch "Syncing Loading",
+ * FieldSync project 9404398787114819956): translucent background scrim
+ * with a centred surface card — 44dp spinner ring (primary arc on the
+ * primary-soft track), `title-lg` heading and optional `body-sm`
+ * message. Unlike [LoadingState] it does not replace the content:
+ * the content is the [content] slot, drawn blurred beneath the
+ * scrim while [visible] holds (the card stays centred on screen).
+ *
+ * [visible] is the single visibility switch: when false the overlay
+ * leaves the semantics tree, stops consuming touches, and the
+ * content's semantics and sharpness return. Enter/exit are plain
+ * fades plus an animated blur radius on the Breeze motion tokens
+ * (`surfaceEnter` 220ms / `surfaceExit` 150ms); input stays blocked
+ * during the exit fade. Copy is caller-supplied and localised, as
+ * with every ui-kit state component.
+ *
+ * The Stitch backdrop blurs the content beneath (`backdrop-blur-sm`,
+ * 4px). Compose can only blur a composable's own rendering — never
+ * siblings drawn behind it — so [content] lives inside this
+ * component and takes the blur. `Modifier.blur` needs API 31+
+ * (minSdk 26); below that the overlay degrades to the 35% scrim
+ * alone. While visible — and until the exit fade completes — [content]
+ * is also removed from the accessibility tree (Stitch `aria-hidden` on
+ * the background), matching the touch block that also outlives [visible]
+ * by the exit duration. Back presses are *not* consumed: callers that
+ * must trap Back while loading add their own `BackHandler`.
+ */
+@Composable
+fun LoadingOverlay(
+    visible: Boolean,
+    title: String,
+    message: String? = null,
+    modifier: Modifier = Modifier,
+    progress: Float? = null,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val spacing = Theme.spacing
+    val motion = Theme.motion
+    // Stitch `backdrop-blur-sm` (4px): animate the radius with the
+    // same enter/exit durations as the card fade so blur and scrim
+    // arrive/depart together instead of snapping.
+    val animatedBlurRadius by animateDpAsState(
+        targetValue = if (visible) 4.dp else 0.dp,
+        animationSpec = tween(
+            durationMillis = if (visible) motion.surfaceEnterMs else motion.surfaceExitMs,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "LoadingOverlayBlur",
+    )
+    // Content leaves the a11y tree synchronously on show, but only
+    // returns after the exit fade completes — the same window during
+    // which touches stay blocked, so semantics and input never disagree.
+    // Rapid re-show cancels the pending restore (LaunchedEffect restart).
+    // Measured on the frame clock (withFrameNanos), like the fade itself:
+    // a wall-clock delay would race the animation under the test clock.
+    var contentHiddenFromA11y by remember { mutableStateOf(visible) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            contentHiddenFromA11y = true
+        } else {
+            val startNanos = withFrameNanos { it }
+            var elapsedMs = 0L
+            while (elapsedMs < motion.surfaceExitMs) {
+                elapsedMs = withFrameNanos { it - startNanos } / 1_000_000L
+            }
+            contentHiddenFromA11y = false
+        }
+    }
+    Box(modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && animatedBlurRadius > 0.dp) {
+                        Modifier.blur(
+                            radius = animatedBlurRadius,
+                            edgeTreatment = BlurredEdgeTreatment.Rectangle,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                // Stitch marks the background `aria-hidden`: while the
+                // overlay is up, content beneath stays visible (blurred)
+                // but leaves the accessibility tree entirely.
+                .then(if (contentHiddenFromA11y) Modifier.clearAndSetSemantics { } else Modifier),
+        ) {
+            content()
+        }
+        AnimatedVisibility(
+            visible = visible,
+            modifier = Modifier.fillMaxSize(),
+            enter = fadeIn(
+                animationSpec = tween(
+                    durationMillis = motion.surfaceEnterMs,
+                    easing = FastOutSlowInEasing,
+                ),
+            ),
+            exit = fadeOut(
+                animationSpec = tween(
+                    durationMillis = motion.surfaceExitMs,
+                    easing = FastOutSlowInEasing,
+                ),
+            ),
+        ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Theme.colors.background.copy(alpha = 0.35f))
+                // Block touches to content beneath without making the
+                // scrim a clickable/button for accessibility services:
+                // consume every event in the Initial pass, ahead of the
+                // Main pass where underlying controls receive theirs.
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            event.changes.forEach { it.consume() }
+                        }
+                    }
+                }
+                .padding(horizontal = spacing.xl)
+                // Stitch `role="status" aria-live="polite"`: announce
+                // title (and message) once on appear.
+                .semantics(mergeDescendants = true) {
+                    liveRegion = LiveRegionMode.Polite
+                    contentDescription = if (message != null) "$title. $message" else title
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                color = SurfaceColor.SURFACE,
+                shape = com.template.uikit.theme.ShapeToken.EXTRA_LARGE,
+                bordered = true,
+                // Stitch card: `w-full max-w-[280px]`. Component-local
+                // dp per the 240x128 illustration precedent in
+                // [EmptyState]; features never see these values.
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 280.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(spacing.xl),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(spacing.md),
+                ) {
+                    CircularProgressIndicator(
+                        // Stitch spinner: `w-11 h-11` ring, 4px stroke.
+                        modifier = Modifier.size(44.dp),
+                        progress = progress,
+                        color = Theme.colors.primary,
+                        trackColor = Theme.colors.primaryContainer,
+                        strokeWidth = 4.dp,
+                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(spacing.xs),
+                    ) {
+                        Text(
+                            text = title,
+                            modifier = Modifier.semantics { heading() },
+                            role = TextRole.TITLE_LARGE,
+                            color = TextColor.ON_SURFACE,
+                            textAlign = TextAlign.Center,
+                        )
+                        if (message != null) {
+                            Text(
+                                text = message,
+                                role = TextRole.BODY_SMALL,
+                                color = TextColor.ON_SURFACE_VARIANT,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun LoadingOverlayPreview() {
+    Theme {
+        LoadingOverlay(
+            visible = true,
+            title = "Syncing Sector Data",
+            message = "Uploading 12 pending records from Grid Sector 4",
+            modifier = Modifier.size(width = 390.dp, height = 700.dp),
+        ) {
+            Column(modifier = Modifier.padding(Theme.spacing.lg)) {
+                Text(text = "Surveys", role = TextRole.TITLE_LARGE)
+                Text(
+                    text = "Content stays visible, blurred, behind the scrim",
+                    color = TextColor.ON_SURFACE_VARIANT,
+                    modifier = Modifier.padding(top = Theme.spacing.sm),
+                )
+            }
         }
     }
 }

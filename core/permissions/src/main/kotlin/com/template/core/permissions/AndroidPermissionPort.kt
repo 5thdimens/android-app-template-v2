@@ -69,15 +69,20 @@ class AndroidPermissionPort(
     private var resumedActivity: Activity? = null
 
     /**
-     * Last rationale verdict observed with a resumed Activity present;
-     * `null` = never observed in this process. Null happens when the port
-     * singleton is first constructed after the host Activity already
+     * Last rationale verdict observed with a resumed Activity present,
+     * **per permission**; an absent entry (or explicit null) = never
+     * observed for that permission in this process. Null happens when the
+     * port singleton is first constructed after the host Activity already
      * resumed (lifecycle callbacks do not replay past events, so
      * [resumedActivity] is unset until the next pause/resume). The mapper
      * treats null as unknown — NOT as `false` (see PermissionStatusMapper).
+     *
+     * Per-permission storage is load-bearing now that LOCATION_FINE/COARSE
+     * exist beside CAMERA: a single shared verdict leaked one permission's
+     * permanent-denial state into another's query on the no-Activity path.
      */
-    @Volatile
-    private var lastKnownRationale: Boolean? = null
+    private val lastKnownRationale = mutableMapOf<AppPermission, Boolean?>()
+    private val rationaleLock = Any()
 
     private val closed = AtomicBoolean(false)
 
@@ -192,28 +197,48 @@ class AndroidPermissionPort(
     }
 
     private fun query(permission: AppPermission): PermissionState {
-        val granted = ContextCompat.checkSelfPermission(
-            appContext,
-            permission.androidName,
-        ) == PackageManager.PERMISSION_GRANTED
+        val granted = isGranted(permission)
 
         // Without a resumed Activity rationale cannot be asked; reuse the
-        // last known verdict (possibly still null = never observed, which
-        // the mapper handles as unknown rather than a fabricated `false`).
+        // last known verdict **for this permission** (possibly still null =
+        // never observed, which the mapper handles as unknown rather than
+        // a fabricated `false`).
         val activity = resumedActivity
         if (activity != null) {
-            lastKnownRationale = ActivityCompat.shouldShowRequestPermissionRationale(
+            val observed = ActivityCompat.shouldShowRequestPermissionRationale(
                 activity,
                 permission.androidName,
             )
+            synchronized(rationaleLock) { lastKnownRationale[permission] = observed }
         }
-        val rationale = lastKnownRationale
+        val rationale = synchronized(rationaleLock) { lastKnownRationale[permission] }
 
         return PermissionStatusMapper.map(
             granted = granted,
             shouldShowRationale = rationale,
             hasRequestedBefore = prefs.getBoolean(requestedKey(permission), false),
         )
+    }
+
+    private fun isGranted(permission: AppPermission): Boolean {
+        // LOCATION_FINE is satisfied by an approximate (COARSE-only) grant:
+        // :core:location accepts either permission, and Android 12+ lets
+        // the user choose approximate-only — reporting FINE as permanently
+        // denied in that state would strand a working location feature on
+        // the Settings screen. LOCATION_COARSE remains exact.
+        val names = when (permission) {
+            AppPermission.LOCATION_FINE -> listOf(
+                AppPermission.LOCATION_FINE.androidName,
+                AppPermission.LOCATION_COARSE.androidName,
+            )
+            else -> listOf(permission.androidName)
+        }
+        return names.any { name ->
+            ContextCompat.checkSelfPermission(
+                appContext,
+                name,
+            ) == PackageManager.PERMISSION_GRANTED
+        }
     }
 
     // check()/observe() may be called from any dispatcher; guard the map.
