@@ -1552,3 +1552,25 @@ One combined `lintDebug + testDebugUnitTest` invocation failed the
 fieldsync JVM suite under parallel load; standalone and JVM-only
 re-runs are green (134/134). Recorded as a flake, no code change.
 
+## Seventeenth-pass audit — Dec 14, 2026 (notification variants)
+
+Unified default/info/success/warning/error variants across snackbars and
+dialogs. Core `NotificationSeverity` and ui-kit `SnackbarSeverity` gain
+`DEFAULT` (stock look, now the API default; `INFO` becomes a real tinted
+variant — secondary container + info glyph — instead of aliasing stock).
+ui-kit `ConfirmDialog` gains `DialogVariant` (same five values) driving
+header glyph/tint and confirm emphasis, replacing its `destructive`
+parameter (`ERROR` = error glyph + red confirm; explicit `icon=` still
+overrides the glyph). The host maps core severity to both ui-kit enums
+and renders a DESTRUCTIVE primary action as the ERROR dialog variant.
+Toast variant remains metadata (platform toasts are unstyleable).
+
+Verified: new ui-kit `VariantTest` (6) + host INFO/WARNING tests,
+screenshot pass over all ten variant renderings on device (temp harness,
+removed after capture), lint clean, ui-kit connected 48/48, app connected
+10/10 (one E2E sign-in-step flake on first combined run, green standalone
+and on full re-run). Empty-state illustration also fixed this pass:
+slot now follows the Stitch "No Surveys Yet" spec (240x128,
+object-cover, object-top) instead of center-cropping the portrait asset
+in half (`EmptyStateTest`, screenshot-verified).
+

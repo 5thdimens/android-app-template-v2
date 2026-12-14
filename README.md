@@ -74,6 +74,14 @@ val tapped = notifier.showDialog(title, message, actions = listOf(
 ))
 ```
 
+Every notification carries a `severity` variant
+(`NotificationSeverity.DEFAULT` — the plain stock look and the default —
+plus `INFO`, `SUCCESS`, `WARNING`, `ERROR`). Snackbars tint their
+container and show a glyph per variant; dialogs show the matching glyph
+and tint, with `ERROR` (or a destructive primary action) rendering the
+confirm button destructive-red. Toasts are plain platform text, so for
+them the variant is metadata only.
+
 Copy travels as `UiText.Res(@StringRes id, args)` / `PluralRes` / `Raw` —
 features map their `AppError.userFacingKey`s to resources and enqueue;
 `:domain`/`:data` never touch Android strings. Queues are FIFO per kind

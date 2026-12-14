@@ -72,7 +72,7 @@ interface NotificationCenter {
     fun toast(
         message: UiText,
         duration: ToastDuration = ToastDuration.SHORT,
-        severity: NotificationSeverity = NotificationSeverity.INFO,
+        severity: NotificationSeverity = NotificationSeverity.DEFAULT,
     )
 
     /**
@@ -83,7 +83,7 @@ interface NotificationCenter {
         message: UiText,
         action: SnackbarAction? = null,
         duration: SnackbarDuration = SnackbarDuration.SHORT,
-        severity: NotificationSeverity = NotificationSeverity.INFO,
+        severity: NotificationSeverity = NotificationSeverity.DEFAULT,
         onDismiss: (() -> Unit)? = null,
     ): String
 
@@ -96,7 +96,7 @@ interface NotificationCenter {
         message: UiText,
         action: SnackbarAction? = null,
         duration: SnackbarDuration = SnackbarDuration.SHORT,
-        severity: NotificationSeverity = NotificationSeverity.INFO,
+        severity: NotificationSeverity = NotificationSeverity.DEFAULT,
         onDismiss: (() -> Unit)? = null,
     ): Boolean
 
@@ -110,7 +110,7 @@ interface NotificationCenter {
         title: UiText,
         message: UiText,
         actions: List<PendingDialogAction>,
-        severity: NotificationSeverity = NotificationSeverity.INFO,
+        severity: NotificationSeverity = NotificationSeverity.DEFAULT,
         dismissible: Boolean = true,
         onDismiss: (() -> Unit)? = null,
     ): String?
@@ -123,7 +123,7 @@ interface NotificationCenter {
         title: UiText,
         message: UiText,
         actions: List<PendingDialogAction>,
-        severity: NotificationSeverity = NotificationSeverity.INFO,
+        severity: NotificationSeverity = NotificationSeverity.DEFAULT,
         dismissible: Boolean = true,
         onDismiss: (() -> Unit)? = null,
     ): String
@@ -140,7 +140,7 @@ interface NotificationCenter {
         confirmLabel: UiText,
         dismissLabel: UiText? = null,
         destructive: Boolean = false,
-        severity: NotificationSeverity = NotificationSeverity.INFO,
+        severity: NotificationSeverity = NotificationSeverity.DEFAULT,
         dismissible: Boolean = true,
         extraActions: List<PendingDialogAction> = emptyList(),
         onConfirm: (() -> Unit)? = null,
@@ -152,7 +152,7 @@ interface NotificationCenter {
         title: UiText,
         message: UiText,
         confirmLabel: UiText,
-        severity: NotificationSeverity = NotificationSeverity.INFO,
+        severity: NotificationSeverity = NotificationSeverity.DEFAULT,
         onConfirm: (() -> Unit)? = null,
     )
 

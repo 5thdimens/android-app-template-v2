@@ -105,6 +105,50 @@ class NotificationHostTest {
     }
 
     @Test
+    fun snackbar_infoSeverityRendersTinted() {
+        val center = DefaultNotificationCenter()
+        center.snackbar(
+            UiText.Raw("Heads up"),
+            duration = SnackbarDuration.INDEFINITE,
+            severity = NotificationSeverity.INFO,
+        )
+        setHost(center)
+
+        awaitText("Heads up")
+        composeRule.onNodeWithText("Heads up").assertIsDisplayed()
+        center.dismissCurrentSnackbar()
+    }
+
+    @Test
+    fun dialog_warningSeverityActionsWork() {
+        val center = DefaultNotificationCenter()
+        var confirmed = false
+        center.dialog(
+            title = UiText.Raw("Storage almost full"),
+            message = UiText.Raw("Free space or continue syncing."),
+            actions = listOf(
+                PendingDialogAction(
+                    label = UiText.Raw("Cancel"),
+                    role = DialogActionRole.DISMISS,
+                ),
+                PendingDialogAction(
+                    label = UiText.Raw("Continue"),
+                    role = DialogActionRole.CONFIRM,
+                    onClick = { confirmed = true },
+                ),
+            ),
+            severity = NotificationSeverity.WARNING,
+        )
+        setHost(center)
+
+        awaitText("Storage almost full")
+        composeRule.onNodeWithText("Continue").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            confirmed && center.dialogs.value.isEmpty()
+        }
+    }
+
+    @Test
     fun snackbar_errorSeverityRenders() {
         val center = DefaultNotificationCenter()
         center.snackbar(

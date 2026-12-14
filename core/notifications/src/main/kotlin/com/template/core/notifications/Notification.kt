@@ -4,11 +4,19 @@ import kotlinx.coroutines.CompletableDeferred
 import java.util.UUID
 
 /**
- * Semantic weight of a notification. Drives host rendering (snackbar
- * tint/icon, dialog icon) and logging; a platform Toast cannot be styled,
+ * Semantic variant of a notification.
+ *
+ * - [DEFAULT] — the plain stock treatment (snackbar: inverse surface, no
+ *   icon; dialog: no glyph, normal confirm). The default everywhere.
+ * - [INFO] — informational emphasis (secondary-container tint + info glyph).
+ * - [SUCCESS] — confirmation of a completed action (success tint/glyph).
+ * - [WARNING] — caution ahead of a consequential choice (warning tint/glyph).
+ * - [ERROR] — failure/danger (error tint/glyph; dialog confirm destructive-red).
+ *
+ * Drives host rendering and logging; a platform Toast cannot be styled,
  * so for toasts this is metadata only.
  */
-enum class NotificationSeverity { INFO, SUCCESS, WARNING, ERROR }
+enum class NotificationSeverity { DEFAULT, INFO, SUCCESS, WARNING, ERROR }
 
 /** Snackbar lifetime. Mirrors Material's Short/Long/Indefinite. */
 enum class SnackbarDuration { SHORT, LONG, INDEFINITE }
@@ -59,7 +67,7 @@ class PendingSnackbar(
     val message: UiText,
     val action: SnackbarAction? = null,
     val duration: SnackbarDuration = SnackbarDuration.SHORT,
-    val severity: NotificationSeverity = NotificationSeverity.INFO,
+    val severity: NotificationSeverity = NotificationSeverity.DEFAULT,
     val onDismiss: (() -> Unit)? = null,
 ) {
     internal val result = CompletableDeferred<Boolean>()
@@ -80,7 +88,7 @@ class PendingDialog(
     val title: UiText,
     val message: UiText,
     val actions: List<PendingDialogAction>,
-    val severity: NotificationSeverity = NotificationSeverity.INFO,
+    val severity: NotificationSeverity = NotificationSeverity.DEFAULT,
     /** False = back press / scrim tap cannot dismiss (in-flight work). */
     val dismissible: Boolean = true,
     val onDismiss: (() -> Unit)? = null,
@@ -115,7 +123,7 @@ class PendingToast(
     val id: String = newNotificationId(),
     val message: UiText,
     val duration: ToastDuration = ToastDuration.SHORT,
-    val severity: NotificationSeverity = NotificationSeverity.INFO,
+    val severity: NotificationSeverity = NotificationSeverity.DEFAULT,
 )
 
 internal fun newNotificationId(): String = UUID.randomUUID().toString()

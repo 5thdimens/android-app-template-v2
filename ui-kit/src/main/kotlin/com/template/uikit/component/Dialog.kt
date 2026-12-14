@@ -36,9 +36,35 @@ data class DialogButtonAction(
 )
 
 /**
+ * Semantic variant of a confirmation dialog, mirroring
+ * [SnackbarSeverity] naming so variants read the same across
+ * notifications: [DEFAULT] plain, [INFO]/[SUCCESS]/[WARNING] tinted
+ * glyph, [ERROR] error glyph + destructive-red confirm.
+ */
+enum class DialogVariant { DEFAULT, INFO, SUCCESS, WARNING, ERROR }
+
+internal fun DialogVariant.toIconOrNull(): Icons? = when (this) {
+    DialogVariant.DEFAULT -> null
+    DialogVariant.INFO -> Icons.Info
+    DialogVariant.SUCCESS -> Icons.CheckCircle
+    DialogVariant.WARNING -> Icons.Warning
+    DialogVariant.ERROR -> Icons.Error
+}
+
+internal fun DialogVariant.toTint(): IconTint = when (this) {
+    DialogVariant.DEFAULT -> IconTint.DEFAULT
+    DialogVariant.INFO -> IconTint.SECONDARY
+    DialogVariant.SUCCESS -> IconTint.SUCCESS
+    DialogVariant.WARNING -> IconTint.WARNING
+    DialogVariant.ERROR -> IconTint.ERROR
+}
+
+/**
  * Confirmation dialog (delete confirms, permission rationale, …). Owns
- * only presentation — all copy is caller-supplied, as before. Confirm
- * action is a text button by default, destructive-red when [destructive].
+ * only presentation — all copy is caller-supplied, as before. [variant]
+ * drives the header glyph/tint and confirm emphasis ([DialogVariant.ERROR]
+ * is destructive-red, absorbing the old `destructive` flag); an explicit
+ * [icon] overrides the variant glyph (tint still follows the variant).
  * [extraActions] are additional configurable buttons (each with its own
  * callback), rendered before the confirm button.
  * Render conditionally (`if (show) ConfirmDialog(...)`) as with the
@@ -53,7 +79,7 @@ fun ConfirmDialog(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     dismissLabel: String? = null,
-    destructive: Boolean = false,
+    variant: DialogVariant = DialogVariant.DEFAULT,
     icon: Icons? = null,
     // For async confirms the caller keeps the dialog up and disables the
     // buttons while in flight instead of racing a close-then-call.
@@ -72,7 +98,9 @@ fun ConfirmDialog(
             dismissOnClickOutside = dismissOnClickOutside,
         ),
         modifier = modifier,
-        icon = icon?.let { glyph -> { Icon(icon = glyph, contentDescription = null) } },
+        icon = (icon ?: variant.toIconOrNull())?.let { glyph ->
+            { Icon(icon = glyph, contentDescription = null, tint = variant.toTint()) }
+        },
         title = { Text(text = title, role = null) },
         text = { Text(text = message, role = null) },
         confirmButton = {
@@ -98,7 +126,7 @@ fun ConfirmDialog(
                         )
                     }
                 }
-            if (destructive) {
+            if (variant == DialogVariant.ERROR) {
                 // Stitch delete-confirm spec: a text button in the error
                 // colour, not a filled destructive pill.
                 Button(

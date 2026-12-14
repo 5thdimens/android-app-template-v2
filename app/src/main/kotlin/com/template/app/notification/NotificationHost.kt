@@ -30,7 +30,6 @@ import com.template.uikit.component.DialogButtonAction
 import com.template.uikit.component.Scaffold
 import com.template.uikit.component.SnackbarResult
 import com.template.uikit.component.rememberSnackbarHostState
-import com.template.uikit.theme.Icons
 import kotlinx.coroutines.CancellationException
 
 private const val TAG = "NotificationHost"
@@ -189,8 +188,7 @@ fun NotificationHost(
             dismissOnBackPress = dialog.dismissible,
             dismissOnClickOutside = dialog.dismissible,
             dismissLabel = dismissAction?.label?.resolve(context),
-            destructive = dialog.destructive,
-            icon = dialog.icon(),
+            variant = dialog.effectiveVariant(),
             extraActions = dialog.extraActions.map { extra ->
                 DialogButtonAction(
                     label = extra.label.resolve(context),
@@ -209,20 +207,29 @@ private fun SnackbarDuration.toUiKit(): com.template.uikit.component.SnackbarDur
 }
 
 private fun NotificationSeverity.toUiKit(): com.template.uikit.component.SnackbarSeverity = when (this) {
+    NotificationSeverity.DEFAULT -> com.template.uikit.component.SnackbarSeverity.DEFAULT
     NotificationSeverity.INFO -> com.template.uikit.component.SnackbarSeverity.INFO
     NotificationSeverity.SUCCESS -> com.template.uikit.component.SnackbarSeverity.SUCCESS
     NotificationSeverity.WARNING -> com.template.uikit.component.SnackbarSeverity.WARNING
     NotificationSeverity.ERROR -> com.template.uikit.component.SnackbarSeverity.ERROR
 }
 
-/**
- * Dialog glyph by severity. Destructive and plain dialogs keep today's
- * icon-less look; only explicit warning/error severities gain a glyph.
- */
-private fun PendingDialog.icon(): Icons? = when {
-    destructive -> null
-    severity == NotificationSeverity.ERROR -> Icons.Error
-    severity == NotificationSeverity.WARNING -> Icons.Warning
-    severity == NotificationSeverity.SUCCESS -> Icons.CheckCircle
-    else -> null
+private fun NotificationSeverity.toDialogVariant(): com.template.uikit.component.DialogVariant = when (this) {
+    NotificationSeverity.DEFAULT -> com.template.uikit.component.DialogVariant.DEFAULT
+    NotificationSeverity.INFO -> com.template.uikit.component.DialogVariant.INFO
+    NotificationSeverity.SUCCESS -> com.template.uikit.component.DialogVariant.SUCCESS
+    NotificationSeverity.WARNING -> com.template.uikit.component.DialogVariant.WARNING
+    NotificationSeverity.ERROR -> com.template.uikit.component.DialogVariant.ERROR
 }
+
+/**
+ * Effective dialog variant: a destructive primary action always renders
+ * as the ERROR variant (error glyph + destructive-red confirm), otherwise
+ * the dialog's declared severity drives glyph/tint.
+ */
+private fun PendingDialog.effectiveVariant(): com.template.uikit.component.DialogVariant =
+    if (destructive) {
+        com.template.uikit.component.DialogVariant.ERROR
+    } else {
+        severity.toDialogVariant()
+    }

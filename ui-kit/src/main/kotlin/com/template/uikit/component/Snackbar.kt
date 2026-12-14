@@ -37,13 +37,16 @@ internal fun MaterialSnackbarResult.toApp(): SnackbarResult = when (this) {
 }
 
 /**
- * Semantic weight of a snackbar. [INFO] keeps the stock Material look;
- * the others add a leading glyph + status-container colours from the
- * theme tokens (see `Theme.statusColors`, never raw hex).
+ * Semantic variant of a snackbar. [DEFAULT] keeps the stock Material look
+ * (inverse surface, no glyph); the others add a leading glyph +
+ * container colours from the theme tokens (see `Theme.statusColors`,
+ * never raw hex). Mirrors core's `NotificationSeverity` and
+ * [DialogVariant] naming so variants read the same across notifications.
  */
-enum class SnackbarSeverity { INFO, SUCCESS, WARNING, ERROR }
+enum class SnackbarSeverity { DEFAULT, INFO, SUCCESS, WARNING, ERROR }
 
 internal fun SnackbarSeverity.toIcon(): Icons = when (this) {
+    SnackbarSeverity.DEFAULT -> Icons.Info
     SnackbarSeverity.INFO -> Icons.Info
     SnackbarSeverity.SUCCESS -> Icons.CheckCircle
     SnackbarSeverity.WARNING -> Icons.Warning
@@ -52,7 +55,8 @@ internal fun SnackbarSeverity.toIcon(): Icons = when (this) {
 
 @Composable
 internal fun SnackbarSeverity.containerColor(): Color = when (this) {
-    SnackbarSeverity.INFO -> Theme.colors.inverseSurface
+    SnackbarSeverity.DEFAULT -> Theme.colors.inverseSurface
+    SnackbarSeverity.INFO -> Theme.colors.secondaryContainer
     SnackbarSeverity.SUCCESS -> Theme.statusColors.successContainer
     SnackbarSeverity.WARNING -> Theme.statusColors.warningContainer
     SnackbarSeverity.ERROR -> Theme.colors.errorContainer
@@ -60,7 +64,8 @@ internal fun SnackbarSeverity.containerColor(): Color = when (this) {
 
 @Composable
 internal fun SnackbarSeverity.contentColor(): Color = when (this) {
-    SnackbarSeverity.INFO -> Theme.colors.inverseOnSurface
+    SnackbarSeverity.DEFAULT -> Theme.colors.inverseOnSurface
+    SnackbarSeverity.INFO -> Theme.colors.onSecondaryContainer
     SnackbarSeverity.SUCCESS -> Theme.statusColors.onSuccessContainer
     SnackbarSeverity.WARNING -> Theme.statusColors.onWarningContainer
     SnackbarSeverity.ERROR -> Theme.colors.onErrorContainer
@@ -81,15 +86,15 @@ class SnackbarHostState internal constructor(
 ) {
     private val showMutex = Mutex()
 
-    /** Severity of the item currently being shown ([SnackbarSeverity.INFO] when idle). */
-    var currentSeverity: SnackbarSeverity by mutableStateOf(SnackbarSeverity.INFO)
+    /** Severity of the item currently being shown ([SnackbarSeverity.DEFAULT] when idle). */
+    var currentSeverity: SnackbarSeverity by mutableStateOf(SnackbarSeverity.DEFAULT)
         internal set
 
     suspend fun show(
         message: String,
         actionLabel: String? = null,
         duration: SnackbarDuration = SnackbarDuration.SHORT,
-        severity: SnackbarSeverity = SnackbarSeverity.INFO,
+        severity: SnackbarSeverity = SnackbarSeverity.DEFAULT,
     ): SnackbarResult = showMutex.withLock {
         currentSeverity = severity
         try {
@@ -99,7 +104,7 @@ class SnackbarHostState internal constructor(
                 duration = duration.toMaterial(),
             ).toApp()
         } finally {
-            currentSeverity = SnackbarSeverity.INFO
+            currentSeverity = SnackbarSeverity.DEFAULT
         }
     }
 
@@ -121,7 +126,7 @@ fun SnackbarHost(
 ) {
     MaterialSnackbarHost(hostState = state.delegate, modifier = modifier) { data ->
         val severity = state.currentSeverity
-        if (severity == SnackbarSeverity.INFO) {
+        if (severity == SnackbarSeverity.DEFAULT) {
             MaterialSnackbar(snackbarData = data)
         } else {
             // Material's SnackbarData overload has no content slot, so the
@@ -154,7 +159,7 @@ fun Snackbar(
     showDismiss: Boolean = false,
     onDismiss: (() -> Unit)? = null,
     dismissContentDescription: String? = null,
-    severity: SnackbarSeverity = SnackbarSeverity.INFO,
+    severity: SnackbarSeverity = SnackbarSeverity.DEFAULT,
 ) {
     MaterialSnackbar(
         modifier = modifier,
@@ -185,7 +190,7 @@ fun Snackbar(
             null
         },
     ) {
-        if (severity == SnackbarSeverity.INFO) {
+        if (severity == SnackbarSeverity.DEFAULT) {
             Text(text = message, role = null)
         } else {
             Row(
@@ -219,6 +224,7 @@ private fun SnackbarPreview() {
 private fun SnackbarSeverityPreview() {
     Theme {
         Row(horizontalArrangement = Arrangement.spacedBy(Theme.spacing.sm)) {
+            Snackbar(message = "Heads up", severity = SnackbarSeverity.INFO)
             Snackbar(message = "Saved", severity = SnackbarSeverity.SUCCESS)
             Snackbar(message = "Check the GPS fix", severity = SnackbarSeverity.WARNING)
             Snackbar(message = "Save failed", severity = SnackbarSeverity.ERROR)
