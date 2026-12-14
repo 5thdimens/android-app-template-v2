@@ -468,10 +468,14 @@ private fun NoTemplatesState(onDownloadTemplates: () -> Unit, modifier: Modifier
             verticalArrangement = Arrangement.spacedBy(spacing.lg),
             modifier = Modifier.widthIn(max = 360.dp),
         ) {
+            // Stitch spec (240x128, object-cover, object-top): top-anchored
+            // crop. Center crop sliced the clipboard subject in half.
+            // Mirrors ui-kit EmptyState's illustration slot.
             Image(
                 model = R.drawable.empty_templates,
                 contentDescription = null,
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                alignment = Alignment.TopCenter,
                 modifier = Modifier
                     .size(width = 240.dp, height = 128.dp)
                     .clip(Theme.shapes.extraLarge),

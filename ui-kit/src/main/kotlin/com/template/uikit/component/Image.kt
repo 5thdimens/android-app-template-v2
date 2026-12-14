@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -29,6 +30,7 @@ fun Image(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     maxDimensionPx: Int? = null,
+    alignment: Alignment = Alignment.Center,
 ) {
     val context = LocalContext.current
     val requestModel: Any? = remember(model, maxDimensionPx, context) {
@@ -47,6 +49,7 @@ fun Image(
             model = requestModel,
             contentDescription = contentDescription,
             contentScale = contentScale,
+            alignment = alignment,
             modifier = Modifier.matchParentSize(),
         )
     }

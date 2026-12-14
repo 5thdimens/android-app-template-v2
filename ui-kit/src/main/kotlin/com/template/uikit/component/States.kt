@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -54,7 +55,8 @@ fun EmptyState(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    // Stitch templates-empty illustration: 240x128dp, 24dp clip, crop.
+    // Stitch templates-empty illustration: 240x128dp slot, Crop anchored
+    // to the top (web original: w-60 h-32 object-cover object-top).
     imageModel: Any? = null,
     imageContentDescription: String? = null,
     actionIcon: com.template.uikit.theme.Icons? = null,
@@ -67,9 +69,14 @@ fun EmptyState(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (imageModel != null) {
+            // Stitch spec: 240x128 frame, object-cover anchored TOP. The
+            // anchoring is the fix — Compose's default center crop sliced
+            // the portrait asset's subject in half at the top edge.
             Image(
                 model = imageModel,
                 contentDescription = imageContentDescription,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
                 modifier = Modifier
                     .size(width = 240.dp, height = 128.dp)
                     .clip(Theme.shapes.extraLarge),
