@@ -24,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.template.feature.fieldsync.R
 import com.template.feature.fieldsync.common.FieldsyncBottomBar
@@ -51,6 +50,7 @@ fun GuidelinesScreen(
     viewModel: GuidelinesViewModel,
     onSelectTab: (Int) -> Unit,
     onSignedOut: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -99,6 +99,7 @@ fun GuidelinesScreen(
                 viewModel.onSignOut()
                 onSignedOut()
             },
+            onOpenSettings = onOpenSettings,
         )
     }
 }
@@ -179,7 +180,7 @@ private fun GuidelinesContent(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 600.dp),
+                .widthIn(max = spacing.contentMaxWidth),
             contentPadding = PaddingValues(
                 start = spacing.pageMargin,
                 end = spacing.pageMargin,
@@ -196,7 +197,7 @@ private fun GuidelinesContent(
                         placeholder = stringResource(R.string.fs_guidelines_search_hint),
                         focusRequester = searchFocusRequester,
                         clearContentDescription = stringResource(R.string.fs_clear_search),
-                        modifier = Modifier.padding(bottom = 6.dp),
+                        modifier = Modifier.padding(bottom = spacing.gapXs),
                     )
                 }
             }

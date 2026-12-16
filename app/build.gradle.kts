@@ -19,6 +19,16 @@ val keystoreProperties = Properties().apply {
 }
 fun signingValue(property: String, env: String): String? =
     (System.getenv(env) ?: keystoreProperties.getProperty(property))?.takeIf { it.isNotBlank() }
+
+// API root for :core:remote (BuildConfig.API_BASE_URL): TEMPLATE_API_BASE_URL
+// env wins, then the `apiBaseUrl` Gradle property, then a deliberately
+// non-resolving placeholder so a fresh fork compiles/runs offline-first.
+fun apiBaseUrl(): String {
+    val raw = System.getenv("TEMPLATE_API_BASE_URL")
+        ?: project.findProperty("apiBaseUrl")?.toString()
+        ?: "https://example.invalid/api/"
+    return raw.trim().takeIf { it.isNotBlank() } ?: "https://example.invalid/api/"
+}
 android {
     namespace = "com.template.app"
     compileSdk = 37
@@ -31,6 +41,7 @@ android {
         versionCode = 1
         versionName = "1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "API_BASE_URL", "\"${apiBaseUrl()}\"")
     }
 
     signingConfigs {
@@ -62,6 +73,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -83,9 +95,12 @@ dependencies {
     implementation(project(":core:clipboard"))
     implementation(project(":core:network"))
     implementation(project(":core:location"))
+    implementation(project(":core:telemetry"))
+    implementation(project(":core:remote"))
     implementation(project(":data"))
     implementation(project(":feature:media"))
     implementation(project(":feature:fieldsync"))
+    implementation(project(":feature:settings"))
 
     // Compose UI types come transitively (api) from :ui-kit — the single
     // component funnel enforced by verifyUiKitOnly. No direct material3/ui here.
@@ -95,6 +110,11 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.kotlinx.coroutines.android)
+
+    // HTTP client types for DI bindings (:core:remote keeps them
+    // `implementation`, so the composition root declares them itself).
+    implementation(libs.squareup.retrofit)
+    implementation(libs.squareup.okhttp)
 
     // DI (composition root only) + Navigation3 host
     implementation(libs.koin.android)

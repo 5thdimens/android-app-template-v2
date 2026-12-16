@@ -4,10 +4,16 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
@@ -18,6 +24,9 @@ import com.template.app.notification.NotificationHost
 import com.template.core.foundation.log.Logger
 import com.template.core.notifications.NotificationCenter
 import com.template.core.notifications.ToastPresenter
+import com.template.domain.settings.model.ThemeMode
+import com.template.domain.settings.model.UserPreferences
+import com.template.domain.settings.port.UserPreferencesPort
 import com.template.feature.fieldsync.GuidelinesRoute
 import com.template.feature.fieldsync.NewSurveyRoute
 import com.template.feature.fieldsync.SignInRoute
@@ -29,6 +38,9 @@ import com.template.feature.fieldsync.detail.SubmissionDetailScreen
 import com.template.feature.fieldsync.guidelines.GuidelinesScreen
 import com.template.feature.fieldsync.newsurvey.NewSurveyScreen
 import com.template.feature.fieldsync.surveys.SurveysScreen
+import com.template.feature.settings.SettingsRoute
+import com.template.feature.settings.SettingsScreen
+import com.template.app.theme.AppThemeDefinitions
 import com.template.uikit.component.Text
 import com.template.uikit.theme.Theme
 import org.koin.androidx.compose.koinViewModel
@@ -60,12 +72,43 @@ class MainActivity : ComponentActivity(), KoinComponent {
     private val notificationCenter: NotificationCenter by inject()
     private val toastPresenter: ToastPresenter by inject()
     private val notificationLogger: Logger by inject()
+    private val userPreferences: UserPreferencesPort by inject()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            Theme {
+            // Persisted theme preference (Settings) drives the shell theme;
+            // SYSTEM follows the platform setting exactly as before.
+            val preferences by userPreferences.preferences.collectAsStateWithLifecycle(
+                initialValue = UserPreferences(),
+            )
+            val darkTheme = when (preferences.themeMode) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            // Composition root resolves the persisted domain vocabulary
+            // (ThemeId.name is the registry key) against the design
+            // systems registered here; AppThemeDefinitionsTest fails if
+            // a ThemeId entry has no registered definition.
+            val definition = AppThemeDefinitions.resolve(preferences.themeId.name)
+            // enableEdgeToEdge() above follows the *system* night mode;
+            // when the user forces LIGHT/DARK the bar icons must follow
+            // the resolved theme instead or they turn illegible.
+            val view = LocalView.current
+            SideEffect {
+                if (!view.isInEditMode) {
+                    val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
+                    val controller = WindowCompat.getInsetsController(window, view)
+                    controller.isAppearanceLightStatusBars = !darkTheme
+                    controller.isAppearanceLightNavigationBars = !darkTheme
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        window.isNavigationBarContrastEnforced = false
+                    }
+                }
+            }
+            Theme(definition = definition, darkTheme = darkTheme) {
                 // App-wide notification host (toast/snackbar/dialog queue):
                 // sits ABOVE NavDisplay so messages raised by any screen's
                 // ViewModel render on the current screen and survive the
@@ -133,6 +176,7 @@ class MainActivity : ComponentActivity(), KoinComponent {
                                 },
                                 onSelectTab = { index -> selectTab(index) },
                                 onSignedOut = { signOutToSignIn() },
+                                onOpenSettings = { push(SettingsRoute) },
                             )
                         }
                         entry<GuidelinesRoute> {
@@ -140,6 +184,15 @@ class MainActivity : ComponentActivity(), KoinComponent {
                                 viewModel = koinViewModel(),
                                 onSelectTab = { index -> selectTab(index) },
                                 onSignedOut = { signOutToSignIn() },
+                                onOpenSettings = { push(SettingsRoute) },
+                            )
+                        }
+                        entry<SettingsRoute> {
+                            SettingsScreen(
+                                viewModel = koinViewModel(),
+                                onBack = {
+                                    popIfTop { it is SettingsRoute }
+                                },
                             )
                         }
                         entry<NewSurveyRoute> { route ->
@@ -169,6 +222,7 @@ class MainActivity : ComponentActivity(), KoinComponent {
                                 onSearch = { popToSurveys() },
                                 onSelectTab = { index -> selectTab(index) },
                                 onSignedOut = { signOutToSignIn() },
+                                onOpenSettings = { push(SettingsRoute) },
                             )
                         }
                     },

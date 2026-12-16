@@ -172,7 +172,7 @@ class NewSurveyViewModel(
         _state.update { it.copy(canopyCover = value) }
     }
 
-    fun onVegetationChange(value: VegetationType) {
+    fun onVegetationChange(value: VegetationType?) {
         _state.update { it.copy(vegetationType = value) }
     }
 
@@ -197,7 +197,8 @@ class NewSurveyViewModel(
         _state.update { it.copy(dateMillis = millis) }
     }
 
-    fun onTimeSelected(hour: Int, minute: Int) {
+    // Nullable pair: (null, null) is the TimeField clear (×) action.
+    fun onTimeSelected(hour: Int?, minute: Int?) {
         _state.update { it.copy(hour = hour, minute = minute) }
     }
 

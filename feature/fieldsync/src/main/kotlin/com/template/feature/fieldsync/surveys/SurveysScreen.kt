@@ -33,10 +33,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.template.core.notifications.LocalNotificationCenter
 import com.template.core.notifications.UiText
@@ -78,6 +78,7 @@ fun SurveysScreen(
     onOpenDetail: (String) -> Unit,
     onSelectTab: (Int) -> Unit,
     onSignedOut: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -156,6 +157,7 @@ fun SurveysScreen(
                 viewModel.onSignOut()
                 onSignedOut()
             },
+            onOpenSettings = onOpenSettings,
         )
     }
 }
@@ -197,7 +199,7 @@ private fun SurveysContent(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 600.dp),
+                    .widthIn(max = spacing.contentMaxWidth),
                 contentPadding = PaddingValues(
                     start = spacing.pageMargin,
                     end = spacing.pageMargin,
@@ -238,8 +240,8 @@ private fun SurveysContent(
                                 labelRole = TextRole.LABEL_MEDIUM,
                                 maxLines = 1,
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                                    horizontal = 14.dp,
-                                    vertical = 8.dp,
+                                    horizontal = spacing.cardInset,
+                                    vertical = spacing.sm,
                                 ),
                             )
                         }
@@ -257,14 +259,26 @@ private fun SurveysContent(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
                             modifier = Modifier.weight(1f),
                         ) {
+                            // Weighted (fill=false) so the title
+                            // ellipsizes before the count pill is
+                            // squeezed: unweighted, the long title is
+                            // measured first at 360dp and crushes the
+                            // badge into a narrow oval that clips its
+                            // digit.
                             Text(
                                 text = stringResource(R.string.fs_active_submissions),
                                 role = TextRole.TITLE_LARGE,
                                 maxLines = 1,
-                                modifier = Modifier.padding(end = spacing.sm),
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            // Hoisted: semantics{} is not a composable context.
+                            val badgeDescription = stringResource(
+                                R.string.fs_submissions_count,
+                                state.surveys.size,
                             )
                             Surface(
                                 color = SurfaceColor.SURFACE_VARIANT,
@@ -279,20 +293,28 @@ private fun SurveysContent(
                                     role = TextRole.LABEL_MEDIUM,
                                     color = TextColor.ON_SURFACE_VARIANT,
                                     tabularNums = true,
-                                    modifier = Modifier.padding(
-                                        horizontal = spacing.sm,
-                                        vertical = spacing.micro,
-                                    ),
+                                    modifier = Modifier
+                                        .semantics {
+                                            contentDescription = badgeDescription
+                                        }
+                                        // Wider/flatter than the mock's
+                                        // 8/4dp: a single-digit count at
+                                        // 8/4dp is near-square and reads
+                                        // as a blob, not a pill.
+                                        .padding(
+                                            horizontal = spacing.sm,
+                                            vertical = spacing.micro,
+                                        ),
                                 )
                             }
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                                .clip(Theme.shapes.small)
                                 .semantics(mergeDescendants = true) { role = Role.Button }
                                 .clickable(role = Role.Button, onClick = onExportAll)
-                                .padding(spacing.xs),
+                                .padding(horizontal = spacing.micro, vertical = spacing.xs),
                         ) {
                             Text(
                                 text = stringResource(R.string.fs_export_all),
@@ -321,7 +343,7 @@ private fun SurveysContent(
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(spacing.gapXs),
                                 modifier = Modifier.padding(spacing.xl),
                             ) {
                                 Text(
@@ -346,7 +368,7 @@ private fun SurveysContent(
                 item {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(spacing.gapXs),
                         modifier = Modifier.padding(top = spacing.xs),
                     ) {
                         Icon(
@@ -427,7 +449,7 @@ private fun SortPill(newestFirst: Boolean, onClick: () -> Unit) {
         bordered = true,
         modifier = Modifier
             .defaultMinSize(minHeight = spacing.tileSm)
-            .clip(androidx.compose.foundation.shape.CircleShape)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
             .semantics(mergeDescendants = true) { role = Role.Button }
             .clickable(role = Role.Button, onClick = onClick),
     ) {
@@ -466,10 +488,13 @@ private fun NoTemplatesState(onDownloadTemplates: () -> Unit, modifier: Modifier
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(spacing.lg),
-            modifier = Modifier.widthIn(max = 360.dp),
+            modifier = Modifier.widthIn(max = spacing.searchMaxWidth),
         ) {
-            // Stitch spec (240x128, object-cover, object-top): top-anchored
-            // crop. Center crop sliced the clipboard subject in half.
+            // Stitch spec (240x128, object-cover, object-top): the
+            // original Stitch illustration (1200x896) carries its
+            // subject in the upper portion, so the top-anchored crop
+            // cuts only empty lower margin and the full
+            // clipboard/leaf/pin subject renders uncropped.
             // Mirrors ui-kit EmptyState's illustration slot.
             Image(
                 model = R.drawable.empty_templates,
@@ -477,13 +502,13 @@ private fun NoTemplatesState(onDownloadTemplates: () -> Unit, modifier: Modifier
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                 alignment = Alignment.TopCenter,
                 modifier = Modifier
-                    .size(width = 240.dp, height = 128.dp)
+                    .size(width = spacing.illustrationWidth, height = spacing.illustrationHeight)
                     .clip(Theme.shapes.extraLarge),
             )
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(spacing.sm),
-                modifier = Modifier.widthIn(max = 300.dp),
+                modifier = Modifier.widthIn(max = spacing.emptyTextMaxWidth),
             ) {
                 Text(
                     text = stringResource(R.string.fs_no_templates_title),
@@ -588,8 +613,8 @@ private fun SurveyCard(survey: Survey, onClick: () -> Unit) {
 private fun StatusPill(survey: Survey) {
     val spacing = Theme.spacing
     val (container, textColor) = when (survey.syncStatus) {
-        SyncStatus.SYNCED -> SurfaceColor.SUCCESS_CONTAINER to TextColor.ON_SUCCESS
-        SyncStatus.PENDING -> SurfaceColor.WARNING_CONTAINER to TextColor.ON_WARNING
+        SyncStatus.SYNCED -> SurfaceColor.SUCCESS_CONTAINER to TextColor.ON_SUCCESS_CONTAINER
+        SyncStatus.PENDING -> SurfaceColor.WARNING_CONTAINER to TextColor.ON_WARNING_CONTAINER
         SyncStatus.DRAFT -> SurfaceColor.PRIMARY_CONTAINER to TextColor.ON_PRIMARY_CONTAINER
     }
     val label = when (survey.syncStatus) {

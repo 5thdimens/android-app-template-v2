@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_title">Settings</string>
+    <string name="settings_appearance_title">Appearance</string>
+    <string name="settings_appearance_supporting">Theme applies immediately and is saved on this device.</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_design_theme_title">Design theme</string>
+    <string name="settings_theme_breeze">Breeze</string>
+    <string name="settings_onboarding_title">Onboarding</string>
+    <string name="settings_onboarding_completed">Onboarding has been completed on this device.</string>
+    <string name="settings_onboarding_pending">Onboarding has not been completed yet.</string>
+    <string name="settings_onboarding_restart">Replay onboarding</string>
+    <string name="settings_back_content_description">Back</string>
+    <string name="settings_save_error">Could not save this setting. Try again.</string>
+</resources>

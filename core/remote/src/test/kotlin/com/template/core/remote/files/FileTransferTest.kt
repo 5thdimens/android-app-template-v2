@@ -1,0 +1,200 @@
+package com.template.core.remote.files
+
+import com.template.core.foundation.result.AppResult
+import com.template.core.foundation.result.Result
+import com.template.domain.media.model.StoredBlob
+import com.template.domain.media.model.StoredFile
+import com.template.domain.media.port.FileStorePort
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import retrofit2.Response
+import java.io.ByteArrayInputStream
+import java.io.InputStream
+import java.time.Instant
+
+private class TrackingInputStream(bytes: ByteArray) : ByteArrayInputStream(bytes) {
+    var closed: Boolean = false
+        private set
+
+    override fun close() {
+        closed = true
+        super.close()
+    }
+}
+
+private class FakeFileStore(
+    var saveThrowable: Throwable? = null,
+    var saveResult: AppResult<StoredBlob>? = null,
+) : FileStorePort {
+    var savedBytes: ByteArray? = null
+    var saveCalls: Int = 0
+
+    override suspend fun saveStreamToTemp(input: InputStream, maxBytes: Long): AppResult<StoredBlob> {
+        saveCalls++
+        saveThrowable?.let { throw it }
+        val bytes = input.readBytes()
+        savedBytes = bytes
+        return saveResult ?: Result.Success(
+            StoredBlob(
+                ref = "private://tmp/blob_${bytes.size}.bin",
+                mimeType = "application/octet-stream",
+                sizeBytes = bytes.size.toLong().coerceAtLeast(1),
+            ),
+        )
+    }
+
+    override suspend fun saveImageStream(input: InputStream, mimeType: String?, maxBytes: Long): AppResult<StoredFile> =
+        throw UnsupportedOperationException()
+
+    override suspend fun saveSurveyImageStream(input: InputStream, mimeType: String?, maxBytes: Long): AppResult<StoredFile> =
+        throw UnsupportedOperationException()
+
+    override suspend fun createTempFile(): AppResult<String> = throw UnsupportedOperationException()
+    override suspend fun promoteTempFile(tempRef: String, mimeType: String): AppResult<StoredFile> =
+        throw UnsupportedOperationException()
+
+    override suspend fun openReadStream(ref: String): AppResult<InputStream> =
+        throw UnsupportedOperationException()
+
+    override suspend fun promoteTempBlob(tempRef: String, mimeType: String): AppResult<StoredBlob> =
+        throw UnsupportedOperationException()
+
+    override suspend fun delete(ref: String): AppResult<Unit> = Result.Success(Unit)
+    override suspend fun cleanupTempFiles(olderThan: Instant): AppResult<Unit> = Result.Success(Unit)
+    override suspend fun listMediaRefs(): AppResult<List<String>> = Result.Success(emptyList())
+}
+
+class FileTransferTest {
+
+    @Test
+    fun countingStream_reportsMonotonicTotalsAndStopsAtEof() {
+        val totals = mutableListOf<Long>()
+        val stream = CountingInputStream(ByteArrayInputStream("hello".toByteArray())) { totals += it }
+
+        val bytes = stream.readBytes()
+
+        assertEquals("hello", bytes.decodeToString())
+        assertTrue(totals.isNotEmpty())
+        assertTrue(totals.zipWithNext().all { (a, b) -> b >= a })
+        assertEquals(5L, totals.last())
+    }
+
+    @Test
+    fun countingStream_emptyInputNeverReports() {
+        var calls = 0
+        val bytes = CountingInputStream(ByteArrayInputStream(ByteArray(0))) { calls++ }.readBytes()
+        assertEquals(0, bytes.size)
+        assertEquals(0, calls)
+    }
+
+    @Test
+    fun countingRequestBody_writesBytesReportsProgressAndClosesSource() {
+        val source = TrackingInputStream("hello".toByteArray())
+        val progress = mutableListOf<Pair<Long, Long>>()
+        val body = countingRequestBody(source, "text/plain", 5) { sent, total ->
+            progress += sent to total
+        }
+        val sink = Buffer()
+        body.writeTo(sink)
+
+        assertEquals("hello", sink.readUtf8())
+        assertEquals("text/plain", body.contentType().toString())
+        assertEquals(5L, body.contentLength())
+        assertEquals(5L, progress.last().first)
+        assertEquals(5L, progress.last().second)
+        assertTrue(source.closed)
+        assertTrue(body.isOneShot())
+    }
+
+    @Test
+    fun filePart_sanitizesFilenameInMultipartBody() {
+        val part = filePart(
+            name = "file",
+            filename = "/data/user/0/app/files/evil\"\r\nname.txt",
+            input = ByteArrayInputStream("payload".toByteArray()),
+            mimeType = "text/plain",
+            sizeBytes = 7,
+        )
+        val multipart = MultipartBody.Builder().setType(MultipartBody.FORM) .addPart(part).build()
+        val sink = Buffer()
+        multipart.writeTo(sink)
+        val wire = sink.readUtf8()
+
+        assertTrue(wire.contains("payload"))
+        assertFalse(wire.contains("evil\""))
+        assertFalse(wire.contains("evil\"\r"))
+        assertTrue(wire.contains("name.txt"))
+    }
+
+    @Test
+    fun textPart_writesPlainValue() {
+        val sink = Buffer()
+        textPart("field-7").writeTo(sink)
+        assertEquals("field-7", sink.readUtf8())
+        assertTrue(textPart("x").contentType().toString().startsWith("text/plain"))
+    }
+
+    @Test
+    fun sanitizeFileName_stripsPathsQuotesAndCapsLength() {
+        assertEquals("report.pdf", sanitizeFileName("/a/b/report.pdf"))
+        assertEquals("c.txt", sanitizeFileName("a\\b\\c.txt"))
+        assertEquals("upload.bin", sanitizeFileName("  "))
+        assertEquals("upload.bin", sanitizeFileName("/only/path/"))
+        assertEquals(128, sanitizeFileName("x".repeat(200)).length)
+        assertFalse(sanitizeFileName("a\"b\nc.txt").contains('"'))
+        assertFalse(sanitizeFileName("a\"b\nc.txt").contains('\n'))
+    }
+
+    @Test
+    fun saveToTemp_successStreamsIntoStoreWithProgress() = runBlocking {
+        val store = FakeFileStore()
+        val progress = mutableListOf<Pair<Long, Long?>>()
+        val response = Response.success("hello".toResponseBody("text/plain".toMediaType()))
+
+        val result = response.saveToTemp(store, maxBytes = 1024) { received, total ->
+            progress += received to total
+        }
+
+        val blob = (result as Result.Success).value
+        assertEquals(5L, blob.sizeBytes)
+        assertEquals("hello", store.savedBytes?.decodeToString())
+        assertEquals(5L, progress.last().first)
+        assertEquals(5L, progress.last().second)
+    }
+
+    @Test
+    fun saveToTemp_httpErrorNeverCallsStore() = runBlocking {
+        val store = FakeFileStore()
+        val response = Response.error<okhttp3.ResponseBody>(
+            503,
+            "down".toResponseBody("text/plain".toMediaType()),
+        )
+
+        val result = response.saveToTemp(store, maxBytes = 1024)
+
+        val error = (result as Result.Failure).error
+        assertEquals("ERR_HTTP_503", error.code)
+        assertEquals(0, store.saveCalls)
+    }
+
+    @Test
+    fun saveToTemp_cancellationFromStorePropagates() = runBlocking {
+        val store = FakeFileStore(saveThrowable = CancellationException("stop"))
+        val response = Response.success("hello".toResponseBody("text/plain".toMediaType()))
+        try {
+            response.saveToTemp(store, maxBytes = 1024)
+            fail("CancellationException must propagate")
+        } catch (expected: CancellationException) {
+            // expected
+        }
+    }
+}

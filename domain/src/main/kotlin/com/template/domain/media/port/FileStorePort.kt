@@ -1,5 +1,6 @@
 package com.template.domain.media.port
 
+import com.template.domain.media.model.StoredBlob
 import com.template.domain.media.model.StoredFile
 import com.template.core.foundation.result.AppResult
 import java.io.InputStream
@@ -56,6 +57,38 @@ interface FileStorePort {
      * and never overrides the sniffed type.
      */
     suspend fun promoteTempFile(tempRef: String, mimeType: String = "image/jpeg"): AppResult<StoredFile>
+
+    /**
+     * Opens the private file behind [ref] for reading (e.g. to upload it).
+     * The caller owns the returned stream and must close it. Refs outside
+     * the media/temp/survey areas (or missing files) fail typed, never throw.
+     */
+    suspend fun openReadStream(ref: String): AppResult<InputStream>
+
+    /**
+     * Copies [input] into a new private TEMP file with NO content validation
+     * (generic bytes: downloads, attachments), aborting — without leaving a
+     * partial file — once more than [maxBytes] are read. The returned blob
+     * carries the temp ref, `application/octet-stream`, and the SHA-256 of
+     * the contents. The caller owns [input] and must close it; call
+     * [promoteTempBlob] (or [delete]) when done with the temp file.
+     */
+    suspend fun saveStreamToTemp(
+        input: InputStream,
+        maxBytes: Long,
+    ): AppResult<StoredBlob>
+
+    /**
+     * Atomically moves a temp blob (from [saveStreamToTemp]) into the
+     * permanent media area under [mimeType] (any well-formed media type).
+     * Unlike [promoteTempFile] the bytes are NOT decoded/validated — the
+     * caller vouches for them (e.g. a downloaded file whose SHA-256 it
+     * verified). The temp ref must resolve inside the temp area.
+     */
+    suspend fun promoteTempBlob(
+        tempRef: String,
+        mimeType: String,
+    ): AppResult<StoredBlob>
 
     /** Deletes the file behind [ref]; succeeds even if it is already gone. */
     suspend fun delete(ref: String): AppResult<Unit>

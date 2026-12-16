@@ -17,17 +17,20 @@ concurrency, lifecycle, release hardening).
 | --- | --- |
 | `:core:foundation` | Pure-JVM shared kernel: `Result`, `AppError`, `Logger`, `Clock`, dispatchers |
 | `:domain` | Pure-JVM business logic: entities, ports, use cases |
-| `:ui-kit` | Design system: full theme tokens + the complete opinionated Material3 wrapper catalog (`Button`, `Text`, `Scaffold`, … — the ONLY component library `:app`/features may use); display models only |
+| `:ui-kit` | Design system: full theme tokens + the complete opinionated Material3 wrapper catalog (`Button`, `Text`, `Scaffold`, … — the ONLY component library `:app`/features may use); pattern components (shimmer skeletons, `Avatar`/`RatingBar`/`MetricTile`/`Stepper`, pagination footers, `ExpandableText`, zoomable image, vertical pager, date-range picker, adaptive navigation suite); display models only |
 | `:feature:media` | Photo UI (home / camera / detail) + ViewModels (Navigation3) |
 | `:feature:fieldsync` | FieldSync pages (sign-in / surveys / new survey / detail / guidelines) on `:ui-kit` only; the current `:app` entry (in-memory data slice behind domain ports) |
+| `:feature:settings` | Settings page (persisted theme mode, onboarding flag) on `:ui-kit`; reached from the alerts sheet |
 | `:data` | Repository: Room rows + private files, kept consistent |
 | `:core:permissions` | Android runtime-permission status port |
 | `:core:files` | Private file store (`filesDir/media`, `filesDir/survey`, `filesDir/tmp`) |
-| `:core:persistence` | Room DB + DataStore camera preferences |
+| `:core:persistence` | Room DB + DataStore (camera prefs + generic user preferences: theme mode, onboarding) |
+| `:core:telemetry` | Concrete `Logger`: PII scrubber, breadcrumb ring buffer, console + bounded in-memory + rotating-file sinks (`filesDir/logs`); throwables recorded as class names only |
 | `:core:camera` | CameraX controller + Compose `CameraPreview` widget |
 | `:core:notifications` | App-wide toast/snackbar/dialog queue (`NotificationCenter`, `UiText` copy model, platform-Toast presenter); rendered by `:app`'s `NotificationHost` above NavDisplay |
 | `:core:clipboard` | Platform clipboard behind the foundation `ClipboardPort` (copy/get/has/clear plain text, never throws) |
-| `:core:network` | Connectivity observation (`ConnectivityManager` default-network callbacks) behind the domain `NetworkPort` — online/validated/metered/transport as a `Flow`; no `INTERNET` permission, no HTTP client |
+| `:core:network` | Connectivity observation (`ConnectivityManager` default-network callbacks) behind the domain `NetworkPort` — online/validated/metered/transport as a `Flow`; consumed by `:core:remote`, sends nothing itself |
+| `:core:remote` | HTTP client layer (Retrofit + OkHttp, kotlinx-serialization): offline fail-fast, bearer auth + single-flight 401 refresh, redacted logging, typed `AppError.Network` mapping, upload/download stream helpers — the template's only `INTERNET` holder |
 | `:core:location` | Foreground GPS/location (`LocationManager`, platform only — no Play Services) behind the domain `LocationPort`: one-shot fix, update stream, last-known, typed `AppResult` failures |
 | `:app` | Composition root (Koin), Navigation3 host, release signing/R8 |
 
@@ -36,6 +39,7 @@ Dependency rules are enforced mechanically:
 ```sh
 ./gradlew verifyModuleDag   # parses every build file, fails on DAG violations
 ./gradlew verifyUiKitOnly   # fails if :app/:feature main sources import Material3/icons directly
+./gradlew verifyDesignTokens # fails on raw hex/dp/Palette/MaterialTheme outside the design tokens
 ```
 
 All components come from `:ui-kit`'s wrappers (exposed to consumers
@@ -127,6 +131,48 @@ widgets: `NetworkStatusBanner` (hidden while online) and
 domain states. GPS is foreground-only and never persisted or transmitted
 by `:core:location`.
 
+## Remote API & file transfer
+
+Inject the domain `RemoteFilePort` (bound in `:app` to `:data`'s
+`RemoteFileRepository` over the `:core:remote` Retrofit client) — features
+never see Retrofit/OkHttp types:
+
+```kotlin
+// Upload a private-store file (multipart, extra scalar fields, progress).
+when (val result = remoteFiles.upload(
+    ref = stored.ref, mimeType = stored.mimeType, sizeBytes = stored.sizeBytes,
+    fields = mapOf("owner" to "field-7"),
+) { sent, total -> /* progress UI */ }) {
+    is Result.Success -> result.value.downloadUrl // server-side copy
+    is Result.Failure -> notifier.snackbar(remoteErrorText(result.error))
+}
+
+// Download into private temp storage (size-capped, SHA-256'd, partial temp
+// deleted on failure/cancel); promote/register when the bytes check out.
+when (val result = remoteFiles.download(url, maxBytes = RemoteFilePort.DEFAULT_MAX_BYTES)
+    { received, total -> /* progress UI */ }) {
+    is Result.Success -> store.promoteTempBlob(result.value.ref, "application/pdf")
+    is Result.Failure -> { /* AppError.Network: offline / HTTP status / IO */ }
+}
+```
+
+Client behaviour (`:core:remote`): requests fail fast with
+`ERR_NETWORK_OFFLINE` when `NetworkPort` reports no validated internet;
+a bearer token from `AccessTokenPort` is attached when present (the
+template binds a no-op signed-out provider — replace it with a real
+session/token store behind the same port); a 401 triggers one
+single-flight refresh and one replay (one-shot streaming uploads surface
+the 401 instead — retry them with a fresh stream); optional debug logging
+prints one redacted line per call (method/path/status/time only — never
+headers or bodies). All failures map to `AppError.Network`
+(`httpStatus`, path-only `endpoint`, `isRetryable` for 408/429/5xx and
+transport errors; server error `code`s arrive in `metadata["server_code"]`).
+The base URL comes from `BuildConfig.API_BASE_URL`
+(`TEMPLATE_API_BASE_URL` env or `-PapiBaseUrl=…`, defaulting to an
+`example.invalid` placeholder); certificate pins are `RemoteConfig`
+values. Nothing transmits unless a caller explicitly invokes the port —
+the private media/survey stores never upload implicitly.
+
 ## Build & test
 
 Requires JDK 17 (the pure-JVM modules auto-provision it via toolchain
@@ -190,7 +236,11 @@ build on a real device after touching them.
   location (`ACCESS_FINE/COARSE_LOCATION`, `:core:location` — requested by
   feature UI, never background location); `ACCESS_NETWORK_STATE` is the
   normal (install-time) permission behind `:core:network` connectivity
-  observation. There is no `INTERNET` permission and no HTTP client.
+  observation. `INTERNET` is held solely by `:core:remote` (the only HTTP
+  client layer; cleartext refused app-wide by `network_security_config`),
+  and nothing transmits unless a caller explicitly invokes
+  `RemoteFilePort` — the private media/survey stores never upload
+  implicitly. Telemetry logs stay on-device under `filesDir/logs`.
 - `allowBackup="false"` plus backup/data-extraction rules excluding every
   domain: photos, DB and preferences never leave the sandbox, including
   device-to-device transfer.

@@ -84,7 +84,7 @@ fun NetworkStatusBanner(
                 ) Icons.WifiOff else Icons.Wifi,
                 contentDescription = iconContentDescription,
                 tint = if (errorTinted) IconTint.ON_ERROR_CONTAINER else IconTint.ON_WARNING_CONTAINER,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(Theme.spacing.iconMd),
             )
             if (message != null) {
                 Text(
@@ -104,7 +104,7 @@ fun NetworkStatusBanner(
                     onClick = onAction,
                     variant = ButtonVariant.TEXT,
                     enabled = actionEnabled,
-                    minHeight = 36.dp,
+                    minHeight = Theme.spacing.tileSm,
                 )
             }
         }
@@ -181,7 +181,7 @@ fun LocationStatusCard(
                 Icon(
                     icon = icon,
                     contentDescription = iconContentDescription,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(Theme.spacing.xl),
                 )
                 Text(text = title, role = TextRole.TITLE_MEDIUM)
             }
@@ -190,7 +190,7 @@ fun LocationStatusCard(
             }
             if (state is LocationUiState.Loading) {
                 // Reuse the design-system spinner at inline size.
-                CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                CircularProgressIndicator(modifier = Modifier.size(Theme.spacing.xl))
             }
             val accuracy = (state as? LocationUiState.Available)?.accuracyText
             if (accuracy != null) {

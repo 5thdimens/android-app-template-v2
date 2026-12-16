@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button as MaterialButton
@@ -28,7 +27,9 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Icons
+import com.template.uikit.theme.ShapeToken
 import com.template.uikit.theme.Theme
+import com.template.uikit.theme.resolve
 
 /**
  * MaterialButton intent. `DESTRUCTIVE` is the ONLY way to get an error-coloured
@@ -56,8 +57,8 @@ fun Button(
     iconContentDescription: String? = null,
     // Breeze primary actions are 48dp pills; compact toolbar actions
     // (e.g. "New Survey") drop to 36dp with a label-medium role.
-    minHeight: Dp = 48.dp,
-    iconSize: Dp = 18.dp,
+    minHeight: Dp = Theme.spacing.fieldHeight,
+    iconSize: Dp = Theme.spacing.iconSm,
     labelRole: TextRole = TextRole.LABEL_LARGE,
     maxLines: Int = Int.MAX_VALUE,
     overflow: androidx.compose.ui.text.style.TextOverflow = androidx.compose.ui.text.style.TextOverflow.Clip,
@@ -92,7 +93,7 @@ fun Button(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     variant: ButtonVariant = ButtonVariant.PRIMARY,
-    minHeight: Dp = 48.dp,
+    minHeight: Dp = Theme.spacing.fieldHeight,
     contentPadding: androidx.compose.foundation.layout.PaddingValues =
         ButtonDefaults.ContentPadding,
     content: @Composable RowScope.() -> Unit,
@@ -100,12 +101,12 @@ fun Button(
     val sized = modifier.defaultMinSize(minHeight = minHeight)
     when (variant) {
         // Breeze controls are pill-shaped (9999px) — every variant, incl.
-        // destructive, resolves to CircleShape here (tier-3 component token).
+        // destructive, resolves to the FULL stadium here (tier-3 token).
         ButtonVariant.PRIMARY -> MaterialButton(
             onClick = onClick,
             modifier = sized,
             enabled = enabled,
-            shape = CircleShape,
+            shape = ShapeToken.FULL.resolve(),
             contentPadding = contentPadding,
             content = content,
         )
@@ -114,7 +115,7 @@ fun Button(
             onClick = onClick,
             modifier = sized,
             enabled = enabled,
-            shape = CircleShape,
+            shape = ShapeToken.FULL.resolve(),
             contentPadding = contentPadding,
             content = content,
         )
@@ -123,7 +124,7 @@ fun Button(
             onClick = onClick,
             modifier = sized,
             enabled = enabled,
-            shape = CircleShape,
+            shape = ShapeToken.FULL.resolve(),
             colors = ButtonDefaults.outlinedButtonColors(
                 containerColor = Theme.colors.surface,
                 contentColor = Theme.colors.onSurface,
@@ -137,7 +138,7 @@ fun Button(
             onClick = onClick,
             modifier = sized,
             enabled = enabled,
-            shape = CircleShape,
+            shape = ShapeToken.FULL.resolve(),
             contentPadding = contentPadding,
             content = content,
         )
@@ -146,7 +147,7 @@ fun Button(
             onClick = onClick,
             modifier = sized,
             enabled = enabled,
-            shape = CircleShape,
+            shape = ShapeToken.FULL.resolve(),
             colors = ButtonDefaults.buttonColors(
                 containerColor = Theme.colors.surfaceVariant,
                 contentColor = Theme.colors.onSurface,
@@ -161,7 +162,7 @@ fun Button(
             onClick = onClick,
             modifier = sized,
             enabled = enabled,
-            shape = CircleShape,
+            shape = ShapeToken.FULL.resolve(),
             colors = ButtonDefaults.buttonColors(
                 containerColor = Theme.colors.error,
                 contentColor = Theme.colors.onError,
@@ -264,7 +265,7 @@ fun ExtendedFloatingActionButton(
     MaterialExtendedFloatingActionButton(
         onClick = { if (enabled) onClick() },
         modifier = if (enabled) modifier else modifier.semantics { disabled() },
-        shape = CircleShape,
+        shape = ShapeToken.FULL.resolve(),
         containerColor = container,
         contentColor = contentColor,
     ) {

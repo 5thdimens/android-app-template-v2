@@ -1,5 +1,6 @@
 plugins {
     alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.serialization)
     // AGP 9.5 provides built-in Kotlin support; no kotlin-android plugin.
 }
 
@@ -36,12 +37,22 @@ dependencies {
     implementation(project(":core:foundation"))
     implementation(project(":domain"))
     implementation(project(":core:persistence"))
+    // Remote file transfer (:data/remote): Retrofit API interfaces + DTOs
+    // over the :core:remote client. Features never see either module.
+    implementation(project(":core:remote"))
+    implementation(libs.squareup.retrofit)
+    implementation(libs.squareup.okhttp)
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit4)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.squareup.okhttp.mockwebserver)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.kotlinx.coroutines.test)
+    // On-device mock backend (RemoteFileRepositoryDeviceTest) — loopback
+    // MockWebServer inside the instrumentation process; test-only.
+    androidTestImplementation(libs.squareup.okhttp.mockwebserver)
     androidTestImplementation(project(":core:files"))
 }

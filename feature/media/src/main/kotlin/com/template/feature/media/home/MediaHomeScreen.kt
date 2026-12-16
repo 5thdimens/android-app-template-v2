@@ -45,7 +45,7 @@ import com.template.uikit.component.LinearProgressIndicator
 import com.template.uikit.component.LoadingState
 import com.template.uikit.component.Scaffold
 import com.template.uikit.component.Text
-import com.template.uikit.theme.LocalSpacing
+import com.template.uikit.theme.Theme
 import java.io.File
 import java.time.Instant
 
@@ -63,7 +63,7 @@ fun MediaHomeScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val spacing = LocalSpacing.current
+    val spacing = Theme.spacing
     val notifier = LocalNotificationCenter.current
 
     // mimeType is passed as null: resolving it via ContentResolver.getType()
@@ -219,7 +219,7 @@ private fun MediaGrid(
     onOpenDetail: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val spacing = LocalSpacing.current
+    val spacing = Theme.spacing
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = spacing.md * 7),
         modifier = modifier,

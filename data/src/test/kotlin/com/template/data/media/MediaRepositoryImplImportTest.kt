@@ -8,6 +8,7 @@ import com.template.core.foundation.time.Clock
 import com.template.core.persistence.media.MediaDao
 import com.template.core.persistence.media.MediaEntity
 import com.template.domain.media.model.StoredFile
+import com.template.domain.media.model.StoredBlob
 import com.template.domain.media.port.FileStorePort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -124,6 +125,16 @@ private class FakeFileStore : FileStorePort {
 
     /** Hook invoked inside [listMediaRefs] (race simulation). */
     var onListMediaRefs: (() -> Unit)? = null
+
+    // Remote blob APIs are unused by this fake's suites; fail loudly if hit.
+    override suspend fun openReadStream(ref: String): AppResult<InputStream> =
+        throw UnsupportedOperationException("openReadStream not in this fake")
+
+    override suspend fun saveStreamToTemp(input: InputStream, maxBytes: Long): AppResult<StoredBlob> =
+        throw UnsupportedOperationException("saveStreamToTemp not in this fake")
+
+    override suspend fun promoteTempBlob(tempRef: String, mimeType: String): AppResult<StoredBlob> =
+        throw UnsupportedOperationException("promoteTempBlob not in this fake")
 
     override suspend fun listMediaRefs(): AppResult<List<String>> {
         onListMediaRefs?.invoke()

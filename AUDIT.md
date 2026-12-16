@@ -1693,3 +1693,459 @@ decision this pass), API 26–29 legacy location path is compile-only on
 this API 31 device, corrupt-DB index rebuild, HEIC API 26–27, `:ui-kit`
 snapshot tests.
 
+
+## Nineteenth-pass audit — Dec 14, 2026 (Stitch verbatim both modes + runtime-switchable design themes)
+
+Request: fetch the design system from Stitch project 9404398787114819956
+via MCP, apply it, make the theme easily switchable, then visually test
+on the attached device. Maintainer decisions: **Stitch verbatim wins**
+over the earlier stitch1 reconciliation (both modes); **runtime-
+selectable** brand themes in Settings (not compile-time only); full
+on-device visual pass.
+
+### Stitch extraction (MCP `list_design_systems`)
+
+Two systems: light Breeze (`canvas_node_node_6348944191757511864`) and
+Breeze Dark (`canvas_node_node_8638609753771344532`). Type/spacing/
+radius/motion identical in both; colours differ throughout dark.
+
+- Light: `on-secondary` `#191919`, `on-tertiary` `#333333` (Stitch
+  manifest foregrounds; stitch1 white overrides dropped).
+- Dark: adopted verbatim — bg `#101112`, surface `#1C1D1E`, surface-2
+  `#252628`, line `#313336`/`#262729`, ink `#F5F6F8`/`#A9ABAF`/`#7A7C80`,
+  secondary `#6AB1F3`, tertiary `#4BCFB6`, danger `#F86F69`,
+  primary-soft `#4A241B`/`#FFC9BB`, success `#60CB7C`/`#1D3723`,
+  warning `#F5B34C`/`#432E14`, inverse `#E7E8EB`. (Replaces the stitch1
+  dark ramp wholesale.)
+- Derived (documented in `breeze_spec.properties` + `Palette`): Stitch
+  dark success/warning foregrounds equal the colour itself, unusable
+  on the solid fill → solid on-colours use dark ink `#171819`; the
+  bright values serve as on-container colours instead.
+
+### Switchable architecture
+
+- `:ui-kit`: `AppThemeDefinition` bundles light+dark schemes,
+  typography, shapes, spacing, both status-colour sets and motion;
+  `AppThemes` registry resolves `AppThemeId` (fallback BREEZE for an
+  unregistered id). `Theme(themeId, darkTheme, dynamicColor)` is the
+  public root; an internal definition-explicit overload is the
+  test/preview seam. `dynamicColor=false` remains the default.
+  Pill shapes in Button/Chip/SearchBar now resolve via
+  `ShapeToken.FULL` (Breeze → `CircleShape`, zero pixel change).
+  `:ui-kit` still does not depend on `:domain`: domain `ThemeId` and
+  ui-kit `AppThemeId` are name-aligned vocabularies mapped
+  exhaustively in `:app` (the composition root).
+- Persistence: `UserPreferences.themeId` (default BREEZE) via new
+  DataStore key `theme_id` + `SetThemeIdUseCase`, mirroring the
+  `ThemeMode` slice (unknown name → BREEZE). Settings gains a
+  "Design theme" segmented picker under Appearance (currently a
+  single shipped option, Breeze — plumbing proved by a test-only
+  definition, not a fake brand). Adding a brand later = domain enum
+  entry + ui-kit definition + `:app` mapping line + Settings string.
+- Bug found on device: `StatusPill` (Surveys) and `DetailStatusPill`
+  paired `*_CONTAINER` surfaces with on-solid text colours
+  (`ON_SUCCESS`/`ON_WARNING`) — readable in light, dark-on-dark in
+  Stitch Dark. Fixed to `ON_*_CONTAINER` in both pills (SyncAlertsSheet
+  already paired correctly).
+
+### Verification (SM-A015F, API 31)
+
+- JVM: `:domain:test`, `:ui-kit`/`feature:settings`/
+  `core:persistence` unit tests green (incl. new conformance diffs for
+  light+dark, registry/definition-copy tests, themeId use-case + VM
+  tests); `:app:assembleDebug` + lint clean.
+- Connected: `:ui-kit` `BreezeDesignSystemE2ETest` **4/4** (rendered-
+  pixel swatches light+dark, Figtree packaging, new
+  definition-override switch test); `:core:persistence` **10/10**
+  (incl. `themeId_roundTrips`).
+- Visual (screenshots in /tmp/opencode/stitch-shots): Sign In, Surveys,
+  empty-templates state, Submission Detail, Guidelines, New Survey,
+  alerts sheet and Settings captured in **both** modes — all match
+  the Stitch screens (coral pill CTAs, dark soft containers with
+  bright glyphs, hairlines). Contrast watch-list checked on device:
+  light `#191919` on secondary / `#333333` on tertiary are not used
+  as large text surfaces in the current screens (no illegibility
+  observed); fixed status pills are bright-on-soft in dark and
+  dark-amber/green-on-soft in light. Runtime Light↔Dark switching is
+  instant; LIGHT persisted across reinstall and DARK across
+  force-stop/relaunch.
+
+## Addendum — Dec 15, 2026 (design-system consistency review of all core components)
+
+Full re-audit of every `:ui-kit` component (28 files) and the feature
+screens consuming them: raw hex lives only in `Theme.kt` (reference
+palette); no component imports `MaterialTheme` directly; no
+`fontSize`/`FontWeight`/`TextStyle` literals in components (type only
+via `TextRole`); all container/content colour pairings correct in
+both modes except the fixes below.
+
+### Fixed (dark-mode-breaking inverse surfaces)
+
+- `FieldInputs` photo remove-chip and `CarouselDots` used
+  `inverseSurface` scrims under white foregrounds — near-white in
+  Stitch Dark, stranding the white label/dots. Both now use the
+  always-black `scrim` role (dots: `onPrimary`, white in both modes).
+  Verified on device: detail-hero dots now read on the light hero
+  image in dark mode.
+
+### Fixed (token consistency)
+
+- `NavigationBar`: ripple clip `RoundedCornerShape(12.dp)` (off the
+  Breeze radius scale) → `Theme.shapes.small`; paddings/icon/min-height
+  → spacing tokens (`sm`/`xs`/`lg`/`iconNav`/`fieldHeight`, same values).
+- Tokenized duplicated dp values in `CircleIconButton` (`fieldHeight`/
+  `tileMd`/`iconMd`), `Connectivity` (`iconMd`/`tileSm`/`xl`), `Scaffold`
+  top bars (`md`/`sm`/`lg`), custom filter chip (`lg`), avatar overflow
+  disc (`tileMd`), carousel dots (`sm`/`xs`).
+- `Progress`: linear/circular tracks pinned to primary/primary-container
+  (was Material track defaults); `PullToRefreshBox` indicator pinned to
+  surface-container-low disc + primary spinner (state hoisted, `enabled`
+  semantics preserved); `DatePickerDialog` container pinned to
+  surface-container-high like every other dialog. Remaining M3-expression
+  defaults (wavy/loading indicators, tooltips, menus, pickers) derive
+  from the same color scheme, so they follow the active definition.
+- Features: Surveys export-row ripple clip `8.dp` → `Theme.shapes.small`;
+  alerts banner padding `14.dp` → `spacing.md`; sign-in text-button
+  min-heights `48.dp` → `spacing.fieldHeight`.
+
+Left as documented component-tier geometry (values from the Stitch
+screens, not brand tokens): border widths (1/1.5dp), checkbox 6dp
+shape, ripple/dot sizes, skeleton/preview boxes, 600dp content
+max-widths and window breakpoints, 6-7dp micro-gaps.
+
+### Verification (SM-A015F, API 31)
+
+- `:ui-kit` connectedDebugAndroidTest **79/79**; JVM suites green
+  (:domain, :ui-kit, :feature:settings/:fieldsync/:media, :app);
+  `verifyModuleDag`/`verifyUiKitOnly` OK; lint clean; `:app:assembleDebug`
+  + `installDebug` green. Spot visual: dark detail hero dots + bottom
+  navigation re-screenshotted (`/tmp/opencode/stitch-shots/20-*`).
+
+## Addendum — Dec 15, 2026 (theme switcher on the login page)
+
+The Settings appearance pickers (mode System/Light/Dark + design
+theme) are now also on the Sign In card, below the mode toggle:
+`SignInViewModel` observes persisted preferences and writes through
+the same `SetThemeModeUseCase`/`SetThemeIdUseCase` (failure → error
+snackbar via its existing notifier); segmenteds freeze while
+submitting like the rest of the form. Strings added to
+`fieldsync_strings.xml` (`fs_appearance_title`, `fs_theme_*`,
+`fs_design_theme_*`, `fs_theme_save_error`); DI updated
+(`SignInViewModel(get() x5)`).
+
+Verified on SM-A015F: login opens in persisted Dark with Dark
+selected; tapping Light re-renders the whole page light immediately
+and persists (scroll reveals the Breeze design-theme row, mirroring
+Settings). `:feature:fieldsync` connected **5/5** incl. new
+`tappingLightSegment_persistsMode_andUpdatesState`; lint + unit
+tests green. Screenshots: `/tmp/opencode/stitch-shots/21-23-*`.
+
+## Addendum — Dec 15, 2026 (top/bottom insets matched to original Breeze)
+
+Measured side-by-side on SM-A015F against the original project
+(`/home/agent/Downloads/untitled`, BOM 2024.09 / M3 1.3): our Surveys
+title sat +59px (+29.5dp, exactly one status inset) lower and our
+bottom bar floated 30px (15dp) higher than the original. Cause: M3
+1.5 `ScaffoldDefaults.contentWindowInsets` defaults to system bars,
+and our `:ui-kit` Scaffold didn't override it, so content was padded
+by the insets a second time on top of bars that already consume them
+(`windowInsetsPadding(statusBars)` / `navigationBarsPadding()` —
+identical in the original `BreezeComponents`).
+
+Fix (original semantics): `contentWindowInsets = WindowInsets(0,0,0,0)`
+in the ui-kit Scaffold; Sign In drops its Scaffold wrapper entirely
+(original is a bare Box owning insets via `safeDrawingPadding`).
+Post-fix landmarks match the original pixel-for-pixel (Surveys title
+y101-178, chips y365-394 vs orig 363-392, bottom-nav label y1437-1466);
+Sign In title shifted up by the removed double inset (card also
+taller now due to the theme switcher). Verified: ui-kit connected
+79/79, fieldsync connected 5/5, lint + unit green, installDebug.
+
+## Twentieth-pass audit — Dec 15, 2026 (design-system consistency + theme switching without ui-kit edits)
+
+Request: review the entire UI architecture/design system, ensure every
+component is consistent with the design system, and make the theme
+changeable/switchable without modifying `:ui-kit` components. A prior
+plan-mode review produced the findings; this pass implemented them
+(maintainer approved the plan, including the correction that the
+closed `AppThemeId` enum itself had to go).
+
+### Theme seam opened (Phase 1)
+
+- `AppThemeId` enum removed. `AppThemeDefinition.id` is now the string
+  registry key (domain `ThemeId.name` convention); `:ui-kit` bundles
+  Breeze under `AppThemes.BREEZE_ID`, and `:app`'s new
+  `AppThemeDefinitions` registry resolves persisted choices by name.
+  A brand registered there renders with zero `:ui-kit` changes;
+  `AppThemeDefinitionsTest` (new `:app` JVM suite) fails if a domain
+  `ThemeId` has no registered definition, replacing the old
+  compile-forced mapping.
+- New builder seam: `ColorSchemeSpec` / `TypographySpec` (+
+  `TypeStyleSpec`) / `ShapeSpec` token sheets and `appThemeDefinition()`
+  in `theme/Theme.kt`, using only compose-ui primitive types so
+  `:app` can register a brand without importing Material3. Completeness
+  is by construction (every role required); M3 `*Fixed` roles derive
+  from the matching containers — Breeze previously left them at M3
+  baseline defaults, now derived in both modes (keys in
+  `BreezeLightSpec`/`BreezeDarkSpec`; Breeze definitions rebuilt
+  through the specs, previews/tests unchanged in values).
+- `Palette`, `LocalSpacing`, `LocalStatusColors`, `LocalMotion` are
+  now `internal`; `StatusColors` ink3/line2/surface3 defaults (Breeze
+  light values) removed — every definition must supply its own.
+  `feature:media` migrated from `LocalSpacing.current` to the
+  `Theme.spacing` accessor (5 sites) like every other feature.
+- `dynamicColor` parameter removed from both `Theme` roots (no caller
+  passed true; it desynced scheme from status/spacing/motion locals).
+  Definition-explicit `Theme(definition=…)` is now public.
+
+### Tokenization (Phase 2, pixel-stable values)
+
+- New `Spacing` tokens: `contentMaxWidth` (600), `authCardMaxWidth`
+  (420), `searchMaxWidth` (360), `emptyTextMaxWidth` (300),
+  `illustrationWidth/Height` (240/128), `cardInset` (14), `gapXxs`
+  (5), `gapXs` (6), `labelGap` (7), `chipVertical` (9),
+  `attachmentPreview` (128), `textAreaMinHeight` (96).
+- Features: all 23 dp literals in `:feature:fieldsync` main sources
+  tokenized (600dp widths ×5, paddings, gaps, illustration size,
+  hero-sheet overlap → `pageMargin`); unused `dp` imports removed.
+  `MaxWidthContainer` default now resolves `spacing.contentMaxWidth`
+  (600; was a hardcoded 640 in a public default).
+- Components: `Button` 48/18dp defaults now read
+  `spacing.fieldHeight`/`iconSm`; exact-value swaps in `Chip`,
+  `Pagination`, `Display`, `FieldInputs`, `Carousel`, `Scaffold`,
+  `TextField`, `States` (illustration slot).
+
+### Component pins (Phase 3)
+
+- `Progress`: raw `Color`/`Dp` params removed from
+  `CircularProgressIndicator`; circular/linear/wavy/loading/contained
+  indicators all pin primary-on-primary-container (contained:
+  container + indicator on-colours). `LoadingOverlay` call site
+  simplified accordingly (same rendering).
+- `Scaffold`: CENTER_ALIGNED/MEDIUM top bars and `BottomAppBar` pin
+  `surface` container/scrolled colours like the custom bars.
+- `Dialog`: `AlertDialog` pins `EXTRA_LARGE` shape +
+  `surfaceContainerHigh`; `ModalBottomSheet` pins
+  `EXTRA_LARGE_TOP` + same container (alerts-sheet family).
+- `FilterChip`: elevated path now applies the same Breeze selected
+  colours (`FilterChipDefaults.filterChipColors`) as the standard
+  path — elevation no longer changes chip colours.
+- Raw-colour escape hatches removed: `TextField.containerColor`
+  (+ internal `FieldShell.containerOverride`) and `SkeletonBox`
+  base/highlight colour params (zero feature callers; shimmer derives
+  from theme as documented).
+
+### Chrome + picker deduplication (Phase 4)
+
+- `MainActivity`: system-bar icon appearance now follows the
+  *resolved* theme (`WindowCompat` in a `SideEffect`), so forced
+  LIGHT on a dark system (and vice versa) keeps bar icons legible;
+  navigation-bar contrast enforcement disabled so the bottom bar
+  colour extends edge-to-edge.
+- Manifest shell theme `@style/Theme.Template.Shell` (platform
+  parent) sets `windowBackground` from new `colors.xml` /
+  `values-night/colors.xml` (Breeze light `#FFFFFF` / dark
+  `#101112`), eliminating the platform-default first-frame flash.
+- New ui-kit `AppearanceSection` (mode + design-theme segmenteds,
+  string/index based, domain-free) replaces the duplicated picker
+  blocks in Settings and Sign In; test tags and submit-freeze
+  behaviour preserved.
+
+### Enforcement (Phase 5)
+
+- New root `verifyDesignTokens` task (wired into CI alongside
+  `verifyModuleDag`/`verifyUiKitOnly`): bans raw hex, dp/sp literals,
+  `Palette.`, raw locals and `MaterialTheme` in app/feature/camera
+  main sources; bans hex/`Palette`/`MaterialTheme.` in ui-kit
+  components with an explicit documented allowlist for component-tier
+  geometry (border strokes, window breakpoints 600/840, checkbox
+  6dp radius, carousel default widths, skeleton/previews,
+  stitch-spec one-offs in States/Display/FieldInputs); hex/dp may
+  live only in `theme/Theme.kt` outside `component/`. Proven
+  red→green with a temporary feature hex probe (reverted).
+
+### Verification (SM-A015F, API 31, XML-counted)
+
+- Gates: `verifyModuleDag` + `verifyUiKitOnly` + `verifyDesignTokens`
+  OK; `lintDebug` clean; JVM suites **185/185** (incl. builder/
+  registry tests + new `:app` registry-completeness suite);
+  `:app:assembleDebug` + signed `:app:assembleRelease` (R8) succeed.
+- Connected: `:ui-kit` **79/79** (incl. extended
+  `definitionOverrideSwitchesRenderedScheme`: fake definition now
+  differs in primary, typography size, shape radius, spacing and
+  status success colour, asserted via tokens and rendered button
+  pixels), `:feature:fieldsync` 5/5, `:core:persistence` 10/10,
+  `:feature:media` 1/1, `:app` 10/10.
+- On-device visual: light sign-in, dark (system) sign-in, forced
+  LIGHT on dark system (light page + dark bar icons), and LIGHT
+  persisted across force-stop/relaunch — screenshots in
+  `/tmp/opencode/theme-shots/01-04`. Signed release APK installed
+  and cold-started clean (`05-release-installed.png`); device
+  restored to system-light afterwards. App data was cleared during
+  testing (fresh first-run state).
+
+Deferred (unchanged): second shipped brand (seam proved by test-only
+fake definition), remote/JSON themes, snapshot framework,
+`:ui-kit-catalog`, per-brand icon sets/fonts (builder accepts any
+`FontFamily`), platform-toast styling (impossible), API 36/37 device.
+
+### Addendum — Dec 15, 2026 (Surveys count-badge shape)
+
+The "5" pill between "Active Sector Submissions" and Export All
+rendered as a squeezed vertical oval with its digit clipped. Two
+root causes, both fixed:
+
+- `ShapeToken.FULL` resolved to `CircleShape`, which is an ellipse
+  on wide pills (pointed ends). It now resolves to
+  `RoundedCornerShape(50)` — a true stadium at any aspect ratio
+  (identical circle on squares: avatars, discs, radio). The same
+  fix replaced wide-pill `clip(CircleShape)` calls in the custom
+  `FilterChip`, carousel dots container, navigation indicator,
+  `SortPill`, and Sign-In text clips.
+- The heading row measured the long title first and crushed the
+  badge into the remaining width at 360dp. The title is now
+  `weight(1f, fill=false)` with ellipsis overflow, so it yields
+  before the badge; badge/export paddings were balanced
+  (badge 8/2dp, export 2/4dp) so the full title still fits at
+  360dp. The badge keeps its total-count semantics (original
+  `totalCount`) and now publishes "N submissions" as its
+  accessibility label instead of a bare digit.
+
+Verified on SM-A015F: badge renders as a horizontal stadium pill
+with the digit fully visible and the full title intact
+(`/tmp/opencode/theme-shots/12-badge-final.png`); ui-kit 79/79,
+fieldsync 5/5, app 10/10 connected; lint + token gates clean.
+
+### Addendum — Dec 15, 2026 (empty-state illustration size/position)
+
+The templates-empty illustration rendered sliced in half (clipboard
+cut mid-frame). Root cause was the asset, not the slot: the bundled
+`empty_templates.jpg` was a 237x284 portrait crop of a different
+illustration, while the 240x128 slot (and the original app's
+`NoSurveysYetScreen`) was designed for the landscape 1376x768
+asset. Top-anchored cropping (pass 17) only moved the slice.
+
+Fix: restored the original landscape illustration (resized to
+720x402, q82, into `drawable-nodpi/empty_templates.jpg`), restored
+center crop/alignment in `NoTemplatesState` and ui-kit `EmptyState`
+(matching the original screen; the 240x128 `extraLarge`-clipped
+frame is unchanged). Verified on SM-A015F: full clipboard/tag/fern
+subject renders centered and uncropped
+(`/tmp/opencode/theme-shots/14-empty-illustration-fixed.png`);
+ui-kit 79/79 and fieldsync 5/5 connected suites pass.
+
+### Addendum — Dec 15, 2026 (empty-state illustration: Stitch original)
+
+Correction to the addendum above: on maintainer direction the
+illustration is now the Stitch project's own asset — extracted
+from the "No Surveys Yet" screen (node_12413967840302915642) of
+Stitch project 9404398787114819956 via `stitch download screen`
+(embedded 1200x896 JPEG; clipboard + teal leaf + location pin on
+white), resized to 720x538 q82 into
+`drawable-nodpi/empty_templates.jpg`. The slot returns to the
+Stitch HTML spec exactly: 240x128dp, `object-cover` anchored TOP
+(the asset's subject occupies the upper ~60%, so the crop cuts
+only empty lower margin). Verified on SM-A015F: full subject
+renders centered and uncropped
+(`/tmp/opencode/theme-shots/16-empty-stitch-original.png`);
+ui-kit 79/79, fieldsync 5/5 connected suites pass.
+
+## Twenty-first-pass audit — Dec 15, 2026 (per-component device E2E + field clear buttons)
+
+Request: deep codebase analysis, then end-to-end tests on the attached
+device for every core and UI component one by one incrementally, fixing
+bugs as found; no backend exists (mock one if needed); finish by adding
+a clear (×) button to text/date/time/search/autoselect/dropdown fields
+that empties the field when pressed. Device: SM-A015F (API 31), awake,
+`svc power stayon true`; all counts below are XML-verified (Gradle exit
+codes alone proved false-green again — see below).
+
+### New on-device suites (mock backend is test-only MockWebServer)
+
+* `:core:telemetry` `TelemetryDeviceTest` (7): rotating-file sink on the
+  real filesystem (rotation caps, 4-thread emitters lose nothing,
+  shutdown/flush contract), PII scrubbing in persisted bytes, throwable
+  class-name-only, release posture (info dropped), broken-sink containment.
+* `:core:remote` `RemoteHttpDeviceTest` (10): JVM suite's MockWebServer
+  contract on device threads/loopback — health, offline fail-fast
+  (`requestCount == 0`), bearer attach, single-flight 401 refresh over 5
+  concurrent calls (the `runBlocking(IO)` interceptor bridge holds up on
+  device dispatcher threads), refresh-fail 401, one-shot refusal,
+  redacted logging, typed HTTP errors, read timeout. **Harness fix:**
+  the test APK's platform-default network policy rejects cleartext
+  loopback (`UnknownServiceException`); added androidTest-only manifests
+  + loopback-scoped `network_security_config` in `:core:remote` and
+  `:data` (production cleartext refusal unchanged).
+* `:data` `RemoteFileRepositoryDeviceTest` (7, suite 13): upload
+  multipart/progress integrity, download→private-temp→promote with
+  SHA-256 match, oversized + cancelled downloads leave no temp file,
+  offline fail-fast, 429 `server_code` surfacing without message leak,
+  missing-ref upload touches no socket. Real `AppFileStore` throughout.
+* `:feature:settings` `SettingsScreenDeviceTest` (4): segmented mode
+  selection persists through the port into VM state; onboarding replay
+  flips flag + copy; design-theme segment renders.
+* `:ui-kit` `CatalogCoverageTest` (22) + `ClearButtonTest` (12): every
+  previously untested catalog family now exercised on device (chips,
+  multi-choice segmented, tabs/rail, pagers/dots, expressive carousels,
+  swipe-to-dismiss, pull-to-refresh, error card/banner, progress family,
+  icon/back buttons, badged box, tooltip/rich tooltip, zoomable image,
+  app bars, permanent drawer, adaptive navigation, permission rationale,
+  date-range dialog) plus the clear-button matrix below.
+
+### Bugs found and fixed
+
+1. **`ZoomableImage`/`Image` crashed composition on `ImageBitmap`
+   models** (Coil 3 `IllegalArgumentException: Unsupported type`):
+   bitmap models now render via foundation `Image`; null/unsupported
+   models render the placeholder box. Regression tests included.
+2. **`DateRangePickerDialog` crashed on open**
+   (`IllegalStateException`: LazyColumn measured at infinite height) —
+   the scroll-Column wrapper measured the picker's month list unbounded.
+   The picker now gets an explicit fraction-of-available height. The
+   dialog had no feature callers and shipped latent.
+3. **Clear-button fallout in the FieldSync E2E:** the time field gained
+   a second click target (×), breaking an exactly-one-node selector;
+   the journey now disambiguates by the opener's value text.
+4. **README privacy contract contradicted the code** ("no INTERNET
+   permission and no HTTP client"); corrected (`:core:remote` is the
+   sole INTERNET holder, cleartext refused, nothing uploads implicitly).
+
+### Field clear (×) buttons (final deliverable)
+
+Shared `ClearFieldButton` (48dp, merged `Role.Button`) in `:ui-kit`;
+shown only while the field has content and is enabled/editable, tap
+empties it. Wired into: `TextField` (+ `DecimalField`/`NumberField`
+forwarding), `TextAreaField` (top-end, text wraps clear),
+`OutlinedTextField` (composes before the trailing glyph), `DateField`
+(now shown by default when a date is present; was opt-in via label),
+`TimeField` (new nullable `onTimeChange(Int?, Int?)` — `(null, null)`
+is the clear, mirroring `DateField`; fieldsync VM already modelled
+nullable hour/minute), `SearchField` (pre-existing, gained opt-out),
+`SearchBar`/`DockedSearchBar` (the searchable-select/"autoselect"
+surface — no separate autocomplete component exists in the catalog),
+and `ExposedDropdownMenu` (× before the chevron forwards the `onSelect(-1)`
+clear sentinel; the fieldsync vegetation handler now uses `getOrNull`,
+which also removes a latent index crash). Localised labels wired at all
+fieldsync call sites (`fs_clear_field` generic, plus
+`fs_clear_time`/`fs_clear_selection`); opt-outs via `showClearButton`.
+Verified live on the minified release: sign-in email × tap clears only
+the email field (uiautomator dump before/after).
+
+### Verification (SM-A015F, XML-counted)
+
+* Gates: `verifyModuleDag` (18 modules) + `verifyUiKitOnly` +
+  `verifyDesignTokens` OK; `lintDebug` clean (one daemon-metaspace
+  death mid-run, green on re-run — recorded host flake).
+* JVM suites 226/226. Connected: persistence 10, files 21, permissions 1,
+  clipboard 1, camera 2, network 2, location 7, telemetry 7, remote 10,
+  data 13, media 1, settings 4, ui-kit 113, fieldsync 5, app 10 —
+  **207/207**. (One combined run hit the known signed-release/debug
+  `INSTALL_FAILED_UPDATE_INCOMPATIBLE` false-green with 0 app tests;
+  uninstalled and re-ran app alone XML-verified 10/10.)
+* `:app:assembleDebug` + signed `:app:assembleRelease` (R8, apksigner
+  verified, 4.8 MB) succeed; release installed and cold-launched clean
+  (2.2 s, crash buffer empty), sign-in × behaviour driven manually above.
+* Deferred (unchanged): `:feature:media` reachability in the `:app`
+  shell (FieldSync is the entry; media covered at component level),
+  corrupt-DB index rebuild, HEIC API 26–27, snapshot tests, API 36/37
+  device, a live backend (mock-only by maintainer decision).

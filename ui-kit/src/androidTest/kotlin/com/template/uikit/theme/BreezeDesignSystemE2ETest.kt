@@ -1,6 +1,7 @@
 package com.template.uikit.theme
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.template.uikit.R
@@ -40,7 +42,8 @@ import kotlin.math.abs
  *     Stitch-specified hex values (container colors sampled from the
  *     captured bitmap, tolerance ≤3/channel),
  *  3. the Figtree font resources are packaged in the APK and loadable,
- *  4. the derived dark scheme branch resolves to the documented ramp.
+ *  4. the dark scheme branch resolves to the Stitch Breeze Dark ramp,
+ *  5. a swapped AppThemeDefinition renders its own scheme (switchable seam).
  *
  * Expected values come from the Stitch project fixture semantics
  * (Palette/spec properties); see BreezeThemeConformanceTest for the
@@ -58,6 +61,7 @@ class BreezeDesignSystemE2ETest {
     private var capturedStatus: StatusColors? = null
     private var capturedSpacing: Spacing? = null
     private var capturedMotion: Motion? = null
+    private var capturedShapes: androidx.compose.material3.Shapes? = null
 
     @Composable
     private fun CaptureTokens() {
@@ -66,6 +70,7 @@ class BreezeDesignSystemE2ETest {
         capturedStatus = Theme.statusColors
         capturedSpacing = Theme.spacing
         capturedMotion = Theme.motion
+        capturedShapes = Theme.shapes
     }
 
     private fun channelDiff(a: Int, b: Int): Int {
@@ -223,6 +228,59 @@ class BreezeDesignSystemE2ETest {
     }
 
     @Test
+    fun definitionOverrideSwitchesRenderedScheme() {
+        // Proves the switchable-theme seam end-to-end (rendered pixels,
+        // not just resolution): a copied definition differing in
+        // colour, typography, shapes, spacing and status colours
+        // renders all of them through the same Theme root and real
+        // components feature code uses — no feature edits needed to
+        // swap brands, and no Breeze value leaks through.
+        val fakeBlue = Color(0xFF0000FF)
+        val fakeGreen = Color(0xFF00FF00)
+        val fakeDefinition = BreezeThemeDefinition.copy(
+            darkColorScheme = BreezeDarkColorScheme.copy(primary = fakeBlue),
+            typography = BreezeTypography.copy(
+                bodyMedium = BreezeTypography.bodyMedium.copy(fontSize = 22.sp),
+            ),
+            shapes = androidx.compose.material3.Shapes(medium = RoundedCornerShape(4.dp)),
+            spacing = BreezeThemeDefinition.spacing.copy(xl = 40.dp),
+            darkStatusColors = DarkStatusColors.copy(success = fakeGreen),
+        )
+        composeRule.setContent {
+            Theme(definition = fakeDefinition, darkTheme = true) {
+                CaptureTokens()
+                Column(modifier = Modifier.testTag("swatches")) {
+                    Box(
+                        Modifier.size(56.dp).testTag("sw-fake-primary")
+                            .background(Theme.colors.primary),
+                    )
+                    Button(text = "Fake brand", onClick = {}, modifier = Modifier.testTag("btn-fake"))
+                }
+            }
+        }
+        composeRule.runOnIdle {
+            assertEquals(fakeBlue, capturedScheme!!.primary)
+            assertEquals(22.sp, capturedTypography!!.bodyMedium.fontSize)
+            assertEquals(RoundedCornerShape(4.dp), capturedShapes!!.medium)
+            assertEquals(40.dp, capturedSpacing!!.xl)
+            assertEquals(fakeGreen, capturedStatus!!.success)
+        }
+        val bitmap = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        // sample() keys off the "swatches" root tag; wrap assert manually:
+        val node = composeRule.onNodeWithTag("sw-fake-primary").fetchSemanticsNode()
+        val b = node.boundsInRoot
+        val cx = (b.left + b.right).toInt() / 2
+        val cy = (b.top + b.bottom).toInt() / 2
+        val scaleX = bitmap.width.toFloat() / composeRule.onRoot().fetchSemanticsNode().boundsInRoot.width
+        val scaleY = bitmap.height.toFloat() / composeRule.onRoot().fetchSemanticsNode().boundsInRoot.height
+        val px = bitmap.getPixel((cx * scaleX).toInt().coerceIn(0, bitmap.width - 1), (cy * scaleY).toInt().coerceIn(0, bitmap.height - 1))
+        val diff = channelDiff(px, fakeBlue.toArgb())
+        assertTrue("fake-definition swatch: channel diff $diff", diff <= 3)
+        // The real component follows the fake definition too.
+        assertSwatch("btn-fake", fakeBlue, bitmap, searchRow = true)
+    }
+
+    @Test
     fun figtreeFontResourcesArePackagedAndLoadable() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val fontIds = listOf(
@@ -249,7 +307,7 @@ class BreezeDesignSystemE2ETest {
     }
 
     @Test
-    fun darkThemeResolvesDerivedRampOnDevice() {
+    fun darkThemeResolvesStitchDarkRampOnDevice() {
         composeRule.setContent {
             Theme(darkTheme = true) {
                 CaptureTokens()

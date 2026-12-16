@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
@@ -35,11 +36,13 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.template.core.notifications.LocalNotificationCenter
 import com.template.core.notifications.UiText
+import com.template.domain.settings.model.ThemeId
+import com.template.domain.settings.model.ThemeMode
 import com.template.feature.fieldsync.R
+import com.template.uikit.component.AppearanceSection
 import com.template.uikit.component.Button
 import com.template.uikit.component.Card
 import com.template.uikit.component.CardVariant
@@ -47,7 +50,6 @@ import com.template.uikit.component.ImeAction
 import com.template.uikit.component.Icon
 import com.template.uikit.component.IconTint
 import com.template.uikit.component.KeyboardType
-import com.template.uikit.component.Scaffold
 import com.template.uikit.component.Text
 import com.template.uikit.component.TextColor
 import com.template.uikit.component.TextField
@@ -69,20 +71,21 @@ fun SignInScreen(
         if (state.signedIn) onSignedIn()
     }
 
-    Scaffold(modifier = modifier) { innerPadding ->
-        SignInContent(
-            state = state,
-            onEmailChange = viewModel::onEmailChange,
-            onPasswordChange = viewModel::onPasswordChange,
-            onCollectorNameChange = viewModel::onCollectorNameChange,
-            onTogglePasswordVisibility = viewModel::onTogglePasswordVisibility,
-            onToggleAuthMode = viewModel::onToggleAuthMode,
-            onSubmit = viewModel::onSubmit,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        )
-    }
+    // No Scaffold, matching the original Breeze SignInScreen: the
+    // content Box owns its insets via safeDrawingPadding (a Scaffold
+    // would add the system-bar insets a second time via innerPadding).
+    SignInContent(
+        state = state,
+        onEmailChange = viewModel::onEmailChange,
+        onPasswordChange = viewModel::onPasswordChange,
+        onCollectorNameChange = viewModel::onCollectorNameChange,
+        onTogglePasswordVisibility = viewModel::onTogglePasswordVisibility,
+        onToggleAuthMode = viewModel::onToggleAuthMode,
+        onSubmit = viewModel::onSubmit,
+        onThemeModeChange = viewModel::onThemeModeChange,
+        onThemeIdChange = viewModel::onThemeIdChange,
+        modifier = modifier.fillMaxSize(),
+    )
 }
 
 /**
@@ -101,6 +104,8 @@ private fun SignInContent(
     onTogglePasswordVisibility: () -> Unit,
     onToggleAuthMode: () -> Unit,
     onSubmit: () -> Unit,
+    onThemeModeChange: (ThemeMode) -> Unit = {},
+    onThemeIdChange: (ThemeId) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val spacing = Theme.spacing
@@ -143,7 +148,7 @@ private fun SignInContent(
             shape = ShapeToken.EXTRA_LARGE,
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 420.dp),
+                .widthIn(max = spacing.authCardMaxWidth),
         ) {
             Column(
                 modifier = Modifier.padding(spacing.xl),
@@ -166,7 +171,7 @@ private fun SignInContent(
                             icon = Icons.AutoAwesome,
                             contentDescription = null,
                             tint = IconTint.ON_PRIMARY_CONTAINER,
-                            modifier = Modifier.size(28.dp),
+                            modifier = Modifier.size(spacing.section),
                         )
                     }
                     Text(
@@ -199,6 +204,7 @@ private fun SignInContent(
                             TextField(
                                 value = state.collectorName,
                                 onValueChange = onCollectorNameChange,
+                                clearContentDescription = stringResource(R.string.fs_clear_field),
                                 enabled = !state.isSubmitting,
                                 modifier = Modifier.fillMaxWidth(),
                                 placeholder = stringResource(R.string.fs_collector_name_placeholder),
@@ -216,6 +222,7 @@ private fun SignInContent(
                         TextField(
                             value = state.email,
                             onValueChange = onEmailChange,
+                            clearContentDescription = stringResource(R.string.fs_clear_field),
                             enabled = !state.isSubmitting,
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = stringResource(R.string.fs_email_placeholder),
@@ -233,6 +240,7 @@ private fun SignInContent(
                         TextField(
                             value = state.password,
                             onValueChange = onPasswordChange,
+                            clearContentDescription = stringResource(R.string.fs_clear_field),
                             enabled = !state.isSubmitting,
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = stringResource(R.string.fs_password_placeholder),
@@ -266,8 +274,8 @@ private fun SignInContent(
                                     role = TextRole.LABEL_MEDIUM,
                                     color = TextColor.ON_PRIMARY_CONTAINER,
                                     modifier = Modifier
-                                        .clip(CircleShape)
-                                        .defaultMinSize(minHeight = 48.dp)
+                                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
+                                        .defaultMinSize(minHeight = spacing.fieldHeight)
                                         .clickable(
                                             enabled = !state.isSubmitting,
                                             role = Role.Button,
@@ -349,8 +357,8 @@ private fun SignInContent(
                         text = prompt,
                         role = TextRole.BODY_SMALL,
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
+                            .defaultMinSize(minHeight = spacing.fieldHeight)
                             // Frozen while submitting: flipping mode
                             // mid-flight would swap the form context under
                             // the in-flight sign-in (VM captured mode at
@@ -358,9 +366,42 @@ private fun SignInContent(
                             .clickable(enabled = !state.isSubmitting, role = Role.Button) {
                                 onToggleAuthMode()
                             }
-                            .padding(horizontal = spacing.sm, vertical = 6.dp),
+                            .padding(horizontal = spacing.sm, vertical = spacing.gapXs),
                     )
                 }
+
+                // Appearance switcher (also in Settings): persisted
+                // mode + design theme, applied immediately by the shell
+                // so the whole login page re-renders in the new theme.
+                // Frozen while submitting, like the rest of the form.
+                AppearanceSection(
+                    title = stringResource(R.string.fs_appearance_title),
+                    modeOptions = listOf(
+                        stringResource(R.string.fs_theme_system),
+                        stringResource(R.string.fs_theme_light),
+                        stringResource(R.string.fs_theme_dark),
+                    ),
+                    selectedModeIndex = state.themeMode.ordinal,
+                    onModeSelect = { index ->
+                        onThemeModeChange(ThemeMode.entries[index])
+                    },
+                    designThemeTitle = stringResource(R.string.fs_design_theme_title),
+                    themeOptions = ThemeId.entries.map { themeId ->
+                        stringResource(
+                            when (themeId) {
+                                ThemeId.BREEZE -> R.string.fs_theme_breeze
+                            },
+                        )
+                    },
+                    selectedThemeIndex = state.themeId.ordinal,
+                    onThemeSelect = { index ->
+                        onThemeIdChange(ThemeId.entries[index])
+                    },
+                    enabled = !state.isSubmitting,
+                    modeTestTag = "signin_theme_mode_segmented",
+                    themeTestTag = "signin_theme_id_segmented",
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

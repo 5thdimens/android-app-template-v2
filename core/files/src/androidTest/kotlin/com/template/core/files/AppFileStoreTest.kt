@@ -16,6 +16,7 @@ import org.junit.runner.RunWith
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 
 @RunWith(AndroidJUnit4::class)
 class AppFileStoreTest {
@@ -240,5 +241,121 @@ class AppFileStoreTest {
         assertTrue(result is Result.Success)
         assertTrue("non-media private file must survive delete(ref)", stray.exists())
         stray.delete()
+    }
+
+    // -- Generic blob APIs (remote download/upload support) -----------------
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+
+    @Test
+    fun saveStreamToTemp_storesGenericBytesWithShaInTmp() = runTest {
+        val payload = "hello blob".toByteArray()
+
+        val result = store.saveStreamToTemp(ByteArrayInputStream(payload), maxBytes = 1024)
+
+        val blob = (result as Result.Success).value
+        assertEquals("application/octet-stream", blob.mimeType)
+        assertEquals(payload.size.toLong(), blob.sizeBytes)
+        assertEquals(sha256Hex(payload), blob.sha256)
+        val file = File(blob.ref)
+        assertTrue(file.exists())
+        assertTrue(file.absolutePath.startsWith(File(context.filesDir, "tmp").absolutePath))
+        assertTrue(payload.contentEquals(file.readBytes()))
+    }
+
+    @Test
+    fun saveStreamToTemp_abortsOverCapWithoutLeavingTempFile() = runTest {
+        val tmpDir = File(context.filesDir, "tmp").apply { mkdirs() }
+        val before = tmpDir.listFiles()?.size ?: 0
+
+        val result = store.saveStreamToTemp(
+            ByteArrayInputStream(ByteArray(64)),
+            maxBytes = 8,
+        )
+
+        assertTrue(result is Result.Failure)
+        assertEquals("ERR_FILE_TOO_LARGE", (result as Result.Failure).error.code)
+        assertEquals(before, tmpDir.listFiles()?.size ?: 0)
+    }
+
+    @Test
+    fun saveStreamToTemp_rejectsEmptyStreamWithoutLeavingFile() = runTest {
+        val tmpDir = File(context.filesDir, "tmp").apply { mkdirs() }
+        val before = tmpDir.listFiles()?.size ?: 0
+
+        val result = store.saveStreamToTemp(ByteArrayInputStream(ByteArray(0)), maxBytes = 8)
+
+        assertTrue(result is Result.Failure)
+        assertEquals(before, tmpDir.listFiles()?.size ?: 0)
+    }
+
+    @Test
+    fun openReadStream_readsTempBlobAndRefusesOutsideRefs() = runTest {
+        val payload = "readable".toByteArray()
+        val blob = (store.saveStreamToTemp(ByteArrayInputStream(payload), 1024) as Result.Success).value
+
+        val opened = store.openReadStream(blob.ref)
+        val stream = (opened as Result.Success).value
+        val readBack = stream.use { it.readBytes() }
+        assertTrue(payload.contentEquals(readBack))
+
+        // A stray private file outside media/tmp/survey is never readable.
+        val stray = File(context.filesDir, "keep.txt").apply { writeText("x") }
+        val refused = store.openReadStream(stray.absolutePath)
+        assertTrue(refused is Result.Failure)
+        stray.delete()
+
+        // Nor is a missing file inside the store areas.
+        val missing = File(File(context.filesDir, "media"), "nope.bin").absolutePath
+        assertTrue(store.openReadStream(missing) is Result.Failure)
+    }
+
+    @Test
+    fun openReadStream_refusesSymlinkEscapingStore() = runTest {
+        val outside = File(context.cacheDir, "escape-target.txt").apply { writeText("x") }
+        val tmpDir = File(context.filesDir, "tmp").apply { mkdirs() }
+        val link = File(tmpDir, "escape-link.bin")
+        android.system.Os.symlink(outside.absolutePath, link.absolutePath)
+
+        val result = store.openReadStream(link.absolutePath)
+
+        assertTrue(result is Result.Failure)
+        assertTrue("symlink target outside store must survive", outside.exists())
+        link.delete()
+        outside.delete()
+    }
+
+    @Test
+    fun promoteTempBlob_movesIntoMediaWithNormalizedMimeAndSameSha() = runTest {
+        val payload = "portable document bytes".toByteArray()
+        val temp = (store.saveStreamToTemp(ByteArrayInputStream(payload), 1024) as Result.Success).value
+
+        val result = store.promoteTempBlob(temp.ref, "Application/PDF")
+
+        val blob = (result as Result.Success).value
+        assertEquals("application/pdf", blob.mimeType)
+        assertEquals(sha256Hex(payload), blob.sha256)
+        val promoted = File(blob.ref)
+        assertTrue(promoted.exists())
+        assertTrue(promoted.absolutePath.startsWith(File(context.filesDir, "media").absolutePath))
+        assertTrue(promoted.name.endsWith(".pdf"))
+        assertTrue(payload.contentEquals(promoted.readBytes()))
+        assertFalse("temp ref must be consumed by promotion", File(temp.ref).exists())
+    }
+
+    @Test
+    fun promoteTempBlob_rejectsOutsideTempBadMimeAndKeepsTempOnFailure() = runTest {
+        val stray = File(context.filesDir, "keep.txt").apply { writeText("x") }
+        assertTrue(store.promoteTempBlob(stray.absolutePath, "text/plain") is Result.Failure)
+        assertTrue(stray.exists())
+        stray.delete()
+
+        val temp = (store.saveStreamToTemp(ByteArrayInputStream("abc".toByteArray()), 16)
+            as Result.Success).value
+        val badMime = store.promoteTempBlob(temp.ref, "not-a-mime")
+        assertTrue(badMime is Result.Failure)
+        assertTrue("temp must survive a failed promotion for caller cleanup", File(temp.ref).exists())
     }
 }

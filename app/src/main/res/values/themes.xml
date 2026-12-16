@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Platform-parent shell theme: only fixes the pre-Compose
+         window background (first frame / recents snapshot). All
+         in-app colours come from the Compose design-system theme. -->
+    <style name="Theme.Template.Shell" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+    </style>
+</resources>

@@ -3,6 +3,7 @@ package com.template.uikit.component
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,7 +11,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicSecureTextField
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -39,8 +39,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction as UiImeAction
 import androidx.compose.ui.text.input.KeyboardType as UiKeyboardType
@@ -215,21 +215,20 @@ internal fun rejectBeyondLength(maxLength: Int): InputTransformation =
 @Composable
 internal fun FieldShell(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(14.dp),
+    shapeToken: ShapeToken = ShapeToken.MEDIUM,
     active: Boolean,
     isError: Boolean = false,
     enabled: Boolean = true,
-    minHeight: androidx.compose.ui.unit.Dp = 48.dp,
-    containerOverride: Color? = null,
+    minHeight: androidx.compose.ui.unit.Dp? = null,
     content: @Composable () -> Unit,
 ) {
+    val shape = shapeToken.resolve()
     val colors = Theme.colors
     val status = Theme.statusColors
     val motionMs = Theme.motion.stateChangeMs
     val container by animateColorAsState(
         targetValue = when {
             !enabled -> colors.surfaceVariant.copy(alpha = 0.55f)
-            containerOverride != null -> containerOverride
             active || isError -> colors.surfaceVariant
             else -> status.surface3
         },
@@ -251,7 +250,7 @@ internal fun FieldShell(
         border = BorderStroke(if (active || isError) 1.5.dp else 1.dp, border),
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = minHeight),
+            .defaultMinSize(minHeight = minHeight ?: Theme.spacing.fieldHeight),
     ) {
         content()
     }
@@ -263,7 +262,7 @@ private fun FieldLabelLine(label: String, enabled: Boolean = true) {
         text = label,
         role = TextRole.LABEL_MEDIUM,
         color = if (enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
-        modifier = Modifier.padding(bottom = 4.dp),
+        modifier = Modifier.padding(bottom = Theme.spacing.xs),
     )
 }
 
@@ -273,8 +272,39 @@ private fun FieldSupportingLine(text: String, isError: Boolean) {
         text = text,
         role = TextRole.BODY_SMALL,
         color = if (isError) TextColor.ERROR else TextColor.ON_SURFACE_VARIANT,
-        modifier = Modifier.padding(top = 4.dp),
+        modifier = Modifier.padding(top = Theme.spacing.xs),
     )
+}
+
+/**
+ * Shared field clear (×) affordance: 48dp merged button semantics with the
+ * close glyph; [contentDescription] is the accessible name (callers localise
+ * it — the ui-kit never hardcodes user-visible copy). Callers decide
+ * visibility (content present + field enabled/editable); this button itself
+ * still honours [enabled] so a frozen form cannot be cleared under a save.
+ */
+@Composable
+internal fun ClearFieldButton(
+    contentDescription: String?,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .defaultMinSize(
+                minWidth = Theme.spacing.fieldHeight,
+                minHeight = Theme.spacing.fieldHeight,
+            )
+            .clickable(enabled = enabled, role = Role.Button) { onClick() },
+    ) {
+        Icon(
+            icon = Icons.Close,
+            contentDescription = contentDescription,
+            tint = IconTint.ON_SURFACE_VARIANT,
+            modifier = Modifier.size(Theme.spacing.iconSm),
+        )
+    }
 }
 
 /**
@@ -303,6 +333,13 @@ fun TextField(
     // When set, the trailing glyph becomes an icon button (password
     // visibility toggles, clear-field actions) instead of a static glyph.
     trailingIconOnClick: (() -> Unit)? = null,
+    // Clear (×) affordance: shown before the trailing glyph while the
+    // field has text, is enabled and not read-only; tapping forwards
+    // `onValueChange("")` exactly like selecting-and-deleting the text
+    // (parents that reject edits resync via the synced adapter).
+    // [clearContentDescription] is its localised accessible name.
+    showClearButton: Boolean = true,
+    clearContentDescription: String? = null,
     // Password masking owned here: callers pass visibility state only,
     // never raw VisualTransformation types.
     isPassword: Boolean = false,
@@ -314,7 +351,6 @@ fun TextField(
     // Legacy Material filled-field knob kept for call-site compatibility;
     // the Breeze chrome never draws an indicator line.
     showIndicator: Boolean = true,
-    containerColor: Color = Color.Unspecified,
     keyboardType: KeyboardType = KeyboardType.TEXT,
     imeAction: ImeAction = ImeAction.UNSPECIFIED,
     onImeAction: (() -> Unit)? = null,
@@ -352,27 +388,27 @@ fun TextField(
     )
     val placeholderColor = if (placeholderInk3) status.ink3 else colors.onSurfaceVariant
 
+    val spacing = Theme.spacing
     val startPadding = when {
-        leadingIcon != null && compactHorizontalPadding -> 2.dp
-        leadingIcon != null -> 4.dp
-        compactHorizontalPadding -> 12.dp
-        else -> 16.dp
+        leadingIcon != null && compactHorizontalPadding -> spacing.micro
+        leadingIcon != null -> spacing.xs
+        compactHorizontalPadding -> spacing.md
+        else -> spacing.lg
     }
     val endPadding = when {
-        trailingIcon != null -> 4.dp
-        compactHorizontalPadding -> 10.dp
-        else -> 16.dp
+        trailingIcon != null -> spacing.xs
+        compactHorizontalPadding -> spacing.gapSm
+        else -> spacing.lg
     }
-    val leadingWidth = if (compactHorizontalPadding) 36.dp else 40.dp
+    val leadingWidth = if (compactHorizontalPadding) spacing.tileSm else spacing.tileMd
 
     Column(modifier = modifier) {
         if (label != null) FieldLabelLine(label, enabled)
         FieldShell(
-            shape = shape.resolve(),
+            shapeToken = shape,
             active = active,
             isError = isError,
             enabled = enabled,
-            containerOverride = containerColor.takeIf { it != Color.Unspecified },
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -385,14 +421,14 @@ fun TextField(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier.defaultMinSize(
                             minWidth = leadingWidth,
-                            minHeight = 48.dp,
+                            minHeight = spacing.fieldHeight,
                         ),
                     ) {
                         Icon(
                             icon = leadingIcon,
                             contentDescription = null,
                             tint = IconTint.ON_SURFACE_VARIANT,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(spacing.iconMd),
                         )
                     }
                 }
@@ -400,9 +436,13 @@ fun TextField(
                     contentAlignment = Alignment.CenterStart,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(vertical = 12.dp),
+                        .padding(vertical = spacing.md),
                 ) {
-                    if (value.isEmpty() && !placeholder.isNullOrEmpty()) {
+                    // Placeholder follows the INTERNAL field text, not the
+                    // external value: during the one-frame adoption window
+                    // (and for rejecting parents) the two can differ, and
+                    // the placeholder must track what is actually shown.
+                    if (textFieldState.text.isEmpty() && !placeholder.isNullOrEmpty()) {
                         androidx.compose.material3.Text(
                             text = placeholder,
                             style = (textRole?.toTextStyle() ?: Theme.typography.bodyMedium)
@@ -460,10 +500,21 @@ fun TextField(
                         )
                     }
                 }
+                if (showClearButton && enabled && !readOnly &&
+                    textFieldState.text.isNotEmpty()
+                ) {
+                    ClearFieldButton(
+                        contentDescription = clearContentDescription,
+                        enabled = enabled,
+                    ) { onValueChange("") }
+                }
                 if (trailingIcon != null) {
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier.defaultMinSize(minWidth = 40.dp, minHeight = 48.dp),
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = spacing.tileMd,
+                            minHeight = spacing.fieldHeight,
+                        ),
                     ) {
                         if (trailingIconOnClick != null) {
                             IconButton(
@@ -480,7 +531,7 @@ fun TextField(
                                 icon = trailingIcon,
                                 contentDescription = trailingIconContentDescription,
                                 tint = IconTint.ON_SURFACE_VARIANT,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(spacing.iconMd),
                             )
                         }
                     }
@@ -508,6 +559,8 @@ fun DecimalField(
     readOnly: Boolean = false,
     leadingIcon: Icons? = null,
     trailingIcon: Icons? = null,
+    showClearButton: Boolean = true,
+    clearContentDescription: String? = null,
     imeAction: ImeAction = ImeAction.NEXT,
     onImeAction: (() -> Unit)? = null,
 ) {
@@ -523,6 +576,8 @@ fun DecimalField(
         readOnly = readOnly,
         leadingIcon = leadingIcon,
         trailingIcon = trailingIcon,
+        showClearButton = showClearButton,
+        clearContentDescription = clearContentDescription,
         keyboardType = KeyboardType.DECIMAL,
         imeAction = imeAction,
         onImeAction = onImeAction,
@@ -547,6 +602,8 @@ fun NumberField(
     readOnly: Boolean = false,
     leadingIcon: Icons? = null,
     trailingIcon: Icons? = null,
+    showClearButton: Boolean = true,
+    clearContentDescription: String? = null,
     imeAction: ImeAction = ImeAction.NEXT,
     onImeAction: (() -> Unit)? = null,
 ) {
@@ -562,6 +619,8 @@ fun NumberField(
         readOnly = readOnly,
         leadingIcon = leadingIcon,
         trailingIcon = trailingIcon,
+        showClearButton = showClearButton,
+        clearContentDescription = clearContentDescription,
         keyboardType = KeyboardType.NUMBER,
         imeAction = imeAction,
         onImeAction = onImeAction,
@@ -592,22 +651,37 @@ fun TextAreaField(
     keyboardType: KeyboardType = KeyboardType.TEXT,
     imeAction: ImeAction = ImeAction.UNSPECIFIED,
     onImeAction: (() -> Unit)? = null,
+    // Clear (×) at the shell's top-end while the field has text (see
+    // [TextField]); text wraps clear of it.
+    showClearButton: Boolean = true,
+    clearContentDescription: String? = null,
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val textFieldState = rememberSyncedTextFieldState(value, onValueChange)
     val keyboardActionHandler = rememberKeyboardActionHandler(onImeAction)
     val lengthGuard = remember(maxLength) { maxLength?.let(::rejectBeyondLength) }
+    val clearVisible = showClearButton && enabled && !readOnly &&
+        textFieldState.text.isNotEmpty()
     val colors = Theme.colors
     Column(modifier = modifier) {
         if (label != null) FieldLabelLine(label, enabled)
-        FieldShell(active = isFocused, isError = isError, enabled = enabled, minHeight = 96.dp) {
+        FieldShell(active = isFocused, isError = isError, enabled = enabled, minHeight = Theme.spacing.textAreaMinHeight) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+                        .padding(
+                            start = Theme.spacing.lg,
+                            end = if (clearVisible) {
+                                Theme.spacing.fieldHeight + Theme.spacing.sm
+                            } else {
+                                Theme.spacing.lg
+                            },
+                            top = Theme.spacing.md,
+                            bottom = Theme.spacing.section,
+                        ),
                 ) {
-                    if (value.isEmpty() && !placeholder.isNullOrEmpty()) {
+                    if (textFieldState.text.isEmpty() && !placeholder.isNullOrEmpty()) {
                         Text(
                             text = placeholder,
                             role = TextRole.BODY_MEDIUM,
@@ -637,15 +711,25 @@ fun TextAreaField(
                             .onFocusChanged { isFocused = it.isFocused },
                     )
                 }
+                if (clearVisible) {
+                    Box(modifier = Modifier.align(Alignment.TopEnd)) {
+                        ClearFieldButton(
+                            contentDescription = clearContentDescription,
+                            enabled = enabled,
+                        ) { onValueChange("") }
+                    }
+                }
                 if (maxLength != null) {
+                    // Counter follows the internal field text (what the user
+                    // sees), not the possibly-lagging external value.
                     Text(
-                        text = "${value.length}/$maxLength",
+                        text = "${textFieldState.text.length}/$maxLength",
                         role = TextRole.BODY_SMALL,
                         color = TextColor.ON_SURFACE_VARIANT,
                         tabularNums = true,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(end = 12.dp, bottom = 8.dp),
+                            .padding(end = Theme.spacing.md, bottom = Theme.spacing.sm),
                     )
                 }
             }
@@ -683,6 +767,10 @@ fun OutlinedTextField(
     trailingIcon: Icons? = null,
     trailingIconContentDescription: String? = null,
     trailingIconOnClick: (() -> Unit)? = null,
+    // Clear (×) before the trailing glyph while the field has text (the
+    // value-based API reads [value] directly here); see [TextField].
+    showClearButton: Boolean = true,
+    clearContentDescription: String? = null,
     isPassword: Boolean = false,
     passwordVisible: Boolean = true,
     shape: ShapeToken = ShapeToken.MEDIUM,
@@ -691,6 +779,8 @@ fun OutlinedTextField(
     onImeAction: (() -> Unit)? = null,
 ) {
     val colors = Theme.colors
+    val outlinedClearVisible = showClearButton && enabled && !readOnly &&
+        value.isNotEmpty()
     MaterialOutlinedTextField(
         value = value,
         onValueChange = onValueChange,
@@ -702,19 +792,30 @@ fun OutlinedTextField(
         leadingIcon = leadingIcon?.let { glyph ->
             { Icon(icon = glyph, contentDescription = null) }
         },
-        trailingIcon = trailingIcon?.let { glyph ->
+        trailingIcon = if (trailingIcon == null && !outlinedClearVisible) {
+            null
+        } else {
             {
-                if (trailingIconOnClick != null) {
-                    IconButton(
-                        onClick = trailingIconOnClick,
-                        icon = glyph,
-                        contentDescription = trailingIconContentDescription ?: "",
-                        // Same rule as [TextField]: the trailing affordance
-                        // belongs to the field and dies with it.
+                if (outlinedClearVisible) {
+                    ClearFieldButton(
+                        contentDescription = clearContentDescription,
                         enabled = enabled,
-                    )
-                } else {
-                    Icon(icon = glyph, contentDescription = trailingIconContentDescription)
+                    ) { onValueChange("") }
+                }
+                val glyph = trailingIcon
+                if (glyph != null) {
+                    if (trailingIconOnClick != null) {
+                        IconButton(
+                            onClick = trailingIconOnClick,
+                            icon = glyph,
+                            contentDescription = trailingIconContentDescription ?: "",
+                            // Same rule as [TextField]: the trailing affordance
+                            // belongs to the field and dies with it.
+                            enabled = enabled,
+                        )
+                    } else {
+                        Icon(icon = glyph, contentDescription = trailingIconContentDescription)
+                    }
                 }
             }
         },

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- The template's only INTERNET holder: Retrofit/OkHttp client layer
+         (:core:remote). Nothing transmits unless a caller explicitly
+         invokes a :data repository backed by this client — in particular
+         the private media/survey stores never upload implicitly. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+</manifest>

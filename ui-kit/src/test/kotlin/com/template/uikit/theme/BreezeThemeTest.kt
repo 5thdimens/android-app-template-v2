@@ -37,9 +37,9 @@ class BreezeThemeTest {
         assertEquals(Color(0xFFC97D00), Palette.Warning)
         assertEquals(Color(0xFF282828), Palette.OnWarning) // spec-verbatim dark on-colour
         assertEquals(Color(0xFFD32F34), Palette.Danger)
-        assertEquals(Color(0xFFFFFFFF), Palette.OnSecondary) // stitch1 OnSecondaryWhite
+        assertEquals(Color(0xFF191919), Palette.OnSecondary) // Stitch manifest foreground
         assertEquals(Color(0xFF0C5D99), Palette.OnSecondarySoft)
-        assertEquals(Color(0xFFFFFFFF), Palette.OnTertiary) // stitch1 OnTertiaryWhite
+        assertEquals(Color(0xFF333333), Palette.OnTertiary) // Stitch manifest foreground
         assertEquals(Color(0xFF00695A), Palette.OnTertiarySoft)
     }
 
@@ -67,20 +67,94 @@ class BreezeThemeTest {
         assertEquals(Palette.OnInverse, s.inverseOnSurface)
     }
 
-    @Test fun darkSchemeUsesStitch1DarkRampAndKeepsBrandPrimary() {
+    @Test fun darkSchemeUsesStitchDarkRampAndKeepsBrandPrimary() {
         val s = BreezeDarkColorScheme
-        assertEquals(Palette.DarkSurface, s.surface)
-        assertEquals(Palette.DarkBackground, s.background)
-        assertEquals(Palette.DarkOnSurface, s.onSurface)
-        assertEquals(Palette.DarkOnSurface2, s.onSurfaceVariant)
-        assertEquals(Palette.DarkLine, s.outline)
+        // Verbatim Stitch Breeze Dark values (asset node_8638609753771344532).
+        assertEquals(Color(0xFF101112), s.background)
+        assertEquals(Color(0xFF1C1D1E), s.surface)
+        assertEquals(Color(0xFF252628), s.surfaceVariant)
+        assertEquals(Color(0xFF313336), s.surfaceContainerHigh)
+        assertEquals(Color(0xFFF5F6F8), s.onSurface)
+        assertEquals(Color(0xFFA9ABAF), s.onSurfaceVariant)
+        assertEquals(Color(0xFF313336), s.outline)
+        assertEquals(Color(0xFF262729), s.outlineVariant)
+        assertEquals(Color(0xFF4A241B), s.primaryContainer)
+        assertEquals(Color(0xFFFFC9BB), s.onPrimaryContainer)
+        assertEquals(Color(0xFF6AB1F3), s.secondary)
+        assertEquals(Color(0xFF171819), s.onSecondary)
+        assertEquals(Color(0xFF1B3248), s.secondaryContainer)
+        assertEquals(Color(0xFFB8DCFF), s.onSecondaryContainer)
+        assertEquals(Color(0xFF4BCFB6), s.tertiary)
+        assertEquals(Color(0xFF0C3930), s.tertiaryContainer)
+        assertEquals(Color(0xFF93EBD7), s.onTertiaryContainer)
+        assertEquals(Color(0xFFF86F69), s.error)
+        assertEquals(Color(0xFF171819), s.onError)
+        assertEquals(Color(0xFF4A2321), s.errorContainer)
+        assertEquals(Color(0xFFE7E8EB), s.inverseSurface)
+        assertEquals(Color(0xFF171819), s.inverseOnSurface)
+        // Brand primary is mode-invariant.
         assertEquals(Palette.Primary, s.primary)
         assertEquals(Palette.Primary, s.inversePrimary)
-        assertEquals(Palette.Danger, s.error)
+        // Status: bright values on soft containers; derived dark ink on solids.
         assertEquals(LightStatusColors.success, Palette.Success)
-        assertEquals(DarkStatusColors.success, Palette.DarkSuccess)
-        assertEquals(DarkStatusColors.warning, Palette.DarkWarning)
-        assertEquals(Palette.DarkOnSuccess, DarkStatusColors.onSuccessContainer)
+        assertEquals(Color(0xFF60CB7C), DarkStatusColors.success)
+        assertEquals(Color(0xFF171819), DarkStatusColors.onSuccess)
+        assertEquals(Color(0xFF60CB7C), DarkStatusColors.onSuccessContainer)
+        assertEquals(Color(0xFF1D3723), DarkStatusColors.successContainer)
+        assertEquals(Color(0xFFF5B34C), DarkStatusColors.warning)
+        assertEquals(Color(0xFF171819), DarkStatusColors.onWarning)
+        assertEquals(Color(0xFFF5B34C), DarkStatusColors.onWarningContainer)
+        assertEquals(Color(0xFF432E14), DarkStatusColors.warningContainer)
+        assertEquals(Color(0xFF7A7C80), DarkStatusColors.ink3)
+        assertEquals(Color(0xFF262729), DarkStatusColors.line2)
+    }
+
+    @Test fun registryResolvesBreezeDefinitionWholesale() {
+        val definition = AppThemes.resolve(AppThemes.BREEZE_ID)
+        assertEquals(AppThemes.BREEZE_ID, definition.id)
+        assertEquals(BreezeLightColorScheme, definition.lightColorScheme)
+        assertEquals(BreezeDarkColorScheme, definition.darkColorScheme)
+        assertEquals(BreezeTypography, definition.typography)
+        assertEquals(BreezeShapes, definition.shapes)
+        assertEquals(listOf(AppThemes.BREEZE_ID), AppThemes.available)
+        // Unknown/stale persisted ids degrade to Breeze, never crash.
+        assertEquals(BreezeThemeDefinition, AppThemes.resolve("NO_SUCH_THEME"))
+    }
+
+    @Test fun definitionCopyWithDifferentSchemeResolvesIndependently() {
+        // Proves a future/test definition can be swapped without touching
+        // feature code: copy the Breeze definition, change one role.
+        val fake = BreezeThemeDefinition.copy(
+            lightColorScheme = BreezeLightColorScheme.copy(primary = Color(0xFF0000FF)),
+        )
+        assertEquals(Color(0xFF0000FF), fake.lightColorScheme.primary)
+        assertEquals(Palette.Primary, AppThemes.resolve(AppThemes.BREEZE_ID).lightColorScheme.primary)
+    }
+
+    @Test fun builderBuildsDefinitionFromTokenSheetWithoutMaterialTypes() {
+        // The composition-root seam: a brand spec (plain Color/Dp/Sp
+        // values) becomes a full definition; *Fixed roles derive from
+        // the containers.
+        val definition = appThemeDefinition(
+            id = "TESTBRAND",
+            light = BreezeLightSpec.copy(primary = Color(0xFF0000FF)),
+            dark = BreezeDarkSpec,
+            typography = BreezeTypographySpec,
+            shapes = BreezeShapeSpec,
+            spacing = Spacing(),
+            lightStatusColors = LightStatusColors,
+            darkStatusColors = DarkStatusColors,
+            motion = Motion(),
+        )
+        assertEquals("TESTBRAND", definition.id)
+        assertEquals(Color(0xFF0000FF), definition.lightColorScheme.primary)
+        assertEquals(Palette.PrimarySoft, definition.lightColorScheme.primaryFixed)
+        assertEquals(Palette.OnPrimarySoft, definition.lightColorScheme.onPrimaryFixed)
+        // ColorScheme/Typography/Shapes are identity-equal classes: compare fields.
+        assertEquals(BreezeTypography.displayLarge, definition.typography.displayLarge)
+        assertEquals(BreezeTypography.bodyMedium, definition.typography.bodyMedium)
+        assertEquals(BreezeShapes.medium, definition.shapes.medium)
+        assertEquals(BreezeShapes.extraLarge, definition.shapes.extraLarge)
     }
 
     @Test fun typographyIsFigtreeAtBreezeSizes() {

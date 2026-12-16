@@ -28,7 +28,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.template.domain.survey.model.ExposureCondition
 import com.template.domain.survey.model.Survey
@@ -137,13 +136,13 @@ private fun NewSurveyContent(
     state: NewSurveyUiState,
     onLocationChange: (String) -> Unit,
     onCanopyChange: (String) -> Unit,
-    onVegetationChange: (VegetationType) -> Unit,
+    onVegetationChange: (VegetationType?) -> Unit,
     onSoilChange: (String) -> Unit,
     onExposureChange: (ExposureCondition) -> Unit,
     onStandingWaterChange: (Boolean) -> Unit,
     onErosionRiskChange: (Boolean) -> Unit,
     onDateSelected: (Long?) -> Unit,
-    onTimeSelected: (Int, Int) -> Unit,
+    onTimeSelected: (Int?, Int?) -> Unit,
     onGpsChange: (String) -> Unit,
     onNotesChange: (String) -> Unit,
     onPhotoBytesPicked: (ByteArray) -> Unit,
@@ -174,7 +173,7 @@ private fun NewSurveyContent(
         Column(
             verticalArrangement = Arrangement.spacedBy(spacing.md),
             modifier = Modifier
-                .widthIn(max = 600.dp)
+                .widthIn(max = spacing.contentMaxWidth)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = spacing.pageMargin, vertical = spacing.sm)
@@ -200,6 +199,7 @@ private fun NewSurveyContent(
                     TextField(
                         value = state.locationName,
                         onValueChange = onLocationChange,
+                        clearContentDescription = stringResource(R.string.fs_clear_field),
                         enabled = formEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -224,6 +224,7 @@ private fun NewSurveyContent(
                     DecimalField(
                         value = state.canopyCover,
                         onValueChange = onCanopyChange,
+                        clearContentDescription = stringResource(R.string.fs_clear_field),
                         enabled = formEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -250,8 +251,10 @@ private fun NewSurveyContent(
                         },
                         selectedIndex = VegetationType.entries.indexOf(state.vegetationType),
                         onSelect = { index ->
-                            onVegetationChange(VegetationType.entries[index])
+                            // -1 is the dropdown clear (×) sentinel.
+                            onVegetationChange(VegetationType.entries.getOrNull(index))
                         },
+                        clearLabel = stringResource(R.string.fs_clear_selection),
                         enabled = formEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -272,6 +275,7 @@ private fun NewSurveyContent(
                     DecimalField(
                         value = state.soilMoisture,
                         onValueChange = onSoilChange,
+                        clearContentDescription = stringResource(R.string.fs_clear_field),
                         enabled = formEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -361,6 +365,7 @@ private fun NewSurveyContent(
                         confirmLabel = stringResource(R.string.fs_dialog_ok),
                         dismissLabel = stringResource(R.string.fs_dismiss),
                         dialogTitle = stringResource(R.string.fs_time_dialog_title),
+                        clearLabel = stringResource(R.string.fs_clear_time),
                         testTag = "survey_time_field",
                         modifier = Modifier.weight(1f),
                     )
@@ -380,6 +385,7 @@ private fun NewSurveyContent(
                     TextField(
                         value = state.gpsText,
                         onValueChange = onGpsChange,
+                        clearContentDescription = stringResource(R.string.fs_clear_field),
                         enabled = formEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -445,6 +451,7 @@ private fun NewSurveyContent(
                     TextAreaField(
                         value = state.notes,
                         onValueChange = onNotesChange,
+                        clearContentDescription = stringResource(R.string.fs_clear_field),
                         enabled = formEnabled,
                         maxLength = Survey.MAX_NOTES_LENGTH,
                         placeholder = stringResource(R.string.fs_notes_mock_placeholder),

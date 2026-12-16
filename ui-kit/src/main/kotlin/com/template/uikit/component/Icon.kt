@@ -145,8 +145,9 @@ fun CircleIconButton(
     enabled: Boolean = true,
     testTag: String? = null,
 ) {
+    val spacing = Theme.spacing
     var chain = modifier
-        .size(48.dp)
+        .size(spacing.fieldHeight)
         .clip(CircleShape)
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
     if (testTag != null) chain = chain.testTag(testTag)
@@ -155,7 +156,7 @@ fun CircleIconButton(
             color = SurfaceColor.SURFACE_VARIANT,
             shape = com.template.uikit.theme.ShapeToken.FULL,
             bordered = true,
-            modifier = Modifier.size(40.dp),
+            modifier = Modifier.size(spacing.tileMd),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -166,7 +167,7 @@ fun CircleIconButton(
                     // the muted ink so the state reads at a glance — the
                     // Material variants dim their glyphs the same way.
                     tint = if (enabled) IconTint.ON_SURFACE else IconTint.ON_SURFACE_VARIANT,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(spacing.iconMd),
                 )
             }
         }

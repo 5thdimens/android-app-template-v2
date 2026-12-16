@@ -92,6 +92,8 @@ fun ConfirmDialog(
     dismissOnClickOutside: Boolean = true,
 ) {
     AlertDialog(
+        shape = ShapeToken.EXTRA_LARGE.resolve(),
+        containerColor = Theme.colors.surfaceContainerHigh,
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             dismissOnBackPress = dismissOnBackPress,
@@ -245,6 +247,8 @@ fun ModalBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     MaterialModalBottomSheet(
+        shape = ShapeToken.EXTRA_LARGE_TOP.resolve(),
+        containerColor = Theme.colors.surfaceContainerHigh,
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         sheetState = state.delegate,

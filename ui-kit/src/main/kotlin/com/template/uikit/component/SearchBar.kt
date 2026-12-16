@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material3.ExpandedDockedSearchBar
@@ -46,7 +45,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Icons
+import com.template.uikit.theme.ShapeToken
 import com.template.uikit.theme.Theme
+import com.template.uikit.theme.resolve
 
 /**
  * Breeze inline search pill (the stitch Surveys/Guidelines filter field):
@@ -64,9 +65,18 @@ fun SearchField(
     readOnly: Boolean = false,
     focusRequester: FocusRequester? = null,
     clearContentDescription: String? = null,
+    // Opt-out for the trailing clear (×) shown while a query is present.
+    showClearButton: Boolean = true,
     testTag: String? = null,
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val spacing = Theme.spacing
+    // Hoisted to the top of the composable (like TextField): creating the
+    // synced state inside the content Box after the placeholder conditional
+    // puts its remembers in a nested group whose lifetime is tied to that
+    // branch toggling (i.e. the first typed character).
+    val queryState = rememberSyncedTextFieldState(query, onQueryChange)
+    val shownQueryEmpty = queryState.text.isEmpty()
     val colors = Theme.colors
     val container by animateColorAsState(
         targetValue = when {
@@ -84,10 +94,10 @@ fun SearchField(
     )
     var chain = modifier
         .fillMaxWidth()
-        .defaultMinSize(minHeight = 48.dp)
+        .defaultMinSize(minHeight = spacing.fieldHeight)
     if (testTag != null) chain = chain.testTag(testTag)
     Surface(
-        shape = CircleShape,
+        shape = ShapeToken.FULL.resolve(),
         color = container,
         border = BorderStroke(1.5.dp, border),
         modifier = chain,
@@ -96,20 +106,23 @@ fun SearchField(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = if (query.isNotEmpty()) 4.dp else 16.dp),
+                .padding(
+                    start = spacing.lg,
+                    end = if (!shownQueryEmpty) spacing.xs else spacing.lg,
+                ),
         ) {
             Icon(
                 icon = Icons.Search,
                 contentDescription = null,
                 tint = IconTint.ON_SURFACE_VARIANT,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(spacing.iconMd),
             )
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = 8.dp, top = 12.dp, bottom = 12.dp),
+                    .padding(start = spacing.sm, top = spacing.md, bottom = spacing.md),
             ) {
-                if (query.isEmpty() && !placeholder.isNullOrEmpty()) {
+                if (shownQueryEmpty && !placeholder.isNullOrEmpty()) {
                     Text(
                         text = placeholder,
                         role = TextRole.BODY_MEDIUM,
@@ -121,7 +134,6 @@ fun SearchField(
                     .fillMaxWidth()
                     .onFocusChanged { isFocused = it.isFocused }
                 if (focusRequester != null) fieldModifier = fieldModifier.focusRequester(focusRequester)
-                val queryState = rememberSyncedTextFieldState(query, onQueryChange)
                 BasicTextField(
                     state = queryState,
                     enabled = enabled,
@@ -134,24 +146,21 @@ fun SearchField(
                     modifier = fieldModifier,
                 )
             }
-            if (query.isNotEmpty()) {
+            if (!shownQueryEmpty && showClearButton) {
+                // clickable owns the merged button semantics; the icon's
+                // content description is the accessible name (an extra
+                // semantics{role} block here read the control twice).
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(48.dp)
-                        .semantics {
-                            role = Role.Button
-                            if (clearContentDescription != null) {
-                                contentDescription = clearContentDescription
-                            }
-                        }
+                        .size(spacing.fieldHeight)
                         .clickable(enabled = enabled, role = Role.Button) { onQueryChange("") },
                 ) {
                     Icon(
                         icon = Icons.Close,
                         contentDescription = clearContentDescription,
                         tint = IconTint.ON_SURFACE_VARIANT,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(spacing.lg),
                     )
                 }
             }
@@ -198,6 +207,35 @@ internal fun rememberSyncedSearchBarState(
 }
 
 /**
+ * Trailing slot for the expanding/docked search bars: the clear (×)
+ * affordance while a query is present (tapping forwards
+ * `onQueryChange("")`), followed by the caller's trailing glyph when one
+ * is supplied. This is the searchable-select ("autoselect") surface of
+ * the design system — there is no separate autocomplete component.
+ */
+@Composable
+private fun SearchBarTrailing(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    enabled: Boolean,
+    showClearButton: Boolean,
+    clearContentDescription: String?,
+    trailingIcon: Icons?,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (showClearButton && enabled && query.isNotEmpty()) {
+            ClearFieldButton(
+                contentDescription = clearContentDescription,
+                enabled = enabled,
+            ) { onQueryChange("") }
+        }
+        trailingIcon?.let { glyph ->
+            Icon(icon = glyph, contentDescription = null)
+        }
+    }
+}
+
+/**
  * Expanding search bar (full-screen search UI in [content] while active).
  * Owns no query state — UDF: the caller/ViewModel holds the query.
  * Internally state-based (`SearchBarState` + expanded full-screen bar);
@@ -217,6 +255,9 @@ fun SearchBar(
     placeholder: String? = null,
     leadingIcon: Icons? = null,
     trailingIcon: Icons? = null,
+    // Clear (×) before [trailingIcon] while the query is non-empty.
+    showClearButton: Boolean = true,
+    clearContentDescription: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val searchBarState = rememberSyncedSearchBarState(active, onActiveChange, enabled)
@@ -231,8 +272,21 @@ fun SearchBar(
             leadingIcon = leadingIcon?.let { glyph ->
                 { Icon(icon = glyph, contentDescription = null) }
             },
-            trailingIcon = trailingIcon?.let { glyph ->
-                { Icon(icon = glyph, contentDescription = null) }
+            trailingIcon = if (trailingIcon == null &&
+                !(showClearButton && enabled && query.isNotEmpty())
+            ) {
+                null
+            } else {
+                {
+                    SearchBarTrailing(
+                        query = query,
+                        onQueryChange = onQueryChange,
+                        enabled = enabled,
+                        showClearButton = showClearButton,
+                        clearContentDescription = clearContentDescription,
+                        trailingIcon = trailingIcon,
+                    )
+                }
             },
         )
     }
@@ -240,7 +294,7 @@ fun SearchBar(
     MaterialSearchBar(
         state = searchBarState,
         modifier = modifier,
-        shape = CircleShape,
+        shape = ShapeToken.FULL.resolve(),
         colors = SearchBarDefaults.colors(containerColor = Theme.statusColors.surface3),
         inputField = inputField,
     )
@@ -250,7 +304,7 @@ fun SearchBar(
         ExpandedFullScreenSearchBar(
             state = searchBarState,
             modifier = modifier,
-            collapsedShape = CircleShape,
+            collapsedShape = ShapeToken.FULL.resolve(),
             colors = SearchBarDefaults.colors(containerColor = Theme.statusColors.surface3),
             inputField = inputField,
         ) {
@@ -273,6 +327,9 @@ fun DockedSearchBar(
     placeholder: String? = null,
     leadingIcon: Icons? = null,
     trailingIcon: Icons? = null,
+    // Clear (×) before [trailingIcon] while the query is non-empty.
+    showClearButton: Boolean = true,
+    clearContentDescription: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val searchBarState = rememberSyncedSearchBarState(active, onActiveChange, enabled)
@@ -287,15 +344,28 @@ fun DockedSearchBar(
             leadingIcon = leadingIcon?.let { glyph ->
                 { Icon(icon = glyph, contentDescription = null) }
             },
-            trailingIcon = trailingIcon?.let { glyph ->
-                { Icon(icon = glyph, contentDescription = null) }
+            trailingIcon = if (trailingIcon == null &&
+                !(showClearButton && enabled && query.isNotEmpty())
+            ) {
+                null
+            } else {
+                {
+                    SearchBarTrailing(
+                        query = query,
+                        onQueryChange = onQueryChange,
+                        enabled = enabled,
+                        showClearButton = showClearButton,
+                        clearContentDescription = clearContentDescription,
+                        trailingIcon = trailingIcon,
+                    )
+                }
             },
         )
     }
     MaterialSearchBar(
         state = searchBarState,
         modifier = modifier,
-        shape = CircleShape,
+        shape = ShapeToken.FULL.resolve(),
         colors = SearchBarDefaults.colors(containerColor = Theme.statusColors.surface3),
         inputField = inputField,
     )
@@ -305,7 +375,7 @@ fun DockedSearchBar(
         ExpandedDockedSearchBar(
             state = searchBarState,
             modifier = modifier,
-            shape = CircleShape,
+            shape = ShapeToken.FULL.resolve(),
             colors = SearchBarDefaults.colors(containerColor = Theme.statusColors.surface3),
             inputField = inputField,
         ) {

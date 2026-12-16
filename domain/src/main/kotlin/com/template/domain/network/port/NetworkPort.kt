@@ -9,8 +9,9 @@ import kotlinx.coroutines.flow.Flow
  * state; they never perform I/O themselves and never throw.
  *
  * Contract differences from connectivity *transport*: this port does not
- * send/receive anything (no `INTERNET` permission, no HTTP client) — it
- * tells callers whether/when traffic *can* flow so sync/jobs/UI can react.
+ * send/receive anything (no `INTERNET` permission here — the HTTP client
+ * lives in `:core:remote` and *consumes* this port) — it tells callers
+ * whether/when traffic *can* flow so sync/jobs/UI can react.
  */
 interface NetworkPort {
 

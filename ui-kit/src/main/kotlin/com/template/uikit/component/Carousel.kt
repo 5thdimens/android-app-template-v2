@@ -11,9 +11,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager as FoundationHorizontalPager
+import androidx.compose.foundation.pager.VerticalPager as FoundationVerticalPager
 import androidx.compose.foundation.pager.PagerState as FoundationPagerState
 import androidx.compose.foundation.pager.rememberPagerState as FoundationRememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.carousel.CarouselItemScope
 import androidx.compose.material3.carousel.CarouselState as MaterialCarouselState
@@ -27,7 +29,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -180,11 +181,34 @@ fun HorizontalPager(
     }
 }
 
+/** Full-bleed vertical pager (top-to-bottom page flow); same state contract as [HorizontalPager]. */
+@Composable
+fun VerticalPager(
+    pageCount: Int,
+    modifier: Modifier = Modifier,
+    state: PagerState? = null,
+    userScrollEnabled: Boolean = true,
+    content: @Composable (page: Int) -> Unit,
+) {
+    val internalState = rememberPagerState(pageCount = { pageCount })
+    val effective = state ?: internalState
+    FoundationVerticalPager(
+        state = effective.delegate,
+        modifier = modifier,
+        userScrollEnabled = userScrollEnabled,
+    ) { page ->
+        content(page)
+    }
+}
+
 /**
- * Page-indicator pill: inverse-black scrim (50% alpha) carrying 6dp dots,
+ * Page-indicator pill: black scrim (50% alpha) carrying 6dp dots,
  * active dot fully opaque white, inactive dots at 45% (detail hero spec).
  * Decorative by design: the pager itself carries the paging accessibility
  * actions and page semantics, so the dots intentionally publish none.
+ * The scrim is the always-black `scrim` role (not `inverseSurface`,
+ * which flips near-white in dark mode and would strand white dots)
+ * and the dots use `onPrimary` — white in both modes.
  */
 @Composable
 fun CarouselDots(
@@ -192,22 +216,25 @@ fun CarouselDots(
     selectedIndex: Int,
     modifier: Modifier = Modifier,
 ) {
+    val spacing = Theme.spacing
     Box(
         modifier = modifier
-            .clip(CircleShape)
-            .background(Theme.colors.inverseSurface.copy(alpha = 0.5f)),
+            .clip(RoundedCornerShape(50))
+            .background(Theme.colors.scrim.copy(alpha = 0.5f)),
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(spacing.gapXs),
+            modifier = Modifier.padding(horizontal = spacing.sm, vertical = spacing.xs),
         ) {
             repeat(pageCount) { index ->
                 Box(
                     modifier = Modifier
-                        .size(6.dp)
+                        .size(spacing.gapXs)
                         .clip(CircleShape)
                         .background(
-                            Color.White.copy(alpha = if (index == selectedIndex) 1f else 0.45f),
+                            Theme.colors.onPrimary.copy(
+                                alpha = if (index == selectedIndex) 1f else 0.45f,
+                            ),
                         ),
                 )
             }

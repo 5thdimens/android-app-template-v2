@@ -3,15 +3,22 @@ package com.template.uikit.component
 import androidx.compose.material3.DatePicker as MaterialDatePicker
 import androidx.compose.material3.DatePickerDialog as MaterialDatePickerDialog
 import androidx.compose.material3.DatePickerState as MaterialDatePickerState
+import androidx.compose.material3.DateRangePicker as MaterialDateRangePicker
+import androidx.compose.material3.DateRangePickerState as MaterialDateRangePickerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TimePicker as MaterialTimePicker
 import androidx.compose.material3.TimePickerState as MaterialTimePickerState
 import androidx.compose.material3.rememberDatePickerState as MaterialRememberDatePickerState
+import androidx.compose.material3.rememberDateRangePickerState as MaterialRememberDateRangePickerState
 import androidx.compose.material3.rememberTimePickerState as MaterialRememberTimePickerState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -138,6 +145,12 @@ fun DatePickerDialog(
     MaterialDatePickerDialog(
         onDismissRequest = onDismiss,
         modifier = modifier,
+        // Pin the dialog container to the same surface the ui-kit
+        // Dialog wrapper uses, so date/time dialogs match every other
+        // dialog surface in both modes.
+        colors = androidx.compose.material3.DatePickerDefaults.colors(
+            containerColor = Theme.colors.surfaceContainerHigh,
+        ),
         confirmButton = {
             Button(
                 text = confirmLabel,
@@ -156,6 +169,127 @@ fun DatePickerDialog(
         },
     ) {
         DatePicker(state = effective)
+    }
+}
+
+/**
+ * Ui-kit-owned date-range picker state (wraps Material
+ * `MaterialDateRangePickerState`). Dates cross as epoch millis; null
+ * endpoints mean "not chosen yet". Selection is coerced start<=end by
+ * Material itself.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+class DateRangePickerState internal constructor(
+    internal val delegate: MaterialDateRangePickerState,
+) {
+    var selectedStartDateMillis: Long?
+        get() = delegate.selectedStartDateMillis
+        set(value) {
+            delegate.setSelection(value, delegate.selectedEndDateMillis)
+        }
+
+    var selectedEndDateMillis: Long?
+        get() = delegate.selectedEndDateMillis
+        set(value) {
+            delegate.setSelection(delegate.selectedStartDateMillis, value)
+        }
+
+    val yearRange: IntRange get() = delegate.yearRange
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun rememberDateRangePickerState(
+    initialStartDateMillis: Long? = null,
+    initialEndDateMillis: Long? = null,
+    initialDisplayedMonthMillis: Long? = null,
+    yearRange: IntRange = 1900..2100,
+): DateRangePickerState {
+    val delegate = MaterialRememberDateRangePickerState(
+        initialSelectedStartDateMillis = initialStartDateMillis,
+        initialSelectedEndDateMillis = initialEndDateMillis,
+        initialDisplayedMonthMillis = initialDisplayedMonthMillis,
+        yearRange = yearRange,
+    )
+    return remember(delegate) { DateRangePickerState(delegate) }
+}
+
+/** Material date-range picker (calendar range selection). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DateRangePicker(
+    modifier: Modifier = Modifier,
+    state: DateRangePickerState? = null,
+) {
+    val internalState = rememberDateRangePickerState()
+    val effective = state ?: internalState
+    MaterialDateRangePicker(state = effective.delegate, modifier = modifier)
+}
+
+/**
+ * Date-range picker in a dialog with design-system actions. [onConfirm]
+ * receives the selected start/end epoch millis (either may be null when
+ * the user clears or picks a single day).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DateRangePickerDialog(
+    confirmLabel: String,
+    onConfirm: (startMillis: Long?, endMillis: Long?) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    state: DateRangePickerState? = null,
+    dismissLabel: String? = null,
+) {
+    val internalState = rememberDateRangePickerState()
+    val effective = state ?: internalState
+    // Material3 ships no DateRangePickerDialog; compose it from the
+    // design-system Dialog + action row (mirrors TimePickerDialog).
+    Dialog(onDismissRequest = onDismiss, modifier = modifier) {
+        // Scrollable outer column for small/landscape windows, but the
+        // picker itself gets an explicit bounded height: a scroll column
+        // measures children at infinite max-height, and the range
+        // picker's internal LazyColumn throws IllegalStateException under
+        // unbounded constraints (device-found crash; the dialog had no
+        // feature callers, so it shipped latent). Bounding to a fraction
+        // of the dialog's available height keeps the month list finite
+        // while the outer scroll still handles overflow.
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            // Captured explicitly: inside the scroll Column's lambda there
+            // are two implicit receivers and `maxHeight` will not resolve.
+            val pickerHeight = maxHeight * 0.8f
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                DateRangePicker(
+                    state = effective,
+                    modifier = Modifier.height(pickerHeight),
+                )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(
+                    horizontal = Theme.spacing.lg,
+                    vertical = Theme.spacing.sm,
+                ),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                if (dismissLabel != null) {
+                    Button(
+                        text = dismissLabel,
+                        onClick = onDismiss,
+                        variant = ButtonVariant.TEXT,
+                    )
+                }
+                Button(
+                    text = confirmLabel,
+                    onClick = {
+                        onConfirm(
+                            effective.selectedStartDateMillis,
+                            effective.selectedEndDateMillis,
+                        )
+                    },
+                    variant = ButtonVariant.TEXT,
+                )
+            }
+            }
+        }
     }
 }
 
@@ -218,7 +352,7 @@ fun TimePickerDialog(
     val effective = state ?: internalState
     Dialog(onDismissRequest = onDismiss, modifier = modifier) {
         Column(
-            modifier = Modifier.padding(24.dp),
+            modifier = Modifier.padding(Theme.spacing.xl),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (title != null) {
@@ -227,7 +361,7 @@ fun TimePickerDialog(
                     role = TextRole.TITLE_MEDIUM,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 16.dp),
+                        .padding(bottom = Theme.spacing.lg),
                 )
             }
             TimePicker(state = effective)
@@ -272,9 +406,12 @@ fun DateField(
     formatValue: (Long) -> String,
     confirmLabel: String,
     dismissLabel: String? = null,
-    // When set and a date is present, a trailing clear glyph clears the
-    // value to null (picker confirm also delivers null on clear).
+    // Trailing clear (×) glyph: shown while a date is present unless
+    // [showClearButton] is false; tapping clears the value to null
+    // (picker confirm also delivers null on clear). [clearLabel] is its
+    // localised accessible name.
     clearLabel: String? = null,
+    showClearButton: Boolean = true,
     testTag: String? = null,
 ) {
     var showPicker by rememberSaveable { mutableStateOf(false) }
@@ -290,7 +427,7 @@ fun DateField(
                 text = label,
                 role = TextRole.LABEL_MEDIUM,
                 color = if (enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
-                modifier = Modifier.padding(bottom = 4.dp),
+                modifier = Modifier.padding(bottom = Theme.spacing.xs),
             )
         }
         var chain: Modifier = Modifier.fillMaxWidth()
@@ -313,24 +450,24 @@ fun DateField(
                         .weight(1f)
                         .semantics(mergeDescendants = true) { role = Role.Button }
                         .clickable(enabled = enabled, role = Role.Button) { showPicker = true }
-                        .padding(start = 2.dp, end = 10.dp),
+                        .padding(start = Theme.spacing.micro, end = Theme.spacing.gapSm),
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier.size(width = 36.dp, height = 48.dp),
+                        modifier = Modifier.size(width = Theme.spacing.tileSm, height = Theme.spacing.fieldHeight),
                     ) {
                         Icon(
                             icon = Icons.CalendarToday,
                             contentDescription = null,
                             tint = IconTint.ON_SURFACE_VARIANT,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(Theme.spacing.iconSm),
                         )
                     }
                     Box(
                         contentAlignment = Alignment.CenterStart,
                         modifier = Modifier
                             .weight(1f)
-                            .padding(vertical = 12.dp),
+                            .padding(vertical = Theme.spacing.md),
                     ) {
                         val text = valueMillis?.let(formatValue)
                         Text(
@@ -342,15 +479,16 @@ fun DateField(
                         )
                     }
                 }
-                if (valueMillis != null && clearLabel != null) {
+                if (valueMillis != null && showClearButton) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .semantics {
-                                role = Role.Button
-                                contentDescription = clearLabel
-                            }
+                            .defaultMinSize(
+                                minWidth = Theme.spacing.fieldHeight,
+                                minHeight = Theme.spacing.fieldHeight,
+                            )
+                            // clickable owns the merged button semantics;
+                            // the icon's clearLabel is the accessible name.
                             .clickable(enabled = enabled, role = Role.Button) {
                                 onValueChange(null)
                             },
@@ -359,7 +497,7 @@ fun DateField(
                             icon = Icons.Close,
                             contentDescription = clearLabel,
                             tint = IconTint.ON_SURFACE_VARIANT,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(Theme.spacing.iconSm),
                         )
                     }
                 }
@@ -370,7 +508,7 @@ fun DateField(
                 text = supportingText,
                 role = TextRole.BODY_SMALL,
                 color = if (isError) TextColor.ERROR else TextColor.ON_SURFACE_VARIANT,
-                modifier = Modifier.padding(top = 4.dp),
+                modifier = Modifier.padding(top = Theme.spacing.xs),
             )
         }
     }
@@ -399,7 +537,9 @@ fun DateField(
 fun TimeField(
     hour: Int?,
     minute: Int?,
-    onTimeChange: (hour: Int, minute: Int) -> Unit,
+    // Nullable pair: (null, null) is the clear action (trailing × glyph
+    // or picker-side clear), mirroring [DateField]'s nullable value.
+    onTimeChange: (hour: Int?, minute: Int?) -> Unit,
     modifier: Modifier = Modifier,
     label: String? = null,
     placeholder: String? = null,
@@ -411,6 +551,10 @@ fun TimeField(
     dialogTitle: String? = null,
     // Null follows the device setting (DateFormat.is24HourFormat).
     is24Hour: Boolean? = null,
+    // Trailing clear (×): shown while a time is present unless
+    // [showClearButton] is false; [clearLabel] is its accessible name.
+    clearLabel: String? = null,
+    showClearButton: Boolean = true,
     testTag: String? = null,
 ) {
     var showPicker by rememberSaveable { mutableStateOf(false) }
@@ -433,7 +577,7 @@ fun TimeField(
                 text = label,
                 role = TextRole.LABEL_MEDIUM,
                 color = if (enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
-                modifier = Modifier.padding(bottom = 4.dp),
+                modifier = Modifier.padding(bottom = Theme.spacing.xs),
             )
         }
         var chain: Modifier = Modifier.fillMaxWidth()
@@ -446,28 +590,35 @@ fun TimeField(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics(mergeDescendants = true) { role = Role.Button }
-                    .clickable(enabled = enabled, role = Role.Button) { showPicker = true }
-                    .padding(start = 2.dp, end = 10.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(width = 36.dp, height = 48.dp),
+                // One merged button node (glyph + value), like [DateField];
+                // the clear sibling stays outside it so its tap cannot
+                // reopen the picker.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics(mergeDescendants = true) { role = Role.Button }
+                        .clickable(enabled = enabled, role = Role.Button) { showPicker = true }
+                        .padding(start = Theme.spacing.micro, end = Theme.spacing.gapSm),
                 ) {
-                    Icon(
-                        icon = Icons.ScheduleOutlined,
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(width = Theme.spacing.tileSm, height = Theme.spacing.fieldHeight),
+                    ) {
+                        Icon(
+                            icon = Icons.ScheduleOutlined,
                         contentDescription = null,
                         tint = IconTint.ON_SURFACE_VARIANT,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(Theme.spacing.iconSm),
                     )
                 }
                 Box(
                     contentAlignment = Alignment.CenterStart,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(vertical = 12.dp),
+                        .padding(vertical = Theme.spacing.md),
                 ) {
                     val text = if (hour != null && minute != null) {
                         if (use24Hour) {
@@ -487,6 +638,13 @@ fun TimeField(
                         tabularNums = true,
                         maxLines = 1,
                     )
+                    }
+                }
+                if (hour != null && minute != null && showClearButton) {
+                    ClearFieldButton(
+                        contentDescription = clearLabel,
+                        enabled = enabled,
+                    ) { onTimeChange(null, null) }
                 }
             }
         }
@@ -495,7 +653,7 @@ fun TimeField(
                 text = supportingText,
                 role = TextRole.BODY_SMALL,
                 color = if (isError) TextColor.ERROR else TextColor.ON_SURFACE_VARIANT,
-                modifier = Modifier.padding(top = 4.dp),
+                modifier = Modifier.padding(top = Theme.spacing.xs),
             )
         }
     }

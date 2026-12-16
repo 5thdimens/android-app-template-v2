@@ -48,7 +48,7 @@ import com.template.uikit.component.Scaffold
 import com.template.uikit.component.Text
 import com.template.uikit.component.TextColor
 import com.template.uikit.component.TextRole
-import com.template.uikit.theme.LocalSpacing
+import com.template.uikit.theme.Theme
 import kotlinx.coroutines.launch
 
 /**
@@ -69,7 +69,7 @@ fun CameraScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val spacing = LocalSpacing.current
+    val spacing = Theme.spacing
     val notifier = LocalNotificationCenter.current
 
     val scope = rememberCoroutineScope()
@@ -320,7 +320,7 @@ private fun PermissionPurposeContent(
     primaryLabel: String,
     onPrimary: () -> Unit,
 ) {
-    val spacing = LocalSpacing.current
+    val spacing = Theme.spacing
     Column(
         modifier = Modifier
             .fillMaxSize()

@@ -2,41 +2,55 @@ package com.template.app
 
 import android.app.Application
 import android.content.pm.ApplicationInfo
-import android.util.Log
 import com.template.app.di.appModule
-import com.template.core.foundation.log.Logger
+import com.template.core.foundation.time.Clock
+import com.template.core.telemetry.ConsoleSink
+import com.template.core.telemetry.InMemoryLogSink
+import com.template.core.telemetry.RotatingFileSink
+import com.template.core.telemetry.TelemetryLogger
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
+import java.io.File
 
 /**
- * Composition-root Application (blueprint §3.4B global trap, minimal form).
- * Real sink pipeline (file/remote, PII scrubber) arrives with `:core:telemetry`.
+ * Composition-root Application (blueprint §3.4B).
+ *
+ * Telemetry (`:core:telemetry`) is built BEFORE the uncaught-exception trap
+ * and Koin: console (debuggable) + bounded in-memory + rotating-file sinks
+ * in private `filesDir/logs`, every line PII-scrubbed, throwables recorded
+ * as class names only (release included). The trap routes through the same
+ * logger so crashes land in the file sink before the process dies.
  */
 class TemplateApplication : Application() {
+
+    /** App-wide telemetry logger (also bound in Koin once DI starts). */
+    lateinit var telemetryLogger: TelemetryLogger
+        private set
 
     override fun onCreate() {
         super.onCreate()
 
-        // Verbose/debug/info logging is debuggable-builds only; warn/error
-        // always go to Logcat (messages are PII-free by convention).
         val debuggable =
             (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        LogcatLogger.verboseEnabled = debuggable
+
+        val memorySink = InMemoryLogSink()
+        val fileSink = RotatingFileSink(directory = File(filesDir, "logs"))
+        telemetryLogger = TelemetryLogger(
+            sinks = listOf(ConsoleSink(debuggable = debuggable), memorySink, fileSink),
+            clock = Clock.SYSTEM,
+            debuggable = debuggable,
+        )
 
         // Install the trap before DI setup so a wiring failure is logged too.
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            // Logcat sink only for now. In release builds log the exception
-            // TYPE only: throwable messages/stack traces can embed private
-            // file paths or SQL. Debuggable builds keep the full trace.
-            if (debuggable) {
-                Log.e(TAG, "Uncaught exception on ${thread.name}", throwable)
-            } else {
-                Log.e(
-                    TAG,
-                    "Uncaught exception on ${thread.name}: ${throwable.javaClass.name}",
-                )
-            }
+            telemetryLogger.error(
+                TAG,
+                "Uncaught exception on ${thread.name}",
+                throwable,
+            )
+            telemetryLogger.breadcrumb("uncaught exception on ${thread.name}")
+            fileSink.flush()
             if (previous != null) {
                 previous.uncaughtException(thread, throwable)
             } else {
@@ -50,59 +64,11 @@ class TemplateApplication : Application() {
         // Composition root: bind every :domain port to its implementation.
         startKoin {
             androidContext(this@TemplateApplication)
-            modules(appModule(applicationContext))
+            modules(appModule(applicationContext, telemetryLogger, memorySink, fileSink))
         }
     }
 
     private companion object {
         const val TAG = "TemplateApp"
     }
-}
-
-/**
- * Logcat-backed [Logger] used until `:core:telemetry` lands.
- * [verboseEnabled] (set from `FLAG_DEBUGGABLE` in [TemplateApplication])
- * gates verbose/debug/info so release builds stay quiet at those levels,
- * and gates warn/error *throwables*: release logs carry the exception type
- * only, never a stack trace or message (paths/SQL can leak through both).
- */
-object LogcatLogger : Logger {
-
-    // Defaults to false (quiet) until Application.onCreate sets it from
-    // FLAG_DEBUGGABLE before startKoin resolves the Logger singleton.
-    @Volatile
-    var verboseEnabled: Boolean = false
-
-    override fun verbose(tag: String, message: String, throwable: Throwable?) {
-        if (verboseEnabled) Log.v(tag, message, throwable)
-    }
-
-    override fun debug(tag: String, message: String, throwable: Throwable?) {
-        if (verboseEnabled) Log.d(tag, message, throwable)
-    }
-
-    override fun info(tag: String, message: String, throwable: Throwable?) {
-        if (verboseEnabled) Log.i(tag, message, throwable)
-    }
-
-    override fun warn(tag: String, message: String, throwable: Throwable?) {
-        if (verboseEnabled) {
-            Log.w(tag, message, throwable)
-        } else {
-            // Release: type only, no throwable — stack traces/messages can
-            // embed private paths/SQL (same rule as the uncaught handler).
-            Log.w(tag, message + throwableSuffix(throwable), null)
-        }
-    }
-
-    override fun error(tag: String, message: String, throwable: Throwable?) {
-        if (verboseEnabled) {
-            Log.e(tag, message, throwable)
-        } else {
-            Log.e(tag, message + throwableSuffix(throwable), null)
-        }
-    }
-
-    private fun throwableSuffix(throwable: Throwable?): String =
-        throwable?.let { " (${it.javaClass.name})" } ?: ""
 }

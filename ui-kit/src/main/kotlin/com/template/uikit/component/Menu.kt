@@ -93,6 +93,12 @@ fun DropdownMenu(
  * [selectedIndex] = -1 shows an empty field. Field chrome is the shared
  * Breeze [FieldShell] (idle surface-3, primary outline while expanded);
  * the selected row sets in primary with a trailing check, per spec.
+ *
+ * Clear (×): while a valid option is selected (and the field is enabled),
+ * a close glyph sits before the chevron; tapping it forwards
+ * `onSelect(-1)` and collapses — handlers MUST treat -1 as "no selection"
+ * (e.g. `options.getOrNull(index)`) rather than indexing directly.
+ * [clearLabel] is its localised accessible name.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,6 +112,8 @@ fun ExposedDropdownMenu(
     placeholder: String? = null,
     supportingText: String? = null,
     isError: Boolean = false,
+    clearLabel: String? = null,
+    showClearButton: Boolean = true,
     testTag: String? = null,
 ) {
     // Saveable so an open menu survives rotation like the media dialogs.
@@ -117,13 +125,20 @@ fun ExposedDropdownMenu(
         if (!enabled) expanded = false
     }
     val colors = Theme.colors
+    val spacing = Theme.spacing
+    // Hoisted above the dropdown box (like TextField): the synced anchor
+    // state must not live inside the box's subcomposed anchor content,
+    // whose slot group can be recreated when the menu expands/collapses.
+    // External selectedIndex changes flow in through the synced adapter.
+    val anchorValue = options.getOrNull(selectedIndex) ?: ""
+    val anchorState = rememberSyncedTextFieldState(anchorValue) {}
     Column(modifier = modifier) {
         if (label != null) {
             Text(
                 text = label,
                 role = TextRole.LABEL_MEDIUM,
                 color = if (enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
-                modifier = Modifier.padding(bottom = 4.dp),
+                modifier = Modifier.padding(bottom = spacing.xs),
             )
         }
         ExposedDropdownMenuBox(
@@ -135,8 +150,6 @@ fun ExposedDropdownMenu(
                 .fillMaxWidth()
                 .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled)
             if (testTag != null) chain = chain.testTag(testTag)
-            val anchorValue = options.getOrNull(selectedIndex) ?: ""
-            val anchorState = rememberSyncedTextFieldState(anchorValue) {}
             FieldShell(
                 modifier = chain,
                 active = expanded && enabled,
@@ -147,14 +160,14 @@ fun ExposedDropdownMenu(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 4.dp),
+                        .padding(start = spacing.lg, end = spacing.xs),
                 ) {
                     Box(
                         contentAlignment = Alignment.CenterStart,
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .padding(vertical = 12.dp),
+                            .defaultMinSize(minHeight = spacing.fieldHeight)
+                            .padding(vertical = spacing.md),
                     ) {
                         if (anchorValue.isEmpty() && !placeholder.isNullOrEmpty()) {
                             Text(
@@ -176,11 +189,20 @@ fun ExposedDropdownMenu(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    if (showClearButton && enabled && selectedIndex in options.indices) {
+                        ClearFieldButton(
+                            contentDescription = clearLabel,
+                            enabled = enabled,
+                        ) {
+                            onSelect(-1)
+                            expanded = false
+                        }
+                    }
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 40.dp, minHeight = 48.dp)
-                            .padding(end = 12.dp),
+                            .defaultMinSize(minWidth = spacing.tileMd, minHeight = spacing.fieldHeight)
+                            .padding(end = spacing.md),
                     ) {
                         ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
                     }
@@ -211,7 +233,7 @@ fun ExposedDropdownMenu(
                                     icon = Icons.Check,
                                     contentDescription = null,
                                     tint = IconTint.PRIMARY,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(spacing.iconSm),
                                 )
                             }
                         } else {
@@ -230,7 +252,7 @@ fun ExposedDropdownMenu(
                 text = supportingText,
                 role = TextRole.BODY_SMALL,
                 color = if (isError) TextColor.ERROR else TextColor.ON_SURFACE_VARIANT,
-                modifier = Modifier.padding(top = 4.dp),
+                modifier = Modifier.padding(top = spacing.xs),
             )
         }
     }

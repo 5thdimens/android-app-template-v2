@@ -19,7 +19,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.tooling.preview.Preview
 import com.template.feature.fieldsync.R
 import com.template.uikit.component.Icon
@@ -49,6 +48,7 @@ fun SyncAlertsSheet(
     onClearTemplates: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     val spacing = Theme.spacing
     val statusColors = Theme.statusColors
@@ -90,7 +90,7 @@ fun SyncAlertsSheet(
                     ),
             ) {
                 Row(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.padding(spacing.md),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                 ) {
@@ -139,6 +139,17 @@ fun SyncAlertsSheet(
                     onDismiss()
                 },
             )
+            if (onOpenSettings != null) {
+                SheetActionRow(
+                    icon = Icons.Settings,
+                    title = stringResource(R.string.fs_alerts_settings_title),
+                    subtitle = stringResource(R.string.fs_alerts_settings_subtitle),
+                    onClick = {
+                        onOpenSettings()
+                        onDismiss()
+                    },
+                )
+            }
             SheetActionRow(
                 icon = Icons.Logout,
                 title = stringResource(R.string.fs_alerts_signout_title),

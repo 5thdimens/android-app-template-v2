@@ -40,15 +40,21 @@ tasks.register("verifyModuleDag") {
         // LocationManager or a Context.
         ":core:network" to setOf(":core:foundation", ":domain"),
         ":core:location" to setOf(":core:foundation", ":domain"),
-        ":data" to setOf(":core:foundation", ":domain", ":core:persistence"),
+        // Logging pipeline: foundation port only, like :core:clipboard.
+        ":core:telemetry" to setOf(":core:foundation"),
+        // HTTP client layer (Retrofit/OkHttp) behind domain ports: consumes
+        // NetworkPort + AccessTokenPort, never the other way round.
+        ":core:remote" to setOf(":core:foundation", ":domain"),
+        ":data" to setOf(":core:foundation", ":domain", ":core:persistence", ":core:remote"),
         ":feature:media" to setOf(":core:foundation", ":domain", ":ui-kit", ":core:camera", ":core:notifications", ":core:clipboard"),
         ":feature:fieldsync" to setOf(":core:foundation", ":domain", ":ui-kit", ":core:notifications", ":core:clipboard"),
+        ":feature:settings" to setOf(":core:foundation", ":domain", ":ui-kit", ":core:notifications"),
         ":app" to setOf(
             ":core:foundation", ":domain", ":ui-kit", ":core:permissions",
             ":core:files", ":core:persistence", ":core:camera", ":core:notifications", ":core:clipboard",
-            ":core:network", ":core:location",
+            ":core:network", ":core:location", ":core:telemetry", ":core:remote",
             ":data", ":feature:media",
-            ":feature:fieldsync",
+            ":feature:fieldsync", ":feature:settings",
         ),
     )
     // Test-classpath-only edges (documented, intentional).
@@ -137,5 +143,122 @@ tasks.register("verifyUiKitOnly") {
                 violations.joinToString("\n")
         }
         println("verifyUiKitOnly: OK (no direct Material3/icons imports in app/feature main sources)")
+    }
+}
+
+/**
+ * Enforces the design-token contract behind "the theme can switch
+ * without touching components or features":
+ *  - `:app` / `:feature:*` / `:core:camera` main sources must not use
+ *    raw hex colours, dp/sp literals, the raw `Palette`, raw
+ *    composition locals, or `MaterialTheme` — all values come from
+ *    `:ui-kit` tokens (`Theme.*`, component enums, `Spacing`).
+ *  - `:ui-kit` components must not use raw hex, `Palette`, or
+ *    `MaterialTheme.` directly; dp/sp literals are allowed only for
+ *    the documented component-tier geometry in the allowlist below
+ *    (border strokes, window-size breakpoints, placeholder/preview
+ *    geometry, stitch-spec one-offs already commented at the site).
+ *  - Hex may live only in `theme/Theme.kt` (the reference palette +
+ *    bundled Breeze specs); new brand token sheets quote hex as
+ *    `Color(0x…)` in `:app`, which is the composition root — feature
+ *    code still may not.
+ * Run in CI: `./gradlew verifyDesignTokens`.
+ */
+tasks.register("verifyDesignTokens") {
+    group = "verification"
+    description = "Fails on raw hex/dp/Palette/MaterialTheme usage outside the design tokens."
+    notCompatibleWithConfigurationCache("Reads source files at execution time.")
+
+    doLast {
+        val violations = mutableListOf<String>()
+        val hex = Regex("""\bColor\(0x""")
+        val dpLiteral = Regex("""\b\d+(\.\d+)?\.(dp|sp)\b""")
+        val palette = Regex("""\bPalette\.""")
+        val materialTheme = Regex("""\bMaterialTheme\b""")
+        val rawLocal = Regex("""\b(LocalSpacing|LocalStatusColors|LocalMotion)\b""")
+        // Documented component-tier geometry (see site comments):
+        // border/elevation strokes, Material window-size breakpoints,
+        // the checkbox check-box radius, carousel caller-overridable
+        // default widths, and stitch-spec one-offs in States/Display/
+        // FieldInputs. Anything new must be tokenized instead.
+        val componentDpAllowlist = listOf(
+            Regex("""maxWidth < \d+\.dp ->"""),
+            Regex("""BorderStroke\("""),
+            Regex("""^\s*1\.dp,"""),
+            Regex("""defaultElevation"""),
+            Regex("""width = if \(.*\) \d+(\.\d+)?\.dp else"""),
+            Regex("""width = 1\.5\.dp,"""),
+            Regex("""RoundedCornerShape\(6\.dp\)"""),
+            Regex("""(preferredItemWidth|itemWidth): Dp ="""),
+            Regex("""targetValue = if \(visible\) 4\.dp else 0\.dp"""),
+            Regex("""animatedBlurRadius > 0\.dp"""),
+            Regex("""widthIn\(max = 280\.dp\)"""),
+            Regex("""\.size\(44\.dp\)"""),
+            Regex("""widthIn\(min = 140\.dp\)"""),
+            Regex("""\.size\(32\.dp\)"""),
+            Regex("""size\(height = 2\.dp, width = 0\.dp\)"""),
+            Regex("""\.height\(38\.dp\)"""),
+        )
+        // Skeleton placeholder geometry is component-local by design.
+        val dpAllowlistFiles = setOf("Skeleton.kt")
+
+        fun scan(root: File, kind: String) {
+            if (!root.exists()) return
+            for (source in root.walkTopDown().filter { it.isFile && it.extension == "kt" }) {
+                val rel = source.path.removePrefix(rootProject.projectDir.path + "/")
+                // Component files are scanned by the "component" pass;
+                // the theme-definitions pass covers theme/ only.
+                if (kind == "theme-definitions" && rel.contains("/component/")) continue
+                var inPreview = false
+                source.readLines().forEachIndexed { index, rawLine ->
+                    val line = rawLine.substringBefore("//")
+                    if (line.contains("@Preview")) inPreview = true
+                    fun bad(rule: String) {
+                        violations += "$rel:${index + 1} [$rule] ${line.trim()}"
+                    }
+                    when (kind) {
+                        "theme-definitions" -> {
+                            // Only Theme.kt (reference palette + Breeze
+                            // specs) may quote hex/dp token values.
+                            if (!rel.endsWith("theme/Theme.kt")) {
+                                if (hex.containsMatchIn(line)) bad("raw hex outside Theme.kt")
+                                if (dpLiteral.containsMatchIn(line) && !inPreview) bad("dp/sp literal")
+                                if (palette.containsMatchIn(line)) bad("Palette")
+                            }
+                        }
+                        "component" -> {
+                            if (hex.containsMatchIn(line)) bad("raw hex in component")
+                            if (palette.containsMatchIn(line)) bad("Palette in component")
+                            if (Regex("""\bMaterialTheme\.""").containsMatchIn(line)) bad("MaterialTheme in component")
+                            if (dpLiteral.containsMatchIn(line) && !inPreview &&
+                                source.name !in dpAllowlistFiles &&
+                                componentDpAllowlist.none { it.containsMatchIn(line) }
+                            ) bad("dp/sp literal in component (tokenize it)")
+                        }
+                        else -> {
+                            if (hex.containsMatchIn(line)) bad("raw hex")
+                            if (palette.containsMatchIn(line)) bad("Palette")
+                            if (materialTheme.containsMatchIn(line)) bad("MaterialTheme")
+                            if (rawLocal.containsMatchIn(line)) bad("raw composition local")
+                            if (dpLiteral.containsMatchIn(line) && !inPreview) bad("dp/sp literal")
+                        }
+                    }
+                }
+            }
+        }
+
+        val consumerRoots = mutableListOf(file("app/src/main"), file("core/camera/src/main"))
+        file("feature").listFiles()?.filter { it.isDirectory }?.forEach { featureDir ->
+            consumerRoots += File(featureDir, "src/main")
+        }
+        consumerRoots.forEach { scan(it, "consumer") }
+        scan(file("ui-kit/src/main/kotlin/com/template/uikit/component"), "component")
+        scan(file("ui-kit/src/main"), "theme-definitions")
+
+        check(violations.isEmpty()) {
+            "Design-token violations (use Theme.* tokens / add a token in :ui-kit):\n" +
+                violations.joinToString("\n")
+        }
+        println("verifyDesignTokens: OK (no raw hex/dp/Palette/MaterialTheme outside the tokens)")
     }
 }

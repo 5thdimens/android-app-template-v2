@@ -17,7 +17,18 @@ import com.template.core.network.AndroidNetworkPort
 import com.template.core.location.AndroidLocationPort
 import com.template.core.persistence.camera.CameraPreferencesDataSource
 import com.template.core.persistence.media.MediaDatabase
+import com.template.core.persistence.settings.UserPreferencesDataSource
+import com.template.core.telemetry.BreadcrumbBuffer
+import com.template.core.telemetry.InMemoryLogSink
+import com.template.core.telemetry.RotatingFileSink
+import com.template.core.telemetry.TelemetryLogger
+import com.template.app.BuildConfig
+import com.template.core.remote.RemoteConfig
+import com.template.core.remote.http.RetrofitFactory
+import com.template.core.remote.http.api
 import com.template.data.media.MediaRepositoryImpl
+import com.template.data.remote.RemoteFileRepository
+import com.template.data.remote.TemplateApi
 import com.template.data.survey.InMemorySession
 import com.template.data.survey.InMemorySurveyRepository
 import com.template.domain.camera.port.CameraPort
@@ -52,17 +63,28 @@ import com.template.domain.survey.usecase.SaveSurveyUseCase
 import com.template.domain.survey.usecase.SignInUseCase
 import com.template.domain.survey.usecase.SignOutUseCase
 import com.template.domain.survey.usecase.SyncAllPendingUseCase
+import com.template.domain.remote.port.AccessTokenPort
+import com.template.domain.remote.port.NoOpAccessTokenPort
+import com.template.domain.remote.port.RemoteFilePort
 import com.template.domain.permission.usecase.EnsureCameraPermissionUseCase
+import com.template.domain.settings.port.UserPreferencesPort
+import com.template.domain.settings.usecase.ObserveUserPreferencesUseCase
+import com.template.domain.settings.usecase.SetOnboardingCompletedUseCase
+import com.template.domain.settings.usecase.SetThemeIdUseCase
+import com.template.domain.settings.usecase.SetThemeModeUseCase
 import com.template.feature.fieldsync.auth.SignInViewModel
 import com.template.feature.fieldsync.detail.SubmissionDetailViewModel
 import com.template.feature.fieldsync.guidelines.GuidelinesViewModel
 import com.template.feature.fieldsync.newsurvey.NewSurveyViewModel
 import com.template.feature.fieldsync.surveys.SurveysViewModel
+import com.template.feature.settings.SettingsViewModel
 import com.template.feature.media.camera.CameraViewModel
 import com.template.feature.media.detail.MediaDetailViewModel
 import com.template.feature.media.home.MediaHomeViewModel
+import okhttp3.OkHttpClient
 import org.koin.core.module.dsl.viewModel
 import org.koin.dsl.module
+import retrofit2.Retrofit
 
 /**
  * Koin wiring — the composition root (blueprint §1).
@@ -71,10 +93,22 @@ import org.koin.dsl.module
  * Feature modules and ViewModels receive ports/use cases and never import
  * `:core:*` implementations (except the documented CameraPreview widget).
  */
-fun appModule(appContext: Context) = module {
+fun appModule(
+    appContext: Context,
+    telemetryLogger: TelemetryLogger,
+    memorySink: InMemoryLogSink,
+    fileSink: RotatingFileSink,
+) = module {
 
-    // Shared kernel (:core:foundation)
-    single<Logger> { com.template.app.LogcatLogger }
+    // Shared kernel (:core:foundation) + telemetry (:core:telemetry).
+    // The logger is constructed in TemplateApplication BEFORE startKoin so
+    // the uncaught-exception trap and early DI failures land in the same
+    // scrubbed sinks; the individual sinks are bound for diagnostics.
+    single<TelemetryLogger> { telemetryLogger }
+    single<Logger> { get<TelemetryLogger>() }
+    single<InMemoryLogSink> { memorySink }
+    single<RotatingFileSink> { fileSink }
+    single<BreadcrumbBuffer> { telemetryLogger.breadcrumbs }
     single<Clock> { Clock.SYSTEM }
     single<DispatcherProvider> { DispatcherProvider.Default }
 
@@ -98,13 +132,33 @@ fun appModule(appContext: Context) = module {
     single<NetworkPort> { AndroidNetworkPort(appContext, get(), get()) }
     single<LocationPort> { AndroidLocationPort(appContext, get(), get(), get()) }
 
+    // Remote HTTP (:core:remote + :data/remote): one OkHttpClient/Retrofit
+    // pair per process. Base URL comes from BuildConfig (env/Gradle property
+    // in app/build.gradle.kts); request logging is debug-only and redacted.
+    // Auth is anonymous until a real session/token store replaces the NoOp
+    // binding (see AccessTokenPort contract in :domain).
+    single<AccessTokenPort> { NoOpAccessTokenPort }
+    single<RemoteConfig> {
+        RemoteConfig(
+            baseUrl = BuildConfig.API_BASE_URL,
+            logRequests = BuildConfig.DEBUG,
+        )
+    }
+    single<OkHttpClient> {
+        RetrofitFactory.createOkHttpClient(config = get(), networkPort = get(), tokenPort = get(), logger = get())
+    }
+    single<Retrofit> { RetrofitFactory.create(config = get(), client = get()) }
+    single<TemplateApi> { get<Retrofit>().api() }
+    single<RemoteFilePort> { RemoteFileRepository(api = get(), fileStore = get()) }
+
     // Private file store (:core:files)
     single<FileStorePort> { AppFileStore(appContext, get(), get(), get()) }
 
-    // Persistence (:core:persistence): Room + DataStore camera prefs
+    // Persistence (:core:persistence): Room + DataStore camera/user prefs
     single<MediaDatabase> { MediaDatabase.create(appContext) }
     single { get<MediaDatabase>().mediaDao() }
     single<CameraPreferencesPort> { CameraPreferencesDataSource(appContext, get()) }
+    single<UserPreferencesPort> { UserPreferencesDataSource(appContext, get()) }
 
     // Camera (:core:camera): controller is a singleton (one bound camera);
     // the port view is what use cases/ViewModels depend on.
@@ -133,6 +187,10 @@ fun appModule(appContext: Context) = module {
     single { ObserveMediaLibraryUseCase(get()) }
     single { ObserveMediaByIdUseCase(get()) }
     single { DeleteMediaUseCase(get()) }
+    single { ObserveUserPreferencesUseCase(get()) }
+    single { SetThemeModeUseCase(get()) }
+    single { SetThemeIdUseCase(get()) }
+    single { SetOnboardingCompletedUseCase(get()) }
 
     // FieldSync (:data in-memory MVP slice behind domain ports)
     single<SurveyRepositoryPort> { InMemorySurveyRepository() }
@@ -153,7 +211,7 @@ fun appModule(appContext: Context) = module {
     single { DeleteSurveyPhotoUseCase(get()) }
 
     // Feature ViewModels (:feature:fieldsync)
-    viewModel { SignInViewModel(get(), get()) }
+    viewModel { SignInViewModel(get(), get(), get(), get(), get()) }
     viewModel { SurveysViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     viewModel { GuidelinesViewModel(get(), get(), get(), get(), get(), get(), get()) }
     viewModel {
@@ -176,4 +234,7 @@ fun appModule(appContext: Context) = module {
         )
     }
     viewModel { (mediaId: String) -> MediaDetailViewModel(mediaId, get(), get(), get()) }
+
+    // Feature ViewModels (:feature:settings)
+    viewModel { SettingsViewModel(get(), get(), get(), get()) }
 }

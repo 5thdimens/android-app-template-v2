@@ -3,7 +3,6 @@ package com.template.uikit.component
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.material3.CircularProgressIndicator as MaterialCircularProgressIndicator
 import androidx.compose.material3.CircularWavyProgressIndicator as MaterialCircularWavyProgressIndicator
 import androidx.compose.material3.ContainedLoadingIndicator as MaterialContainedLoadingIndicator
@@ -13,59 +12,62 @@ import androidx.compose.material3.LinearWavyProgressIndicator as MaterialLinearW
 import androidx.compose.material3.LoadingIndicator as MaterialLoadingIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.Dp
 import com.template.uikit.theme.Theme
 
 /**
- * Circular progress. [progress] in 0f..1f = determinate; `null` =
- * indeterminate (the common loading case). [color]/[strokeWidth]
- * default to the Material defaults, as does a `null` [trackColor]
- * (the per-mode Material track colour), preserving every existing
- * call site; design-system callers (e.g. `LoadingOverlay`) pass
- * Breeze tokens to pin the Stitch spinner track.
+ * Circular progress, pinned to the design-system spinner (primary on
+ * primary-container track, the pair `LoadingOverlay` has always used)
+ * so every spinner reads identically in both modes instead of falling
+ * back to Material defaults. [progress] in 0f..1f = determinate;
+ * `null` = indeterminate (the common loading case). No raw colour or
+ * stroke escape hatches: if a surface needs a different spinner, it
+ * needs a design-system variant, not a hex at the call site.
  */
 @Composable
 fun CircularProgressIndicator(
     modifier: Modifier = Modifier,
     progress: Float? = null,
-    color: Color = ProgressIndicatorDefaults.circularColor,
-    trackColor: Color? = null,
-    strokeWidth: Dp = ProgressIndicatorDefaults.CircularStrokeWidth,
 ) {
     if (progress != null) {
         MaterialCircularProgressIndicator(
             progress = { progress },
             modifier = modifier,
-            color = color,
-            trackColor = trackColor ?: ProgressIndicatorDefaults.circularDeterminateTrackColor,
-            strokeWidth = strokeWidth,
+            color = Theme.colors.primary,
+            trackColor = Theme.colors.primaryContainer,
         )
     } else {
         MaterialCircularProgressIndicator(
             modifier = modifier,
-            color = color,
-            trackColor = trackColor ?: ProgressIndicatorDefaults.circularIndeterminateTrackColor,
-            strokeWidth = strokeWidth,
+            color = Theme.colors.primary,
+            trackColor = Theme.colors.primaryContainer,
         )
     }
 }
 
-/** Linear progress. [progress] in 0f..1f = determinate; `null` = indeterminate. */
+/** Linear progress, same pinned pair as [CircularProgressIndicator]. */
 @Composable
 fun LinearProgressIndicator(
     modifier: Modifier = Modifier,
     progress: Float? = null,
 ) {
     if (progress != null) {
-        MaterialLinearProgressIndicator(progress = { progress }, modifier = modifier)
+        MaterialLinearProgressIndicator(
+            progress = { progress },
+            modifier = modifier,
+            color = Theme.colors.primary,
+            trackColor = Theme.colors.primaryContainer,
+        )
     } else {
-        MaterialLinearProgressIndicator(modifier = modifier)
+        MaterialLinearProgressIndicator(
+            modifier = modifier,
+            color = Theme.colors.primary,
+            trackColor = Theme.colors.primaryContainer,
+        )
     }
 }
 
-/** M3-Expressive wavy circular progress. [progress] null = indeterminate. */
+/** M3-Expressive wavy circular progress, pinned like [CircularProgressIndicator]. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun WavyCircularProgressIndicator(
@@ -73,13 +75,22 @@ fun WavyCircularProgressIndicator(
     progress: Float? = null,
 ) {
     if (progress != null) {
-        MaterialCircularWavyProgressIndicator(progress = { progress }, modifier = modifier)
+        MaterialCircularWavyProgressIndicator(
+            progress = { progress },
+            modifier = modifier,
+            color = Theme.colors.primary,
+            trackColor = Theme.colors.primaryContainer,
+        )
     } else {
-        MaterialCircularWavyProgressIndicator(modifier = modifier)
+        MaterialCircularWavyProgressIndicator(
+            modifier = modifier,
+            color = Theme.colors.primary,
+            trackColor = Theme.colors.primaryContainer,
+        )
     }
 }
 
-/** M3-Expressive wavy linear progress. [progress] null = indeterminate. */
+/** M3-Expressive wavy linear progress, pinned like [LinearProgressIndicator]. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun WavyLinearProgressIndicator(
@@ -87,9 +98,18 @@ fun WavyLinearProgressIndicator(
     progress: Float? = null,
 ) {
     if (progress != null) {
-        MaterialLinearWavyProgressIndicator(progress = { progress }, modifier = modifier)
+        MaterialLinearWavyProgressIndicator(
+            progress = { progress },
+            modifier = modifier,
+            color = Theme.colors.primary,
+            trackColor = Theme.colors.primaryContainer,
+        )
     } else {
-        MaterialLinearWavyProgressIndicator(modifier = modifier)
+        MaterialLinearWavyProgressIndicator(
+            modifier = modifier,
+            color = Theme.colors.primary,
+            trackColor = Theme.colors.primaryContainer,
+        )
     }
 }
 
@@ -97,14 +117,18 @@ fun WavyLinearProgressIndicator(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun LoadingIndicator(modifier: Modifier = Modifier) {
-    MaterialLoadingIndicator(modifier = modifier)
+    MaterialLoadingIndicator(modifier = modifier, color = Theme.colors.primary)
 }
 
 /** M3-Expressive contained loading indicator (indeterminate by design). */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ContainedLoadingIndicator(modifier: Modifier = Modifier) {
-    MaterialContainedLoadingIndicator(modifier = modifier)
+    MaterialContainedLoadingIndicator(
+        modifier = modifier,
+        containerColor = Theme.colors.primaryContainer,
+        indicatorColor = Theme.colors.onPrimaryContainer,
+    )
 }
 
 @Preview(showBackground = true)

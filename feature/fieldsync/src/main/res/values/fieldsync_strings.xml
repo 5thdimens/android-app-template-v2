@@ -25,6 +25,13 @@
     <string name="fs_create_account_title">Create FieldSync Account</string>
     <string name="fs_create_account_action">Create account</string>
     <string name="fs_already_assigned">Already assigned?</string>
+    <string name="fs_appearance_title">Appearance</string>
+    <string name="fs_theme_system">System</string>
+    <string name="fs_theme_light">Light</string>
+    <string name="fs_theme_dark">Dark</string>
+    <string name="fs_design_theme_title">Design theme</string>
+    <string name="fs_theme_breeze">Breeze</string>
+    <string name="fs_theme_save_error">Could not save this theme preference. Try again.</string>
     
 
     <!-- Surveys list -->
@@ -42,6 +49,8 @@
     <string name="fs_alerts_sync_subtitle">Mark queued logs as Synced</string>
     <string name="fs_alerts_clear_title">Clear Local Templates</string>
     <string name="fs_alerts_clear_subtitle">Reset downloaded templates to inspect empty state</string>
+    <string name="fs_alerts_settings_title">Settings</string>
+    <string name="fs_alerts_settings_subtitle">Appearance and onboarding preferences</string>
     <string name="fs_alerts_signout_title">Sign Out</string>
     <string name="fs_alerts_signout_subtitle">Return to FieldSync Authentication</string>
     <string name="fs_filter_all">All Surveys</string>
@@ -197,6 +206,9 @@
     <string name="fs_error_location_no_fix">No GPS fix is available yet. Try again outdoors.</string>
     <string name="fs_error_location_timeout">GPS timed out. Try again outdoors.</string>
     <string name="fs_clear_date">Clear date</string>
+    <string name="fs_clear_time">Clear time</string>
+    <string name="fs_clear_selection">Clear selection</string>
+    <string name="fs_clear_field">Clear field</string>
     <string name="fs_dismiss">Cancel</string>
 
     <!-- Tabs -->

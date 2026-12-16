@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Breeze Dark background (#101112); see values/colors.xml. -->
+    <color name="window_background">#FF101112</color>
+</resources>

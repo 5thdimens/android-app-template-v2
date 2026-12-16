@@ -28,7 +28,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.template.core.notifications.LocalNotificationCenter
 import com.template.core.notifications.UiText
@@ -72,6 +71,7 @@ fun SubmissionDetailScreen(
     onSearch: () -> Unit,
     onSelectTab: (Int) -> Unit,
     onSignedOut: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -143,6 +143,7 @@ fun SubmissionDetailScreen(
                 viewModel.onSignOut()
                 onSignedOut()
             },
+            onOpenSettings = onOpenSettings,
         )
     }
 }
@@ -212,7 +213,7 @@ private fun SubmissionDetailContent(
             ) {
                 Column(
                     modifier = Modifier
-                        .widthIn(max = 600.dp)
+                        .widthIn(max = spacing.contentMaxWidth)
                         .verticalScroll(rememberScrollState()),
                 ) {
                     // 1. Full-bleed hero gallery + pager dots.
@@ -249,7 +250,7 @@ private fun SubmissionDetailContent(
                             .fillMaxWidth()
                             .layout { measurable, constraints ->
                                 val placeable = measurable.measure(constraints)
-                                val overlapPx = 16.dp.roundToPx()
+                                val overlapPx = spacing.pageMargin.roundToPx()
                                 layout(
                                     placeable.width,
                                     (placeable.height - overlapPx).coerceAtLeast(0),
@@ -287,7 +288,7 @@ private fun SubmissionDetailContent(
                                     )
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(spacing.gapXs),
                                     ) {
                                         Text(
                                             text = survey.sector,
@@ -496,15 +497,15 @@ private fun DetailStatusPill(status: SyncStatus) {
     when (status) {
         SyncStatus.SYNCED -> {
             container = SurfaceColor.SUCCESS_CONTAINER
-            fg = TextColor.ON_SUCCESS
-            tint = IconTint.ON_SUCCESS
+            fg = TextColor.ON_SUCCESS_CONTAINER
+            tint = IconTint.ON_SUCCESS_CONTAINER
             icon = Icons.CheckCircleOutlined
             labelRes = R.string.fs_status_synced
         }
         SyncStatus.PENDING -> {
             container = SurfaceColor.WARNING_CONTAINER
-            fg = TextColor.ON_WARNING
-            tint = IconTint.ON_WARNING
+            fg = TextColor.ON_WARNING_CONTAINER
+            tint = IconTint.ON_WARNING_CONTAINER
             icon = Icons.ScheduleOutlined
             labelRes = R.string.fs_status_pending_sync
         }

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- App-wide transport security (:core:remote is the only INTERNET holder).
+     Cleartext is refused everywhere; trust anchors are the platform/system
+     store. Certificate pinning, when a backend exists, is configured in
+     code (RemoteConfig.certificatePins -> OkHttp CertificatePinner) so pins
+     can rotate with backup pins without an XML change. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

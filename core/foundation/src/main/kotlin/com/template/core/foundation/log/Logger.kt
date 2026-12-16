@@ -11,6 +11,13 @@ interface Logger {
     fun info(tag: String, message: String, throwable: Throwable? = null)
     fun warn(tag: String, message: String, throwable: Throwable? = null)
     fun error(tag: String, message: String, throwable: Throwable? = null)
+
+    /**
+     * Records a lightweight navigation/lifecycle breadcrumb (no log line).
+     * Concrete telemetry keeps a bounded ring of these so a crash report
+     * carries the recent context. Default is a no-op for simple loggers.
+     */
+    fun breadcrumb(event: String) = Unit
 }
 
 object NoOpLogger : Logger {

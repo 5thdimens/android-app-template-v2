@@ -42,7 +42,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Theme
-import com.template.uikit.theme.LocalSpacing
 
 /** Full-screen loading state shared by features (UDF: Loading). */
 @Composable
@@ -50,7 +49,7 @@ fun LoadingState(modifier: Modifier = Modifier, message: String? = null) {
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(LocalSpacing.current.lg)
+            .padding(Theme.spacing.lg)
             // Announce loading to accessibility services when the caller
             // provides a localised message (ui-kit hardcodes no copy).
             .then(
@@ -67,7 +66,7 @@ fun LoadingState(modifier: Modifier = Modifier, message: String? = null) {
         if (message != null) {
             Text(
                 text = message,
-                modifier = Modifier.padding(top = LocalSpacing.current.md),
+                modifier = Modifier.padding(top = Theme.spacing.md),
                 textAlign = TextAlign.Center,
             )
         }
@@ -221,13 +220,11 @@ fun LoadingOverlay(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(spacing.md),
                 ) {
+                    // Stitch spinner: `w-11 h-11` ring (colour/track
+                    // pinned by the design-system indicator itself).
                     CircularProgressIndicator(
-                        // Stitch spinner: `w-11 h-11` ring, 4px stroke.
                         modifier = Modifier.size(44.dp),
                         progress = progress,
-                        color = Theme.colors.primary,
-                        trackColor = Theme.colors.primaryContainer,
-                        strokeWidth = 4.dp,
                     )
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -286,30 +283,34 @@ fun EmptyState(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    // Stitch templates-empty illustration: 240x128dp slot, Crop anchored
-    // to the top (web original: w-60 h-32 object-cover object-top).
+    // Templates-empty illustration: 240x128dp slot, Crop anchored
+    // top (Stitch spec: w-60 h-32 object-cover object-top; the Stitch
+    // asset's subject sits in its upper portion).
     imageModel: Any? = null,
     imageContentDescription: String? = null,
     actionIcon: com.template.uikit.theme.Icons? = null,
     actionEnabled: Boolean = true,
 ) {
-    val spacing = LocalSpacing.current
+    val spacing = Theme.spacing
     Column(
         modifier = modifier.fillMaxSize().padding(spacing.lg),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (imageModel != null) {
-            // Stitch spec: 240x128 frame, object-cover anchored TOP. The
-            // anchoring is the fix — Compose's default center crop sliced
-            // the portrait asset's subject in half at the top edge.
+            // Spec: 240x128 frame, object-cover anchored TOP (the
+            // Stitch screen's `object-top`): the original Stitch
+            // illustration (1200x896) places its subject in the
+            // upper ~60%, so the top crop shows it complete and
+            // cuts only the empty lower margin. Center crop would
+            // slice the subject's top/bottom at this frame size.
             Image(
                 model = imageModel,
                 contentDescription = imageContentDescription,
                 contentScale = ContentScale.Crop,
                 alignment = Alignment.TopCenter,
                 modifier = Modifier
-                    .size(width = 240.dp, height = 128.dp)
+                    .size(width = spacing.illustrationWidth, height = spacing.illustrationHeight)
                     .clip(Theme.shapes.extraLarge),
             )
             Text(
@@ -353,11 +354,11 @@ fun ErrorCard(
     retryEnabled: Boolean = true,
 ) {
     Surface(
-        modifier = modifier.padding(LocalSpacing.current.md),
+        modifier = modifier.padding(Theme.spacing.md),
         color = SurfaceColor.ERROR_CONTAINER,
         shape = com.template.uikit.theme.ShapeToken.MEDIUM,
     ) {
-        Column(modifier = Modifier.padding(LocalSpacing.current.md)) {
+        Column(modifier = Modifier.padding(Theme.spacing.md)) {
             Text(text = message, color = TextColor.ON_ERROR_CONTAINER)
             if (onRetry != null) {
                 Button(
@@ -365,7 +366,7 @@ fun ErrorCard(
                     onClick = onRetry,
                     variant = ButtonVariant.TEXT,
                     enabled = retryEnabled,
-                    modifier = Modifier.padding(top = LocalSpacing.current.sm),
+                    modifier = Modifier.padding(top = Theme.spacing.sm),
                 )
             }
         }

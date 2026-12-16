@@ -14,7 +14,8 @@ import java.util.Properties
  * Conformance gate: diffs the implementation in this module against the
  * Stitch-extracted specification fixture
  * (`src/test/resources/breeze_spec.properties`, from Stitch project
- * 9404398787114819956 / Breeze asset node_6348944191757511864 via MCP).
+ * 9404398787114819956 — light Breeze asset node_6348944191757511864 and
+ * Breeze Dark asset node_8638609753771344532 via MCP).
  *
  * This test never hardcodes expected design values itself — every
  * expectation comes from the fixture, so a Stitch-side change surfaces as
@@ -110,6 +111,80 @@ class BreezeThemeConformanceTest {
             "status.warningContainer",
             spec.getProperty("color.warning-soft"),
             hex(LightStatusColors.warningContainer),
+        )
+        assertNoMismatches()
+    }
+
+    @Test fun darkPaletteMatchesStitchDarkColorsExactly() {
+        val paletteBySpecId: Map<String, Color> = mapOf(
+            "background" to Palette.DarkBackground,
+            "on-background" to Palette.DarkOnSurface,
+            "danger" to Palette.DarkDanger,
+            "on-danger" to Palette.DarkOnDanger,
+            "danger-soft" to Palette.DarkDangerSoft,
+            "ink" to Palette.DarkInk,
+            "ink-2" to Palette.DarkInk2,
+            "ink-3" to Palette.DarkInk3,
+            "inverse" to Palette.DarkInverse,
+            "on-inverse" to Palette.DarkOnInverse,
+            "line" to Palette.DarkLine,
+            "line-2" to Palette.DarkLine2,
+            "primary" to Palette.Primary,
+            "on-primary" to Palette.OnPrimary,
+            "primary-soft" to Palette.DarkPrimarySoft,
+            "on-primary-soft" to Palette.DarkOnPrimarySoft,
+            "secondary" to Palette.DarkSecondary,
+            "on-secondary" to Palette.DarkOnSecondary,
+            "secondary-soft" to Palette.DarkSecondarySoft,
+            "on-secondary-soft" to Palette.DarkOnSecondarySoft,
+            "success" to Palette.DarkSuccess,
+            // Derived in fixture (Stitch fg == value; see fixture header).
+            "on-success" to Palette.DarkOnSuccess,
+            "success-soft" to Palette.DarkSuccessSoft,
+            "surface" to Palette.DarkSurface,
+            "on-surface" to Palette.DarkOnSurface,
+            "surface-2" to Palette.DarkSurface2,
+            "on-surface-2" to Palette.DarkInk,
+            "surface-3" to Palette.DarkSurface3,
+            "tertiary" to Palette.DarkTertiary,
+            "on-tertiary" to Palette.DarkOnTertiary,
+            "tertiary-soft" to Palette.DarkTertiarySoft,
+            "on-tertiary-soft" to Palette.DarkOnTertiarySoft,
+            "warning" to Palette.DarkWarning,
+            "on-warning" to Palette.DarkOnWarning,
+            "warning-soft" to Palette.DarkWarningSoft,
+        )
+        for ((id, color) in paletteBySpecId) {
+            val expected = spec.getProperty("dark.color.$id")
+                ?: fail("fixture missing dark.color.$id")
+            check("dark.color.$id", expected.uppercase(), hex(color))
+        }
+        // Semantic dark roles must consume the spec colours.
+        check("dark.scheme.primary", spec.getProperty("dark.color.primary"), hex(BreezeDarkColorScheme.primary))
+        check(
+            "dark.scheme.primaryContainer",
+            spec.getProperty("dark.color.primary-soft"),
+            hex(BreezeDarkColorScheme.primaryContainer),
+        )
+        check("dark.scheme.secondary", spec.getProperty("dark.color.secondary"), hex(BreezeDarkColorScheme.secondary))
+        check("dark.scheme.tertiary", spec.getProperty("dark.color.tertiary"), hex(BreezeDarkColorScheme.tertiary))
+        check("dark.scheme.error", spec.getProperty("dark.color.danger"), hex(BreezeDarkColorScheme.error))
+        check("dark.scheme.background", spec.getProperty("dark.color.background"), hex(BreezeDarkColorScheme.background))
+        check("dark.scheme.surface", spec.getProperty("dark.color.surface"), hex(BreezeDarkColorScheme.surface))
+        check("dark.scheme.outline", spec.getProperty("dark.color.line"), hex(BreezeDarkColorScheme.outline))
+        check("dark.status.success", spec.getProperty("dark.color.success"), hex(DarkStatusColors.success))
+        check("dark.status.onSuccess", spec.getProperty("dark.color.on-success"), hex(DarkStatusColors.onSuccess))
+        check(
+            "dark.status.successContainer",
+            spec.getProperty("dark.color.success-soft"),
+            hex(DarkStatusColors.successContainer),
+        )
+        check("dark.status.warning", spec.getProperty("dark.color.warning"), hex(DarkStatusColors.warning))
+        check("dark.status.onWarning", spec.getProperty("dark.color.on-warning"), hex(DarkStatusColors.onWarning))
+        check(
+            "dark.status.warningContainer",
+            spec.getProperty("dark.color.warning-soft"),
+            hex(DarkStatusColors.warningContainer),
         )
         assertNoMismatches()
     }

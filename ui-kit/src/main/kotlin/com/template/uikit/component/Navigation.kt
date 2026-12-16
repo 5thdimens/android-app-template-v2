@@ -4,10 +4,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -90,6 +92,7 @@ fun NavigationBar(
     enabled: Boolean = true,
 ) {
     val colors = Theme.colors
+    val spacing = Theme.spacing
     Surface(color = colors.surface, modifier = modifier.fillMaxWidth()) {
         Column {
             Divider()
@@ -97,7 +100,7 @@ fun NavigationBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(vertical = 8.dp),
+                    .padding(vertical = spacing.sm),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -106,11 +109,13 @@ fun NavigationBar(
                     val itemEnabled = enabled && item.enabled
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(spacing.xs),
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .defaultMinSize(minHeight = spacing.fieldHeight)
+                            // Ripple clip follows the Breeze radius scale
+                            // (sm = 10dp) instead of an off-scale 12dp.
+                            .clip(Theme.shapes.small)
                             // Tab semantics parity with Material's
                             // NavigationBarItem: role + selected state are
                             // announced, disabled items drop out entirely.
@@ -119,12 +124,12 @@ fun NavigationBar(
                                 enabled = itemEnabled,
                                 role = Role.Tab,
                             ) { onSelect(index) }
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = spacing.xs),
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(50))
                                 .background(
                                     if (selected && itemEnabled) {
                                         colors.primaryContainer
@@ -132,7 +137,7 @@ fun NavigationBar(
                                         Color.Transparent
                                     },
                                 )
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                                .padding(horizontal = spacing.lg, vertical = spacing.xs),
                         ) {
                             if (item.badgeText != null || item.badgeDot) {
                                 BadgedBox(badgeText = item.badgeText) {
@@ -148,7 +153,7 @@ fun NavigationBar(
                                             selected -> IconTint.ON_PRIMARY_CONTAINER
                                             else -> IconTint.ON_SURFACE_VARIANT
                                         },
-                                        modifier = Modifier.size(22.dp),
+                                        modifier = Modifier.size(spacing.iconNav),
                                     )
                                 }
                             } else {
@@ -164,7 +169,7 @@ fun NavigationBar(
                                         selected -> IconTint.ON_PRIMARY_CONTAINER
                                         else -> IconTint.ON_SURFACE_VARIANT
                                     },
-                                    modifier = Modifier.size(22.dp),
+                                    modifier = Modifier.size(spacing.iconNav),
                                 )
                             }
                         }
@@ -369,6 +374,60 @@ fun Tabs(
             selectedTabIndex = selectedIndex,
             modifier = modifier,
         ) { tabContent() }
+    }
+}
+
+/** Window-width layout tier chosen by [AdaptiveNavigation]. */
+enum class NavigationLayout { BAR, RAIL, DRAWER }
+
+/**
+ * Adaptive navigation suite: bottom [NavigationBar] on compact widths
+ * (<600dp), [NavigationRail] on medium (600–840dp), permanent
+ * [NavigationDrawer] on expanded widths (>=840dp) — Material window-size
+ * class breakpoints. [content] fills the remaining space in every tier.
+ *
+ * Root-level only: it requires bounded constraints (it fills the offered
+ * size); placing it inside an unbounded parent (lazy list item, scroll
+ * column without height) selects the drawer tier against infinite width
+ * and content measures unbounded.
+ */
+@Composable
+fun AdaptiveNavigation(
+    items: List<NavItem>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        when {
+            maxWidth < 600.dp -> Column(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.weight(1f)) { content() }
+                NavigationBar(items = items, selectedIndex = selectedIndex, onSelect = onSelect)
+            }
+            maxWidth < 840.dp -> Row(modifier = Modifier.fillMaxSize()) {
+                NavigationRail(items = items, selectedIndex = selectedIndex, onSelect = onSelect)
+                Box(modifier = Modifier.weight(1f)) { content() }
+            }
+            else -> NavigationDrawer(
+                variant = DrawerVariant.PERMANENT,
+                drawerContent = {
+                    items.forEachIndexed { index, item ->
+                        NavigationDrawerItem(
+                            label = item.label,
+                            selected = index == selectedIndex,
+                            onClick = { onSelect(index) },
+                            icon = item.icon,
+                            badgeText = item.badgeText,
+                            badgeDot = item.badgeDot,
+                            enabled = item.enabled,
+                        )
+                    }
+                },
+            ) {
+                content()
+            }
+        }
     }
 }
 

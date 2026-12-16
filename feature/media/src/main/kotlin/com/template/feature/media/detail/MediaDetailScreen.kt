@@ -33,7 +33,7 @@ import com.template.uikit.component.Scaffold
 import com.template.uikit.component.Text
 import com.template.uikit.component.TextRole
 import com.template.uikit.theme.Icons
-import com.template.uikit.theme.LocalSpacing
+import com.template.uikit.theme.Theme
 import java.io.File
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -51,7 +51,7 @@ fun MediaDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val spacing = LocalSpacing.current
+    val spacing = Theme.spacing
 
     // While a delete is in flight, system Back is swallowed: popping now
     // would cancel the delete and leave the outcome unknown to the user.

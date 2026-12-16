@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip as MaterialAssistChip
 import androidx.compose.material3.ElevatedAssistChip
 import androidx.compose.material3.ElevatedFilterChip
@@ -26,9 +27,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Icons
+import com.template.uikit.theme.ShapeToken
 import com.template.uikit.theme.Theme
+import com.template.uikit.theme.resolve
 
-/** Breeze chips are pill-shaped (9999px): every chip below pins `CircleShape`.
+/** Breeze chips are pill-shaped (9999px stadium via `ShapeToken.FULL`).
  *  Assist chip: smart/action shortcut (calendar invite, reply…). */
 @Composable
 fun AssistChip(
@@ -48,7 +51,7 @@ fun AssistChip(
             onClick = onClick,
             label = labelContent,
             modifier = modifier,
-            shape = CircleShape,
+            shape = ShapeToken.FULL.resolve(),
             enabled = enabled,
             leadingIcon = leadingIcon,
         )
@@ -57,7 +60,7 @@ fun AssistChip(
             onClick = onClick,
             label = labelContent,
             modifier = modifier,
-            shape = CircleShape,
+            shape = ShapeToken.FULL.resolve(),
             enabled = enabled,
             leadingIcon = leadingIcon,
         )
@@ -83,7 +86,7 @@ fun SuggestionChip(
             onClick = onClick,
             label = labelContent,
             modifier = modifier,
-            shape = CircleShape,
+            shape = ShapeToken.FULL.resolve(),
             enabled = enabled,
             icon = leadingIcon,
         )
@@ -92,7 +95,7 @@ fun SuggestionChip(
             onClick = onClick,
             label = labelContent,
             modifier = modifier,
-            shape = CircleShape,
+            shape = ShapeToken.FULL.resolve(),
             enabled = enabled,
             icon = leadingIcon,
         )
@@ -128,9 +131,19 @@ fun FilterChip(
             onClick = onClick,
             label = { Text(text = label, role = TextRole.LABEL_MEDIUM) },
             modifier = modifier,
-            shape = CircleShape,
+            shape = ShapeToken.FULL.resolve(),
             enabled = enabled,
             leadingIcon = leadingIcon,
+            // Same Breeze selected treatment as the standard path
+            // below: elevation must not change the chip's colours.
+            colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                containerColor = chipColors.surfaceVariant,
+                labelColor = chipColors.onSurface,
+                iconColor = chipColors.onSurfaceVariant,
+                selectedContainerColor = chipColors.onBackground,
+                selectedLabelColor = chipColors.inverseOnSurface,
+                selectedLeadingIconColor = chipColors.inverseOnSurface,
+            ),
         )
     } else if (!showCheckWhenSelected && icon == null) {
         // Breeze screen filter chip (stitch Surveys): a plain pill — ink
@@ -144,7 +157,7 @@ fun FilterChip(
             shape = com.template.uikit.theme.ShapeToken.FULL,
             bordered = !(selected && enabled),
             modifier = modifier
-                .clip(CircleShape)
+                .clip(RoundedCornerShape(50))
                 .clickable(enabled = enabled, role = Role.Checkbox, onClick = onClick)
                 .semantics { this.selected = selected },
         ) {
@@ -156,7 +169,7 @@ fun FilterChip(
                     enabled -> TextColor.ON_SURFACE
                     else -> TextColor.ON_SURFACE_VARIANT
                 },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                modifier = Modifier.padding(horizontal = Theme.spacing.lg, vertical = Theme.spacing.chipVertical),
             )
         }
     } else {
@@ -165,7 +178,7 @@ fun FilterChip(
             onClick = onClick,
             label = { Text(text = label, role = TextRole.LABEL_MEDIUM) },
             modifier = modifier,
-            shape = CircleShape,
+            shape = ShapeToken.FULL.resolve(),
             enabled = enabled,
             leadingIcon = leadingIcon,
             colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
@@ -209,7 +222,7 @@ fun InputChip(
         selected = selected,
         onClick = onClick,
         modifier = modifier,
-        shape = CircleShape,
+        shape = ShapeToken.FULL.resolve(),
         enabled = enabled,
         avatar = avatarIcon?.let { glyph ->
             { Icon(icon = glyph, contentDescription = null) }

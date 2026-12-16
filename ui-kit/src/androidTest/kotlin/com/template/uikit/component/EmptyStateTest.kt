@@ -19,10 +19,11 @@ import org.junit.runner.RunWith
 
 /**
  * Regression: the EmptyState illustration slot is the Stitch spec
- * (240x128dp, object-cover, object-TOP — see the "No Surveys Yet" screen
- * in the FieldSync Stitch project). Compose's default center crop sliced
- * the portrait asset's subject in half at the top edge; the slot now
- * anchors the crop to the top like the web original.
+ * frame (240x128dp, object-cover, object-TOP — see the "No Surveys
+ * Yet" screen in the Stitch project, whose original 1200x896
+ * illustration carries its subject in the upper portion, so the
+ * top-anchored crop shows it complete). The slot aspect is pinned
+ * here; the shipped asset must be that Stitch original.
  */
 @RunWith(AndroidJUnit4::class)
 class EmptyStateTest {

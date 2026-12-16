@@ -11,6 +11,7 @@ import com.template.core.foundation.result.Result
 import com.template.domain.camera.model.CameraConfig
 import com.template.domain.camera.model.CameraState
 import com.template.domain.media.model.StoredFile
+import com.template.domain.media.model.StoredBlob
 import com.template.domain.media.port.FileStorePort
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -40,6 +41,16 @@ private class FakeFileStore : FileStorePort {
         Result.Success(StoredFile("private://media/x.jpg", mimeType, 1))
     override suspend fun delete(ref: String): AppResult<Unit> = Result.Success(Unit)
     override suspend fun cleanupTempFiles(olderThan: Instant): AppResult<Unit> = Result.Success(Unit)
+    // Remote blob APIs are unused by this fake's suites; fail loudly if hit.
+    override suspend fun openReadStream(ref: String): AppResult<InputStream> =
+        throw UnsupportedOperationException("openReadStream not in this fake")
+
+    override suspend fun saveStreamToTemp(input: InputStream, maxBytes: Long): AppResult<StoredBlob> =
+        throw UnsupportedOperationException("saveStreamToTemp not in this fake")
+
+    override suspend fun promoteTempBlob(tempRef: String, mimeType: String): AppResult<StoredBlob> =
+        throw UnsupportedOperationException("promoteTempBlob not in this fake")
+
     override suspend fun listMediaRefs(): AppResult<List<String>> = Result.Success(emptyList())
 }
 

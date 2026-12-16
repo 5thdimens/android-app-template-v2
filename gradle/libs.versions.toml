@@ -17,6 +17,8 @@ exifinterface = "1.4.2"
 room = "2.8.5"
 ksp = "2.3.15"
 kotlinxSerialization = "1.13.0"
+retrofit = "2.11.0"
+okhttp = "4.12.0"
 junit = "4.13.2"
 androidxJunit = "1.3.0"
 # Runner family version (androidx.test:runner/core/monitor move together).
@@ -68,6 +70,13 @@ androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = 
 androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
 # kotlinx.serialization (Navigation3 @Serializable routes)
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
+# Retrofit + OkHttp (:core:remote only; :data declares the API interfaces).
+# converter-kotlinx-serialization matches the app-wide serialization stack;
+# MockWebServer (same OkHttp version) backs JVM tests for the client layer.
+squareup-retrofit = { group = "com.squareup.retrofit2", name = "retrofit", version.ref = "retrofit" }
+squareup-retrofit-serialization = { group = "com.squareup.retrofit2", name = "converter-kotlinx-serialization", version.ref = "retrofit" }
+squareup-okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+squareup-okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
 # Compose UI tests (pinned: :app's androidTest runtime classpath does not
 # inherit the implementation BOM platform constraint reliably)
 androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4", version.ref = "composeUiTest" }

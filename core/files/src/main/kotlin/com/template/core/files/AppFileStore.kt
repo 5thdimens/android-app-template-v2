@@ -10,16 +10,20 @@ import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
 import com.template.core.foundation.result.runCatchingAppErrorAsync
 import com.template.core.foundation.time.Clock
+import com.template.domain.media.model.StoredBlob
 import com.template.domain.media.model.StoredFile
 import com.template.domain.media.port.FileStorePort
+import com.template.domain.remote.port.RemoteFilePort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.security.MessageDigest
 import java.time.Instant
 import java.util.Locale
 import java.util.UUID
@@ -258,6 +262,122 @@ class AppFileStore(
             }
         }
 
+    override suspend fun openReadStream(ref: String): AppResult<InputStream> =
+        withContext(dispatchers.io) {
+            runCatchingAppErrorAsync(errorFactory = ::filesError) {
+                // Same confinement as delete/promote: media/tmp/survey only,
+                // canonical-path checked, so no ref can read another private
+                // file (DataStore, DB, logs) through this port.
+                val target = privateFile(ref, mediaDir, tmpDir, surveyDir)
+                    ?: throw IllegalArgumentException("Ref outside private storage")
+                if (!target.isFile) throw IllegalStateException("Private file missing")
+                FileInputStream(target)
+            }
+        }
+
+    override suspend fun saveStreamToTemp(
+        input: InputStream,
+        maxBytes: Long,
+    ): AppResult<StoredBlob> = withContext(dispatchers.io) {
+        runCatchingAppErrorAsync(errorFactory = ::filesError) {
+            // Same cancellable-copy protocol as saveImageStreamTo (close the
+            // source on a daemon thread so a wedged read unblocks; partial
+            // temp deleted on every failure) minus image validation: generic
+            // bytes are the caller's responsibility, the cap + SHA-256 are
+            // the store's.
+            val temp = File(tmpDir, "blob_${UUID.randomUUID()}.tmp")
+            val digest = MessageDigest.getInstance("SHA-256")
+            var total = 0L
+            try {
+                suspendCancellableCoroutine<Unit> { continuation ->
+                    continuation.invokeOnCancellation {
+                        Thread { runCatching { input.close() } }
+                            .apply { isDaemon = true; name = "BlobStreamClose" }
+                            .start()
+                    }
+                    try {
+                        temp.outputStream().use { out ->
+                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            while (true) {
+                                continuation.context.ensureActive()
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                if (read == 0) continue
+                                total += read
+                                if (total > maxBytes) {
+                                    throw GenericTooLargeException(maxBytes)
+                                }
+                                digest.update(buffer, 0, read)
+                                out.write(buffer, 0, read)
+                            }
+                        }
+                        if (continuation.isActive) continuation.resume(Unit)
+                    } catch (t: Throwable) {
+                        if (continuation.isActive) continuation.resumeWithException(t)
+                    }
+                }
+            } catch (t: Throwable) {
+                temp.delete()
+                throw t
+            }
+            currentCoroutineContext().ensureActive()
+            if (total <= 0L) {
+                temp.delete()
+                throw IllegalStateException("Empty blob stream")
+            }
+            StoredBlob(
+                ref = temp.absolutePath,
+                mimeType = "application/octet-stream",
+                sizeBytes = total,
+                sha256 = digest.digest().toHex(),
+            )
+        }
+    }
+
+    override suspend fun promoteTempBlob(
+        tempRef: String,
+        mimeType: String,
+    ): AppResult<StoredBlob> = withContext(dispatchers.io) {
+        runCatchingAppErrorAsync(errorFactory = ::filesError) {
+            // Temp-area confinement + size ceiling mirror promoteTempFile;
+            // the download ceiling (not the 25 MiB image ceiling) applies
+            // because generic blobs are not images. Bytes are NOT decoded:
+            // the caller vouches for them, the store only moves them.
+            val normalizedMime = mimeType.trim().lowercase(Locale.ROOT)
+            if (!normalizedMime.isGenericMimeType()) {
+                throw IllegalArgumentException("Malformed MIME type")
+            }
+            val temp = privateFile(tempRef, tmpDir)
+                ?: throw IllegalArgumentException("Temp ref outside private temp storage")
+            if (!temp.exists()) throw IllegalStateException("Temp blob missing")
+            if (temp.length() <= 0L) throw IllegalStateException("Empty temp blob")
+            if (temp.length() > RemoteFilePort.DEFAULT_MAX_BYTES) {
+                throw GenericTooLargeException(RemoteFilePort.DEFAULT_MAX_BYTES)
+            }
+            currentCoroutineContext().ensureActive()
+            val promoted = promoteBlob(temp, normalizedMime)
+            try {
+                currentCoroutineContext().ensureActive()
+            } catch (t: CancellationException) {
+                promoted.delete()
+                throw t
+            }
+            val stored = StoredBlob(
+                ref = promoted.absolutePath,
+                mimeType = normalizedMime,
+                sizeBytes = promoted.length(),
+                sha256 = sha256Hex(promoted),
+            )
+            try {
+                currentCoroutineContext().ensureActive()
+            } catch (t: CancellationException) {
+                promoted.delete()
+                throw t
+            }
+            stored
+        }
+    }
+
     override suspend fun delete(ref: String): AppResult<Unit> =
         withContext(dispatchers.io) {
             runCatchingAppErrorAsync(errorFactory = ::filesError) {
@@ -370,6 +490,63 @@ class AppFileStore(
         syncFileDurably(dest)
         syncDirDurably(destDir)
         return dest
+    }
+
+    /**
+     * Generic-blob twin of [promote]: extension is the sanitised MIME
+     * subtype (alphanumerics only, ≤10 chars, else "bin") instead of the
+     * image-extension map, and the destination name is `blob_…`. The
+     * timestamp + durability protocol (fail on unset mtime, sync file and
+     * directory before returning) is identical to the image path.
+     */
+    private fun promoteBlob(source: File, normalizedMimeType: String): File {
+        val subtype = normalizedMimeType.substringAfter('/', "")
+        val extension = subtype.filter { it.isLetterOrDigit() }.take(10)
+            .ifEmpty { "bin" }
+        val dest = File(mediaDir, "blob_${clock.now().toEpochMilli()}_${UUID.randomUUID()}.$extension")
+        if (!source.renameTo(dest)) {
+            try {
+                source.copyTo(dest, overwrite = true)
+            } catch (t: Throwable) {
+                runCatching { dest.delete() }
+                throw t
+            }
+            if (!source.delete()) {
+                logger?.warn(TAG, "Temp blob source delete returned false after copy-promote")
+            }
+        }
+        if (!dest.setLastModified(clock.now().toEpochMilli())) {
+            runCatching { dest.delete() }
+            throw IllegalStateException("Cannot set promotion timestamp")
+        }
+        syncFileDurably(dest)
+        syncDirDurably(mediaDir)
+        return dest
+    }
+
+    /** Streaming SHA-256 hex of [file] (never loads the whole blob). */
+    private fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (read > 0) digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().toHex()
+    }
+
+    private fun ByteArray.toHex(): String =
+        joinToString("") { byte -> "%02x".format(byte) }
+
+    private fun String.isGenericMimeType(): Boolean {
+        val slash = indexOf('/')
+        if (slash <= 0 || slash != lastIndexOf('/') || slash == length - 1) return false
+        fun String.isToken(): Boolean =
+            isNotEmpty() && all { it.isLetterOrDigit() || it in "!#$%&'*+-.^_`|~" }
+        return substring(0, slash).isToken() && substring(slash + 1).isToken()
     }
 
     private fun syncFileDurably(file: File) {
@@ -510,6 +687,9 @@ class AppFileStore(
     private class TooLargeException(maxBytes: Long) :
         IllegalStateException("Image exceeds $maxBytes bytes")
 
+    private class GenericTooLargeException(maxBytes: Long) :
+        IllegalStateException("File exceeds $maxBytes bytes")
+
     private class NotAnImageException : IllegalStateException("Bytes are not a decodable image")
 
     private fun unsupportedType(): AppError = AppError.Business(
@@ -533,6 +713,11 @@ class AppFileStore(
                 code = "ERR_FILE_NOT_AN_IMAGE",
                 message = "Bytes are not a decodable image",
                 userFacingKey = "media_error_unsupported_type",
+            )
+            is GenericTooLargeException -> AppError.Business(
+                code = "ERR_FILE_TOO_LARGE",
+                message = "File exceeds size cap",
+                userFacingKey = "media_error_too_large",
             )
             else -> AppError.System(
                 code = "ERR_FILE_IO_FAILED",

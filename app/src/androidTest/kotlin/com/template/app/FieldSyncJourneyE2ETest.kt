@@ -8,6 +8,7 @@ import android.content.Context
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
@@ -169,11 +170,16 @@ class FieldSyncJourneyE2ETest {
         composeRule.waitUntil(timeoutMillis = 10_000) {
             composeRule.onAllNodesWithText("OK").fetchSemanticsNodes().isEmpty()
         }
+        // The time field now contains TWO click targets (the picker
+        // opener showing "14:32" and the clear (×) glyph); disambiguate
+        // by the opener's value text.
         composeRule.onNode(
-            hasClickAction() and hasAnyAncestor(hasTestTag("survey_time_field")),
+            hasClickAction() and hasAnyAncestor(hasTestTag("survey_time_field")) and
+                hasText("14:32"),
         ).performScrollTo()
         composeRule.onNode(
-            hasClickAction() and hasAnyAncestor(hasTestTag("survey_time_field")),
+            hasClickAction() and hasAnyAncestor(hasTestTag("survey_time_field")) and
+                hasText("14:32"),
         ).performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitUntil(timeoutMillis = 10_000) {
             composeRule.onAllNodesWithText("Select Collection Time")

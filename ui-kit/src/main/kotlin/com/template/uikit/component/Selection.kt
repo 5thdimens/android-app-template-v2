@@ -29,7 +29,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -145,13 +147,25 @@ fun Slider(
 ) {
     // State-based slider (the value-based overload is deprecated in
     // Material3 1.5): the remembered state is the drag source of truth,
-    // external [value] changes are pushed in when they differ.
+    // external [value] changes are pushed in when they differ — but never
+    // mid-drag, where a transforming parent (snap/round) would fight the
+    // thumb. The drag-end sync below lands any skipped external value
+    // once the drag finishes, so UI and [value] always converge.
     val sliderState = remember(valueRange, steps) {
         SliderState(value.coerceIn(valueRange), steps, valueRange)
     }
+    val currentValue by rememberUpdatedState(value)
     LaunchedEffect(value, valueRange, steps) {
-        if (sliderState.value != value) {
+        if (!sliderState.isDragging && sliderState.value != value) {
             sliderState.value = value.coerceIn(valueRange)
+        }
+    }
+    LaunchedEffect(sliderState) {
+        snapshotFlow { sliderState.isDragging }.collect { dragging ->
+            if (!dragging) {
+                val target = currentValue.coerceIn(valueRange)
+                if (sliderState.value != target) sliderState.value = target
+            }
         }
     }
     MaterialSlider(
@@ -200,8 +214,8 @@ fun RadioTileOption(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .defaultMinSize(minHeight = Theme.spacing.fieldHeight)
+            .clip(Theme.shapes.medium)
             .selectable(
                 selected = selected,
                 onClick = onClick,
@@ -213,20 +227,20 @@ fun RadioTileOption(
         content = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Theme.spacing.md),
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(container)
                     .border(
                         width = if (selected && enabled) 1.5.dp else 1.dp,
                         color = border,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = Theme.shapes.medium,
                     )
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = Theme.spacing.lg, vertical = Theme.spacing.md),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(20.dp)
+                        .size(Theme.spacing.iconMd)
                         .clip(CircleShape)
                         .border(
                             width = if (selected) 6.dp else 1.5.dp,
@@ -285,8 +299,8 @@ fun CheckboxTileOption(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .defaultMinSize(minHeight = Theme.spacing.fieldHeight)
+            .clip(Theme.shapes.medium)
             .toggleable(
                 value = checked,
                 onValueChange = onCheckedChange,
@@ -298,21 +312,21 @@ fun CheckboxTileOption(
         content = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Theme.spacing.md),
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(container)
                     .border(
                         width = if (checked && enabled) 1.5.dp else 1.dp,
                         color = border,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = Theme.shapes.medium,
                     )
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = Theme.spacing.lg, vertical = Theme.spacing.md),
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(20.dp)
+                        .size(Theme.spacing.iconMd)
                         .clip(RoundedCornerShape(6.dp))
                         .background(
                             if (checked) {
@@ -336,7 +350,7 @@ fun CheckboxTileOption(
                             icon = Icons.Check,
                             contentDescription = null,
                             tint = IconTint.ON_PRIMARY,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(Theme.spacing.iconXs),
                         )
                     }
                 }
@@ -380,12 +394,24 @@ fun RangeSlider(
             rangeState.endValue = orderedEnd
         }
     }
+    // RangeSliderState exposes no public dragging flag, so a transforming
+    // parent's mid-drag value is resynced here at drag end (the external
+    // effect above may also have applied it mid-drag; both converge to
+    // the same authoritative range).
+    val currentStart by rememberUpdatedState(orderedStart)
+    val currentEnd by rememberUpdatedState(orderedEnd)
     MaterialRangeSlider(
         state = rangeState,
         onValueChange = onValueChange,
         modifier = modifier,
         enabled = enabled,
-        onValueChangeFinished = onValueChangeFinished,
+        onValueChangeFinished = {
+            if (rangeState.startValue != currentStart || rangeState.endValue != currentEnd) {
+                rangeState.startValue = currentStart
+                rangeState.endValue = currentEnd
+            }
+            onValueChangeFinished?.invoke()
+        },
     )
 }
 

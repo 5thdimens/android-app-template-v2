@@ -2,8 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Connectivity *observation* only (default-network state/capabilities).
-         Deliberately NO android.permission.INTERNET: this module sends and
-         receives nothing; a future HTTP client would declare it separately. -->
+         Deliberately NO android.permission.INTERNET here: this module sends
+         and receives nothing; the HTTP client in :core:remote declares it
+         and consumes this port's state. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
 </manifest>

@@ -50,7 +50,7 @@ fun FormField(
     optionalLabel: String? = null,
     content: @Composable () -> Unit,
 ) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(Theme.spacing.xs)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -95,15 +95,20 @@ private fun DropzoneShell(
 ) {
     FieldShell(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
         active = attached && enabled,
         enabled = enabled,
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+            // 7dp vertical rhythm (spacing.labelGap); horizontal insets use tokens.
+            verticalArrangement = Arrangement.spacedBy(Theme.spacing.labelGap),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 7.dp),
+                .padding(
+                    start = Theme.spacing.md,
+                    end = Theme.spacing.md,
+                    top = Theme.spacing.md,
+                    bottom = Theme.spacing.labelGap,
+                ),
             content = content,
         )
     }
@@ -118,13 +123,13 @@ private fun DropzoneHeader(
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(Theme.spacing.md),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(36.dp)
+                .size(Theme.spacing.tileSm)
                 .clip(CircleShape)
                 .background(
                     if (enabled) Theme.colors.primaryContainer else Theme.colors.surfaceVariant,
@@ -134,7 +139,7 @@ private fun DropzoneHeader(
                 icon = icon,
                 contentDescription = null,
                 tint = if (enabled) IconTint.ON_PRIMARY_CONTAINER else IconTint.ON_SURFACE_VARIANT,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(Theme.spacing.iconSm),
             )
         }
         Column(modifier = Modifier.weight(1f)) {
@@ -163,12 +168,13 @@ private fun PillAction(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    // clickable owns the merged button semantics (label text inside is
+    // merged into the button node); no extra semantics block.
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .defaultMinSize(minHeight = 48.dp)
+            .defaultMinSize(minHeight = Theme.spacing.fieldHeight)
             .clip(CircleShape)
-            .semantics(mergeDescendants = true) { role = Role.Button }
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     ) {
         Surface(
@@ -182,18 +188,18 @@ private fun PillAction(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(
-                    4.dp,
+                    Theme.spacing.xs,
                     Alignment.CenterHorizontally,
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = Theme.spacing.md),
             ) {
                 Icon(
                     icon = icon,
                     contentDescription = null,
                     tint = if (enabled) IconTint.ON_SURFACE else IconTint.ON_SURFACE_VARIANT,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(Theme.spacing.lg),
                 )
                 Text(
                     text = label,
@@ -253,40 +259,42 @@ fun ImageField(
             enabled = enabled,
         )
         if (attached) {
-            Spacer(modifier = Modifier.height(5.dp))
+            Spacer(modifier = Modifier.height(Theme.spacing.gapXxs))
             Box(modifier = Modifier.fillMaxWidth()) {
                 Image(
                     model = model,
                     contentDescription = previewContentDescription,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(128.dp)
-                        .clip(RoundedCornerShape(10.dp)),
+                        .height(Theme.spacing.attachmentPreview)
+                        .clip(Theme.shapes.extraSmall),
                 )
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .defaultMinSize(minHeight = 48.dp)
+                        .padding(Theme.spacing.sm)
+                        .defaultMinSize(minHeight = Theme.spacing.fieldHeight)
                         .clip(CircleShape)
+                        // Always-dark scrim over the photo (both modes):
+                        // inverseSurface flips near-white in dark mode,
+                        // which would strand the white ON_PRIMARY label.
                         .background(
-                            Theme.colors.inverseSurface.copy(
+                            Theme.colors.scrim.copy(
                                 alpha = if (enabled) 0.82f else 0.5f,
                             ),
                         )
-                        .semantics(mergeDescendants = true) { role = Role.Button }
                         .clickable(enabled = enabled, role = Role.Button, onClick = onRemove),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Theme.spacing.xs),
+                        modifier = Modifier.padding(horizontal = Theme.spacing.gapSm, vertical = Theme.spacing.gapXs),
                     ) {
                         Icon(
                             icon = Icons.Close,
                             contentDescription = null,
                             tint = IconTint.ON_PRIMARY,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(Theme.spacing.iconXs),
                         )
                         Text(
                             text = removeLabel,
@@ -298,18 +306,18 @@ fun ImageField(
             }
         }
         if (!attached && placeholderModel != null) {
-            Spacer(modifier = Modifier.height(5.dp))
+            Spacer(modifier = Modifier.height(Theme.spacing.gapXxs))
             Image(
                 model = placeholderModel,
                 contentDescription = null,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(128.dp)
-                    .clip(RoundedCornerShape(10.dp)),
+                    .height(Theme.spacing.attachmentPreview)
+                    .clip(Theme.shapes.extraSmall),
             )
         }
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(Theme.spacing.sm),
             modifier = Modifier.fillMaxWidth(),
         ) {
             PillAction(
@@ -394,7 +402,7 @@ fun FileField(
             enabled = enabled,
         )
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(Theme.spacing.sm),
             modifier = Modifier.fillMaxWidth(),
         ) {
             PillAction(

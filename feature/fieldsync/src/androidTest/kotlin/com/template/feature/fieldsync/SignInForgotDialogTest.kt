@@ -9,6 +9,13 @@ import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
 import com.template.core.notifications.DefaultNotificationCenter
 import com.template.core.notifications.LocalNotificationCenter
+import com.template.domain.settings.model.ThemeId
+import com.template.domain.settings.model.ThemeMode
+import com.template.domain.settings.model.UserPreferences
+import com.template.domain.settings.port.UserPreferencesPort
+import com.template.domain.settings.usecase.ObserveUserPreferencesUseCase
+import com.template.domain.settings.usecase.SetThemeIdUseCase
+import com.template.domain.settings.usecase.SetThemeModeUseCase
 import com.template.domain.survey.port.SessionPort
 import com.template.domain.survey.usecase.SignInUseCase
 import com.template.feature.fieldsync.auth.SignInScreen
@@ -20,6 +27,23 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
+private class FakeUserPreferencesPort(
+    initial: UserPreferences = UserPreferences(),
+) : UserPreferencesPort {
+    val flow = MutableStateFlow(initial)
+    override val preferences: Flow<UserPreferences> = flow
+    override suspend fun setThemeMode(mode: ThemeMode): AppResult<Unit> {
+        flow.value = flow.value.copy(themeMode = mode)
+        return Result.Success(Unit)
+    }
+    override suspend fun setThemeId(themeId: ThemeId): AppResult<Unit> {
+        flow.value = flow.value.copy(themeId = themeId)
+        return Result.Success(Unit)
+    }
+    override suspend fun setOnboardingCompleted(completed: Boolean): AppResult<Unit> =
+        Result.Success(Unit)
+}
+
 private class FakeSessionPort : SessionPort {
     override fun observeSignedIn(): Flow<Boolean> = MutableStateFlow(false)
     override fun observeEmail(): Flow<String> = MutableStateFlow("")
@@ -27,6 +51,45 @@ private class FakeSessionPort : SessionPort {
         Result.Success(Unit)
 
     override suspend fun signOut(): AppResult<Unit> = Result.Success(Unit)
+}
+
+/**
+ * The on-login appearance switcher persists through the same
+ * use cases Settings uses, and the ViewModel state follows the
+ * persisted flow (so the segmented selection tracks the shell theme).
+ */
+class SignInThemeSwitcherTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun tappingLightSegment_persistsMode_andUpdatesState() {
+        val center = DefaultNotificationCenter()
+        val prefsPort = FakeUserPreferencesPort()
+        val viewModel = SignInViewModel(
+            SignInUseCase(FakeSessionPort()),
+            center,
+            ObserveUserPreferencesUseCase(prefsPort),
+            SetThemeModeUseCase(prefsPort),
+            SetThemeIdUseCase(prefsPort),
+        )
+        composeRule.setContent {
+            CompositionLocalProvider(LocalNotificationCenter provides center) {
+                Theme {
+                    SignInScreen(viewModel = viewModel, onSignedIn = {})
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Appearance").assertExists()
+        composeRule.onNodeWithText("Light").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(ThemeMode.LIGHT, prefsPort.flow.value.themeMode)
+        assertEquals(ThemeMode.LIGHT, viewModel.state.value.themeMode)
+        assertEquals(ThemeId.BREEZE, viewModel.state.value.themeId)
+    }
 }
 
 /**
@@ -42,7 +105,14 @@ class SignInForgotDialogTest {
     @Test
     fun doubleTapForgot_showsSingleDialog_andGuardResetsAfterDismiss() {
         val center = DefaultNotificationCenter()
-        val viewModel = SignInViewModel(SignInUseCase(FakeSessionPort()), center)
+        val prefsPort = FakeUserPreferencesPort()
+        val viewModel = SignInViewModel(
+            SignInUseCase(FakeSessionPort()),
+            center,
+            ObserveUserPreferencesUseCase(prefsPort),
+            SetThemeModeUseCase(prefsPort),
+            SetThemeIdUseCase(prefsPort),
+        )
         composeRule.setContent {
             CompositionLocalProvider(LocalNotificationCenter provides center) {
                 Theme {

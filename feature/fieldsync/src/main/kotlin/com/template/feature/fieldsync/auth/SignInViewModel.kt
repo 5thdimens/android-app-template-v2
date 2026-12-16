@@ -5,11 +5,20 @@ import androidx.lifecycle.viewModelScope
 import com.template.core.foundation.result.Result
 import com.template.core.notifications.NotificationCenter
 import com.template.core.notifications.NotificationSeverity
+import com.template.core.notifications.UiText
+import com.template.domain.settings.model.ThemeId
+import com.template.domain.settings.model.ThemeMode
+import com.template.domain.settings.usecase.ObserveUserPreferencesUseCase
+import com.template.domain.settings.usecase.SetThemeIdUseCase
+import com.template.domain.settings.usecase.SetThemeModeUseCase
 import com.template.domain.survey.usecase.SignInUseCase
+import com.template.feature.fieldsync.R
 import com.template.feature.fieldsync.common.toSurveyUiText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -25,6 +34,10 @@ data class SignInUiState(
     val collectorNameError: Boolean = false,
     val isSubmitting: Boolean = false,
     val signedIn: Boolean = false,
+    // Persisted appearance, driven by the on-login theme switcher and
+    // mirrored in Settings (single DataStore-backed source of truth).
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themeId: ThemeId = ThemeId.BREEZE,
 ) {
     /** Single inline error line, stitch priority: email > password > name. */
     val firstError: SignInFieldError?
@@ -42,12 +55,55 @@ enum class SignInFieldError { EMAIL, PASSWORD, COLLECTOR_NAME }
 class SignInViewModel(
     private val signIn: SignInUseCase,
     private val notifier: NotificationCenter,
+    observeUserPreferences: ObserveUserPreferencesUseCase,
+    private val setThemeMode: SetThemeModeUseCase,
+    private val setThemeId: SetThemeIdUseCase,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SignInUiState())
     val state: StateFlow<SignInUiState> = _state.asStateFlow()
 
     private var submitInFlight = false
+
+    init {
+        // Keep the login-page switcher in sync with the persisted
+        // choice (including changes made later in Settings). Same
+        // guard as SettingsViewModel: degrade silently, never swallow
+        // CancellationException/Error.
+        viewModelScope.launch {
+            observeUserPreferences()
+                .catch { cause ->
+                    if (cause is CancellationException || cause is Error) throw cause
+                }
+                .collect { prefs ->
+                    _state.update {
+                        it.copy(themeMode = prefs.themeMode, themeId = prefs.themeId)
+                    }
+                }
+        }
+    }
+
+    fun onThemeModeChange(mode: ThemeMode) {
+        viewModelScope.launch {
+            if (setThemeMode(mode) is Result.Failure) {
+                notifier.snackbar(
+                    UiText.Res(R.string.fs_theme_save_error),
+                    severity = NotificationSeverity.ERROR,
+                )
+            }
+        }
+    }
+
+    fun onThemeIdChange(themeId: ThemeId) {
+        viewModelScope.launch {
+            if (setThemeId(themeId) is Result.Failure) {
+                notifier.snackbar(
+                    UiText.Res(R.string.fs_theme_save_error),
+                    severity = NotificationSeverity.ERROR,
+                )
+            }
+        }
+    }
 
     fun onEmailChange(value: String) {
         _state.update { it.copy(email = value, emailError = false) }

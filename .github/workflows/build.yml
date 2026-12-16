@@ -15,4 +15,4 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
       - name: DAG + lint + JVM tests + debug/release assemble (R8 included)
-        run: ./gradlew verifyModuleDag verifyUiKitOnly lintDebug testDebugUnitTest :domain:test :core:foundation:test assembleDebug assembleRelease --console=plain
+        run: ./gradlew verifyModuleDag verifyUiKitOnly verifyDesignTokens lintDebug testDebugUnitTest :domain:test :core:foundation:test assembleDebug assembleRelease --console=plain
