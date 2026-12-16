@@ -2149,3 +2149,94 @@ the email field (uiautomator dump before/after).
   shell (FieldSync is the entry; media covered at component level),
   corrupt-DB index rebuild, HEIC API 26–27, snapshot tests, API 36/37
   device, a live backend (mock-only by maintainer decision).
+
+## Twenty-second-pass audit — Dec 16, 2026 (full re-verification + media shell reachability)
+
+Request: repeat the deep analysis + per-component incremental E2E on the
+attached device only (SM-A015F, API 31; no emulator), fixing bugs found,
+and re-confirm the clear-(×) field behaviour. Maintainer decisions:
+full re-verification plus gap closure (not gaps-only); wire
+`:feature:media` into the app shell; SM-A015F only. All counts below are
+XML-verified on final code (connected results deleted and `--no-build-cache`
+per run; Gradle exit codes never trusted alone). Baseline entry counts
+were re-derived by counting `@Test` annotations (226 JVM / 207 device at
+HEAD `6b896cc`) before any run.
+
+### New coverage (test-first probes, one module at a time)
+
+* `:core:clipboard` suite 1 → **5**: exact unicode/emoji/newline/tab/RTL
+  round-trips, large (100k char) exact round-trip, 2M-char never-throws,
+  empty-copy semantics. Last two exposed the bug below.
+* `:core:network` suite 2 → **4**: `current()` against an independent
+  `ConnectivityManager` oracle (validated/metered/transport fields), and
+  cancel-then-recollect (callback unregistration must not poison the next
+  collector).
+* `:app` suite 10 → **11**: restored app-level `MediaJourneyE2ETest`
+  (see below).
+
+### Bugs found and fixed
+
+1. **Empty clipboard clip reported as text** (`:core:clipboard`):
+   `copyText("")` left a one-item empty clip, so `hasText()` returned true
+   and `getText()` returned `""` — inconsistent with `clear()` on API 28+,
+   and the API 26–27 `clear()` fallback (empty clip) would have read as
+   "has text" forever. Device repro first (new test red), then
+   `hasText()`/`getText()` resolve through one `coercedText()` helper that
+   treats empty coerced text as no text; port KDoc (`:core:foundation`
+   `ClipboardPort`) now states the non-empty contract explicitly. The 2M
+   probe also documented platform behaviour (accepted on write, unreadable
+   back at binder scale on the SM-A015F) — the port's never-throws contract
+   holds there; no artificial size cap invented.
+2. **`:feature:media` unreachable from the app shell** (pass-21 deferral):
+   its routes were never registered in `MainActivity`, so no app-level
+   media journey could run. Routes are now registered with the same
+   top-of-stack/popIfTop guards as FieldSync (capture replaces the camera
+   entry with detail, mirroring the pre-FieldSync journeys); production
+   entry stays SignIn/FieldSync, and debug builds can start at media via
+   the new debug-only `MainActivity.EXTRA_START_AT_MEDIA` intent extra
+   (ignored in release). No DI changes were needed (media ViewModel
+   bindings were intact) and no feature code changed. The restored
+   journey drives empty home → CameraX capture → detail → grid → reopen →
+   NotificationHost-confirmed delete → empty home against real Room/files.
+3. **Docs drift**: `jetpack_compose_architecture.md` §7 still claimed
+   "only CAMERA declared" and "no INTERNET/HTTP client in v1", and omitted
+   `:core:telemetry`/`:core:remote`/`:feature:fieldsync`/
+   `:feature:settings`; corrected to the implemented topology. README's
+   connected-suite list now names every module with an androidTest source
+   set, and its `:app` preconditions gained the ordering lesson from bug 2's
+   first run (see flakes): `installDebug` *before* `pm clear`/`pm grant`,
+   because AGP uninstalls `:app` after connected runs and clear/grant on a
+   missing package fail silently (first media-journey run timed out on the
+   camera-purpose screen for exactly this reason — a harness bug, manually
+   re-verified with uiautomator taps capture→detail→delete, `files/media`
+   empty and `0700` afterwards; the journey's own sync bug — waiting on
+   `"Camera"`, which also matches the camera screen title — was fixed to
+   wait on the detail title `"Photo"`).
+
+### Flakes encountered (no code change, re-runs green)
+
+One `lintDebug` detector crash and one R8 daemon death on first attempts,
+both green on immediate re-run (the recorded host-memory pattern); one
+FieldSync sign-in-step timeout on the first combined `:app` run (the
+recorded Samsung flake), green on re-run and in the final 11/11 run.
+
+### Verification (SM-A015F, API 31, XML-counted, final code)
+
+| Gate | Result |
+| :--- | :--- |
+| `verifyModuleDag` (18 modules) + `verifyUiKitOnly` + `verifyDesignTokens` | OK |
+| `lintDebug` (all modules, abortOnError) | clean |
+| JVM suites (forced execution, no build cache) | **226/226** |
+| Connected per-module runs: permissions 1, files 21, persistence 10, camera 2, clipboard 5, network 4, location 7, telemetry 7, remote 10, data 13, ui-kit 113, fieldsync 5, media 1, settings 4, app 11 | **214/214** |
+| Isolated `ClearButtonTest` re-run (text/date/time/search/autoselect/dropdown × matrix) | **12/12** |
+| `:app:assembleDebug` + signed `:app:assembleRelease` (R8, `apksigner` verified, 5.2 MB) | OK |
+| Release APK on device: sign-in renders, crash buffer has zero `com.template.app` entries, merged permissions are CAMERA + FINE/COARSE foreground location + ACCESS_NETWORK_STATE (merged) + INTERNET (`:core:remote` only) | OK |
+| Clear-(×) on the minified release, driven manually: tapping the email field's × empties only the email (password untouched) | OK |
+
+Method note for the repeat-until-stable requirement: every module was run
+once at baseline and every module touched by a fix was re-run after its fix
+(clipboard, network, app), then gates + JVM were re-run forced on the final
+tree; the only post-run edits were documentation. Deferred (unchanged):
+API 36/37 device behaviour (maintainer decision: SM-A015F only this pass),
+corrupt-DB index rebuild, HEIC import on API 26–27, ui-kit snapshot tests,
+live backend (MockWebServer only).

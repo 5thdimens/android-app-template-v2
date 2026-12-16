@@ -27,10 +27,11 @@ interface ClipboardPort {
     /**
      * The clipboard's plain text, coerced (`Uri`/html clips coerce to
      * their text form), or null when empty/unreadable (see class docs).
+     * An empty-text clip counts as empty: null here, false in [hasText].
      */
     fun getText(): String?
 
-    /** True iff a readable clip with at least one item is present. */
+    /** True iff readable non-empty text is present. */
     fun hasText(): Boolean
 
     /** Empties the clipboard. Never throws. */

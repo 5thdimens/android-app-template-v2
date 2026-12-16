@@ -38,6 +38,12 @@ import com.template.feature.fieldsync.detail.SubmissionDetailScreen
 import com.template.feature.fieldsync.guidelines.GuidelinesScreen
 import com.template.feature.fieldsync.newsurvey.NewSurveyScreen
 import com.template.feature.fieldsync.surveys.SurveysScreen
+import com.template.feature.media.CameraRoute
+import com.template.feature.media.MediaDetailRoute
+import com.template.feature.media.MediaHomeRoute
+import com.template.feature.media.camera.CameraScreen
+import com.template.feature.media.detail.MediaDetailScreen
+import com.template.feature.media.home.MediaHomeScreen
 import com.template.feature.settings.SettingsRoute
 import com.template.feature.settings.SettingsScreen
 import com.template.app.theme.AppThemeDefinitions
@@ -65,6 +71,16 @@ import org.koin.core.parameter.parametersOf
  * the sign-in form.
  */
 class MainActivity : ComponentActivity(), KoinComponent {
+
+    companion object {
+        /**
+         * Debug-only deep link used by the `:app` media E2E journey:
+         * launching with this extra (value `true`) starts the back stack at
+         * [MediaHomeRoute] instead of SignIn. Ignored in release builds, so
+         * the production entry point is unchanged (FieldSync).
+         */
+        const val EXTRA_START_AT_MEDIA = "com.template.app.START_AT_MEDIA"
+    }
 
     // App-wide notification queue + platform toast presenter + logger,
     // resolved lazily from the composition root (started by the
@@ -118,7 +134,11 @@ class MainActivity : ComponentActivity(), KoinComponent {
                     toastPresenter = toastPresenter,
                     logger = notificationLogger,
                 ) {
-                val backStack = rememberNavBackStack(SignInRoute)
+                val startAtMedia = BuildConfig.DEBUG &&
+                    intent?.getBooleanExtra(EXTRA_START_AT_MEDIA, false) == true
+                val backStack = rememberNavBackStack(
+                    if (startAtMedia) MediaHomeRoute else SignInRoute,
+                )
 
                 fun push(route: NavKey) {
                     if (backStack.lastOrNull() != route) {
@@ -223,6 +243,39 @@ class MainActivity : ComponentActivity(), KoinComponent {
                                 onSelectTab = { index -> selectTab(index) },
                                 onSignedOut = { signOutToSignIn() },
                                 onOpenSettings = { push(SettingsRoute) },
+                            )
+                        }
+                        // Media slice (private photo library): registered so
+                        // the shell can host it end-to-end. Production entry
+                        // stays FieldSync; in debug builds the E2E harness
+                        // reaches it via EXTRA_START_AT_MEDIA (see class doc).
+                        entry<MediaHomeRoute> {
+                            MediaHomeScreen(
+                                viewModel = koinViewModel(),
+                                onOpenCamera = { push(CameraRoute) },
+                                onOpenDetail = { id -> push(MediaDetailRoute(id)) },
+                            )
+                        }
+                        entry<CameraRoute> {
+                            CameraScreen(
+                                viewModel = koinViewModel(),
+                                onCaptured = { mediaId ->
+                                    popIfTop { it is CameraRoute }
+                                    backStack.add(MediaDetailRoute(mediaId))
+                                },
+                                onBack = {
+                                    popIfTop { it is CameraRoute }
+                                },
+                            )
+                        }
+                        entry<MediaDetailRoute> { route ->
+                            MediaDetailScreen(
+                                viewModel = koinViewModel(
+                                    parameters = { parametersOf(route.mediaId) },
+                                ),
+                                onBack = {
+                                    popIfTop { it is MediaDetailRoute }
+                                },
                             )
                         }
                     },

@@ -181,19 +181,30 @@ resolution; Android modules compile with the host JDK ≥17).
 ```sh
 ./gradlew testDebugUnitTest :domain:test :core:foundation:test   # JVM suites
 ./gradlew lintDebug assembleDebug                                # lint (abortOnError) + debug APK
-./gradlew :core:files:connectedDebugAndroidTest             \
+./gradlew :core:permissions:connectedDebugAndroidTest     \
+          :core:files:connectedDebugAndroidTest             \
           :core:persistence:connectedDebugAndroidTest        \
-          :data:connectedDebugAndroidTest                    \
+          :core:camera:connectedDebugAndroidTest             \
+          :core:clipboard:connectedDebugAndroidTest          \
           :core:network:connectedDebugAndroidTest            \
           :core:location:connectedDebugAndroidTest           \
+          :core:telemetry:connectedDebugAndroidTest          \
+          :core:remote:connectedDebugAndroidTest             \
+          :data:connectedDebugAndroidTest                    \
+          :ui-kit:connectedDebugAndroidTest                  \
           :feature:media:connectedDebugAndroidTest           \
-          :app:connectedDebugAndroidTest                     # on device/emulator
+          :feature:fieldsync:connectedDebugAndroidTest       \
+          :feature:settings:connectedDebugAndroidTest        \
+          :app:connectedDebugAndroidTest                     # on an attached device
 ```
 
-Connected-test preconditions for `:app` (the E2E journey uses the real app,
+Connected-test preconditions for `:app` (the E2E journeys use the real app,
 Room and CameraX): device awake/unlocked, then
 
 ```sh
+./gradlew :app:installDebug   # package must exist first: pm clear/grant
+                              # on a missing package fail silently, and
+                              # AGP uninstalls :app after connected runs
 adb shell pm clear com.template.app
 adb shell pm grant com.template.app android.permission.CAMERA
 adb shell svc power stayon true   # recommended on this class of device

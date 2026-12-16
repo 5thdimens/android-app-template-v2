@@ -386,19 +386,23 @@ Implemented in this repo, following §§1–3 with the Kotlin/Compose column:
 | Module | Contents |
 | :--- | :--- |
 | `:core:foundation` | `Result`/`AppResult`, `AppError` taxonomy, `Logger`, `Clock`, `DispatcherProvider` (pure JVM) |
-| `:domain` | Media models, ports (`PermissionPort`, `FileStorePort`, `CameraPort`, `CameraPreferencesPort`, `MediaRepositoryPort`), use cases; zero Android types |
-| `:core:permissions` | Runtime-permission status (CAMERA), rationale mapping matrix, resume-aware flows |
+| `:domain` | Media/camera/permission/network/location/remote/settings/survey models, ports and use cases; zero Android types |
+| `:core:permissions` | Runtime-permission status (CAMERA, foreground LOCATION_FINE/COARSE), rationale mapping matrix, resume-aware flows |
 | `:core:files` | Private-storage file store (`filesDir/media`, `filesDir/survey`, `filesDir/tmp`), atomic promote, size caps, path guard |
-| `:core:persistence` | Room (`media.db`, WAL, exported schema) + DataStore camera prefs |
+| `:core:persistence` | Room (`media.db`, WAL, exported schema) + DataStore camera prefs and user preferences (theme mode/id, onboarding) |
+| `:core:telemetry` | Concrete `Logger`: PII scrubber, breadcrumb ring buffer, console + bounded in-memory + rotating-file sinks under `filesDir/logs`; throwables recorded as class names only |
+| `:core:remote` | HTTP client layer (Retrofit + OkHttp, kotlinx-serialization) behind the domain `RemoteFilePort`: offline fail-fast, bearer auth + single-flight 401 refresh, redacted logging, typed `AppError.Network` mapping, upload/download stream helpers — the template's only `INTERNET` holder |
 | `:core:camera` | CameraX controller (domain `CameraPort`) + Compose `CameraPreview` widget |
 | `:core:notifications` | App-wide notification queue: `UiText` (Res/PluralRes/Raw) copy model, `NotificationCenter` (bounded FIFO toast/snackbar/dialog queues, configurable actions with exactly-once callbacks, suspend or fire-and-forget APIs), platform `android.widget.Toast` presenter; rendered by `:app`'s `NotificationHost`. Features depend on it as with `:core:camera`'s widget (documented DAG exception) |
 | `:core:clipboard` | Platform `ClipboardManager` behind the foundation `ClipboardPort` (plain-text copy/read/clear, exception-contained; port lives in `:core:foundation` with `Logger`/`Clock`) |
-| `:core:network` | Connectivity observation only: `ConnectivityManager` default-network callbacks behind the domain `NetworkPort` (`NetworkState` Flow: connected/validated-internet/metered/transport) + `ObserveNetworkUseCase`; system-Settings deep-link is the only radio "control" Android allows. No `INTERNET` permission/HTTP client in v1 |
+| `:core:network` | Connectivity observation only: `ConnectivityManager` default-network callbacks behind the domain `NetworkPort` (`NetworkState` Flow: connected/validated-internet/metered/transport) + `ObserveNetworkUseCase`; system-Settings deep-link is the only radio "control" Android allows. Sends nothing itself; `INTERNET` is held solely by `:core:remote` |
 | `:core:location` | Foreground-only GPS via platform `LocationManager` (no Play Services) behind the domain `LocationPort` (`current`/`updates`/`lastKnown`/`isEnabled`, priority+timeout `LocationRequest`, typed `AppResult` failures) + `GetCurrentLocationUseCase`/`ObserveLocationUpdatesUseCase`; permission status via `:domain` `PermissionPort` (`LOCATION_FINE`/`COARSE`). No background location/FGS, nothing persisted by the port |
-| `:data` | `MediaRepositoryImpl`: keeps Room rows and private files consistent (register/import/delete/prune) |
+| `:data` | `MediaRepositoryImpl`: keeps Room rows and private files consistent (register/import/delete/prune); `RemoteFileRepository` over `:core:remote`; in-memory FieldSync session/survey slice behind domain ports |
 | `:ui-kit` | Full Material3 design system: complete light/dark color schemes, typography + shape + spacing tokens, curated `Icons`, and opinionated wrappers for the Material3 catalog under their plain Material names (buttons/FABs/segmented, text fields, selection, chips, cards/surfaces, scaffold/top/bottom app bars, navigation bar/rail/drawer/tabs, dialogs/bottom sheet, snackbar, progress incl. expressive wavy/loading, menus/exposed dropdown, search bars, date/time pickers, carousel, pull-to-refresh, tooltips, swipe-to-dismiss), app states, Coil `Image`. Inside `:ui-kit` implementations refer to the real Material3 components via `Material*`-aliased imports. `:app`/`:feature:*` must not import Material3 or icons directly (enforced by `verifyUiKitOnly`; foundation layout APIs exempt) |
-| `:feature:media` | Home grid (Photo Picker import), CameraX screen (permission state machine), Detail/delete; MVI/UDF |
-| `:app` | Composition root: Koin bindings, Navigation3 host, edge-to-edge shell |
+| `:feature:media` | Home grid (Photo Picker import), CameraX screen (permission state machine), Detail/delete; MVI/UDF. Routes registered in `:app`; FieldSync is the production entry, debug builds can start at media via the `EXTRA_START_AT_MEDIA` intent extra (E2E harness) |
+| `:feature:fieldsync` | FieldSync pages (sign-in / surveys / new survey / detail / guidelines + alerts sheet) on `:ui-kit` only, over the in-memory `:data` slice; the current `:app` entry |
+| `:feature:settings` | Settings page (persisted theme mode/id, onboarding flag) on `:ui-kit`; reached from the alerts sheet |
+| `:app` | Composition root: Koin bindings, Navigation3 host, edge-to-edge shell, app-wide `NotificationHost` |
 
 ### Privacy contract (non-negotiable)
 
@@ -408,7 +412,13 @@ Implemented in this repo, following §§1–3 with the Kotlin/Compose column:
   cannot access these files outside the app.
 * `android:allowBackup="false"` **and** `dataExtractionRules` excluding every
   domain from cloud backup and device transfer.
-* The only declared permission is `CAMERA`. Browsing/selecting images uses the
+* Runtime permissions: `CAMERA` and foreground location
+  (`ACCESS_FINE/COARSE_LOCATION`, `:core:location` only — never background
+  location); `ACCESS_NETWORK_STATE` is the normal install-time permission
+  behind `:core:network` observation. `INTERNET` is held solely by
+  `:core:remote` (cleartext refused app-wide by `network_security_config`);
+  nothing transmits unless a caller explicitly invokes `RemoteFilePort`.
+  Browsing/selecting images uses the
   system Photo Picker (`PickVisualMedia`, permission-free, `GetContent`
   fallback pre-API 33) and imported bytes are copied into private storage
   immediately; the original in the user's gallery is never referenced again.

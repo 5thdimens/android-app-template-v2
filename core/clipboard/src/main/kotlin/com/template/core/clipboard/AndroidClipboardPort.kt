@@ -37,23 +37,25 @@ class AndroidClipboardPort(context: Context) : ClipboardPort {
         }
     }
 
-    override fun getText(): String? {
+    override fun getText(): String? = coercedText()
+
+    override fun hasText(): Boolean = coercedText() != null
+
+    /**
+     * The clipboard's coerced text, or null when there is no clip, the clip
+     * has no items, coercion yields nothing, or the coerced text is empty.
+     * An empty plain-text clip (copyText("") or the API 26–27 clear()
+     * fallback) therefore reads as "no text", exactly like a cleared
+     * clipboard on API 28+ — the device test for the empty copy caught
+     * hasText() reporting true for it.
+     */
+    private fun coercedText(): String? {
         val manager = clipboard ?: return null
         return try {
             val clip = manager.primaryClip?.takeIf { it.itemCount > 0 } ?: return null
-            clip.getItemAt(0).coerceToText(appContext)?.toString()
+            clip.getItemAt(0).coerceToText(appContext)?.toString()?.takeIf { it.isNotEmpty() }
         } catch (t: Exception) {
             null
-        }
-    }
-
-    override fun hasText(): Boolean {
-        val manager = clipboard ?: return false
-        return try {
-            manager.hasPrimaryClip() &&
-                (manager.primaryClip?.itemCount ?: 0) > 0
-        } catch (t: Exception) {
-            false
         }
     }
 
