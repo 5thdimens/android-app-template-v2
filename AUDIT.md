@@ -2240,3 +2240,162 @@ tree; the only post-run edits were documentation. Deferred (unchanged):
 API 36/37 device behaviour (maintainer decision: SM-A015F only this pass),
 corrupt-DB index rebuild, HEIC import on API 26–27, ui-kit snapshot tests,
 live backend (MockWebServer only).
+
+## Twenty-third-pass audit — Dec 16, 2026 (Stitch specimen components: alert dialogs, snackbars, field inputs)
+
+Implemented the three new Stitch specimen screens from project
+9404398787114819956 (`Alert Dialogs — Breeze Light/Dark`,
+`Snackbars — Breeze Light/Dark`, `Field Inputs — Breeze Light/Dark`;
+light↔dark bodies are token-identical, so this is a chrome restyle on
+the existing Breeze tokens — no palette/type/radius changes):
+
+* **Fields**: `FieldShell` idle surface-3 → surface-2, focus lifts to
+  surface + 1.5dp primary; error fill = danger-soft at
+  `StatusColors.errorFieldFillAlpha` (0.4 light / 0.3 dark) with an
+  automatic trailing error glyph; new validated/success state
+  (`isSuccess`, success outline + check glyph + green helper, error
+  wins) on the text-field family and `FormField`; `trailingText` /
+  `DecimalField.unitSuffix` (adopted in New Survey as `%`, defaults
+  de-suffixed so values don't double-render); placeholder ink-3;
+  18dp leading/trailing glyphs; read-only gets the line-2 hairline +
+  ink-2 text. `SearchField`, dropdown anchor, date/time fields and
+  the radio/checkbox tiles follow the same shell colours;
+  `OutlinedTextField` colours aligned (idle surface-2 + hairline).
+  Attachment fields deliberately keep the solid `FieldShell` chrome
+  (the specimen's dashed dropzone was not adopted).
+* **Snackbars**: one surface card for every severity (surface fill,
+  line-2 border, shadow, 18dp radius) replacing the tinted Material
+  containers — 32dp soft icon tile + 18dp glyph (none for DEFAULT),
+  filled severity pill action, plain close dismiss, both on 48dp
+  touch targets. Queue/host machinery unchanged.
+* **Alert dialogs**: `ConfirmDialog` rebuilt on the generic window
+  dialog — centred surface card (24dp, line-2, shadow, ≤344dp), 128dp
+  hero band (vector disc/triangle glyph in variant token colours with
+  radiating ticks; no raster, no off-palette specimen hex), title-lg
+  ink / body-md ink-2 centred copy, dismiss+confirm as equal filled
+  pills (confirm filled danger for ERROR, full-width when single
+  action). Public signature unchanged; `NotificationHost` and
+  `PermissionRationaleDialog` untouched.
+* **New components**: `OtpField` (44dp boxes, digit advance/retreat),
+  `ColorField` (HEX swatch + input + suffix), `TagInput` (removable
+  chips + inline entry), `NumericStepper` (28dp round +/- buttons);
+  all on `FieldShell` tokens with previews.
+
+### Visual parity (SM-A015F, 360dp)
+
+`BreezeVisualParityTest` renders the specimen layouts light+dark,
+captures pixels and asserts token colours (≤3/channel solids, ≤8 for
+the alpha error fill; dialogs via UiAutomator full-screen captures),
+and writes PNGs for eyeball review. Tile glyphs use the
+on-*container* colours (dark solid-fill on-colours are deliberately
+near-black — see Theme docs); the dialog hero is a token-vector
+reduction of the specimen illustration (photo background dropped by
+design).
+
+### Verification (SM-A015F, API 31, final code)
+
+| Gate | Result |
+| :--- | :--- |
+| `:ui-kit:testDebugUnitTest` (spec conformance incl. new token fields) | OK |
+| `:ui-kit:lintDebug` (`abortOnError`; run standalone — combined runs exceed the repo metaspace cap, see gradle.properties) | clean |
+| `:ui-kit:connectedDebugAndroidTest` (full suite incl. Variant/FormInputs/Disabled/ClearButton/InputStateSync/CatalogCoverage, new `SpecimenComponentsTest` 8/8, new `BreezeVisualParityTest` 6/6) | OK |
+| `:feature:fieldsync:testDebugUnitTest` + `:app:testDebugUnitTest` | OK |
+| `:app:connectedDebugAndroidTest` `NotificationHostTest` (real dialog/snackbar host over the rebuilt components) | OK |
+| `:app:installDebug` on device: sign-in (light+dark), Surveys, New Survey form — focused/error fields, `%` suffix, radio tiles, attachment shell, and the error snackbar card over the Scaffold host all screenshot-verified | OK |
+
+### Addendum — Dec 17, 2026 (clear buttons opt-in; `%` suffix removed)
+
+By request: the clear (×) affordance is now opt-in (`showClearButton`
+defaults to `false`) on every non-search field input — `TextField`,
+`DecimalField`, `NumberField`, `TextAreaField`, `OutlinedTextField`,
+`ExposedDropdownMenu`, `DateField`, `TimeField` — while search
+surfaces (`SearchField`/`SearchBar`/`DockedSearchBar`) keep it by
+default. Feature call sites dropped their now-unused clear labels
+(`fs_clear_field`/`fs_clear_selection`/`fs_clear_date`/`fs_clear_time`
+strings removed; `fs_clear_search` retained), and `ClearButtonTest`
+now covers both the opt-in behaviour and the hidden-by-default
+contract. Also removed the `%` unit suffix from the decimal fields
+(`trailingText`/`unitSuffix` API deleted, New Survey defaults are
+plain numbers again). Verified on SM-A015F: sign-in and New Survey
+fields show no × and no `%`; the Surveys search pill still shows ×
+with a query. One combined lint+test invocation hit the recorded
+metaspace flake and passed on re-run.
+
+### Addendum — Dec 17, 2026 (second parity review: compact chrome fixes)
+
+Re-reviewed every Stitch specimen component on device (extended
+`BreezeVisualParityTest` to 12 tests: warning/success/default dialogs,
+INFO snackbar, search/date/time/read-only/disabled/dropdown/textarea,
+OTP/color/tags/stepper/selection row, image/file fields, outlined
+field). Fixes from the visual diff: snackbar pill 32→24dp and dismiss
+48→32dp touch boxes (cards now specimen height, ~56dp); numeric
+stepper buttons 48→28dp with 16dp glyphs; search leading glyph inset
+16→12dp; text-field leading/trailing/auto glyph slots 40→36dp (text
+lands at the specimen's 40dp); dropdown chevron slot 40→36dp;
+outlined field containers back to surface (the value-based API's
+label notch otherwise paints a white patch over tinted fills —
+verified fixed on device). Dialog pill asserts now allow the
+Material focus-overlay tolerance (24/channel). Remaining intentional
+deltas, unchanged: solid attachment shell (not the specimen's dashed
+dropzone, per maintainer decision), vector dialog heroes (no photo
+backgrounds), M3-standard switch/slider geometry. Full `:ui-kit`
+connected suite + lint green on final code (combined lint+test runs
+hit the recorded metaspace flake; standalone re-runs pass).
+
+### Addendum — Dec 17, 2026 (second visual audit, twice-checked)
+
+Re-extracted the specimen classes from the Stitch HTML and re-captured
+every component on device in two independent rounds: (1) the parity
+harness (now 15 tests — added warning/success dark dialogs and
+extended-fields dark; all pixel asserts pass, PNGs reviewed image by
+image), and (2) real app flows on the installed build (dark sign-in,
+Surveys search with clear ×, New Survey form dark + dropdown open
+menu, submission-detail delete → real ERROR dialog via
+NotificationHost, Queue Sync with empty location → compact error
+snackbar card in the Scaffold host). No new visual deltas found
+beyond the documented intentional ones (solid attachment shell,
+vector dialog heroes, M3 switch/slider geometry, specimen-size
+snackbar/stepper touch targets). Full `:ui-kit` connected suite and
+lint green on final code.
+
+### Addendum — Dec 17, 2026 (attachment fields restyled to the specimen dropzone)
+
+Superseding the earlier keep-solid decision: `ImageField`/`FileField`
+now use the Stitch Field Inputs dropzone chrome — surface-2 fill,
+1dp dashed line border (14dp radius, drawn via `Shape` outline stroke
+with a dash path effect), 12dp padding/rhythm, plain 18dp paperclip
+glyph (`Icons.Paperclip`, new) instead of the circular header tile,
+and 32dp surface pills with line borders and 16dp glyphs. Attached
+preview/Remove behaviour unchanged. Verified by the parity harness
+(dashed-border pixel assert on the top edge) and on device in both
+the parity capture and the installed app's New Survey media section
+(light + dark).
+
+### Addendum — Dec 17, 2026 (dialog hero illustrations; dropzone height)
+
+* **Dialog heroes**: the specimen's photo header illustrations are
+  now implemented — the eight embedded JPGs (info/error/warning/
+  success × light/dark) were extracted from the Stitch alert-dialog
+  screens, downscaled to 1024px wide (~15KB each), and bundled as
+  `drawable-nodpi/alert_hero_generic_*.jpg` in `:ui-kit`. `DialogHero`
+  paints the mode-matched illustration (object-cover, top corners
+  clipped to the card radius) behind the existing token disc/glyph;
+  dark is picked from the resolved background luminance so forced
+  themes match. DEFAULT keeps no hero band, per the specimen.
+* **Attachment size**: the empty dropzone measured ~245dp tall in the
+  app because New Survey passed a 128dp `placeholderModel` photo —
+  the specimen dropzone is ~102dp with no placeholder block. The app
+  no longer passes a placeholder (ui-kit `placeholderModel` support
+  retained), so the component now matches the specimen height in
+  both the parity capture and the installed app.
+
+### Addendum — Dec 17, 2026 (dialog hero illustrations: original Stitch resources)
+
+The hero JPGs were initially bundled downscaled/re-encoded; they are
+now the **original Stitch resource bytes verbatim** (1376×768,
+extracted untouched from the specimen screens' embedded images,
+round-trip hash-verified), renamed to their source names
+(`generic_{info,error,warning,success}_{light,dark}.jpg`). No new
+or generated artwork: the only drawn elements over the photographs
+remain the specimen's own disc/glyph/tick overlay. Parity captures
+re-verified on device (15/15).

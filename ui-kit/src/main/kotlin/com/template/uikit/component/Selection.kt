@@ -179,8 +179,8 @@ fun Slider(
 
 /**
  * Breeze form-tile radio option (stitch New Survey "Exposure Condition"):
- * a full-width 14dp tile on the idle surface-3 fill that lifts to
- * surface-2 with a 1.5dp primary outline when selected, carrying a custom
+ * a full-width 14dp tile on the idle surface-2 fill that lifts to
+ * surface with a 1.5dp primary outline when selected, carrying a custom
  * 20dp radio glyph (6dp primary ring when on, hairline ring when off).
  */
 @Composable
@@ -196,8 +196,8 @@ fun RadioTileOption(
     val container by animateColorAsState(
         targetValue = when {
             !enabled -> colors.surfaceVariant.copy(alpha = 0.55f)
-            selected -> colors.surfaceVariant
-            else -> status.surface3
+            selected -> colors.surface
+            else -> colors.surfaceVariant
         },
         animationSpec = tween(Theme.motion.stateChangeMs),
         label = "radio_tile_bg",
@@ -281,8 +281,8 @@ fun CheckboxTileOption(
     val container by animateColorAsState(
         targetValue = when {
             !enabled -> colors.surfaceVariant.copy(alpha = 0.55f)
-            checked -> colors.surfaceVariant
-            else -> status.surface3
+            checked -> colors.surface
+            else -> colors.surfaceVariant
         },
         animationSpec = tween(Theme.motion.stateChangeMs),
         label = "checkbox_tile_bg",

@@ -163,6 +163,9 @@ fun Surface(
     color: SurfaceColor = SurfaceColor.SURFACE,
     shape: ShapeToken = ShapeToken.MEDIUM,
     bordered: Boolean = false,
+    // Drop shadow for floating cards (Stitch dialog/snackbar `shadow-lg`);
+    // 0dp keeps the flat tonal treatment everywhere else.
+    shadowElevation: androidx.compose.ui.unit.Dp = androidx.compose.ui.unit.Dp.Unspecified,
     content: @Composable () -> Unit,
 ) {
     val (container, contentColor) = when (color) {
@@ -211,6 +214,12 @@ fun Surface(
         color = container,
         contentColor = contentColor,
         border = if (bordered) BorderStroke(1.dp, Theme.colors.outlineVariant) else null,
+        shadowElevation = if (shadowElevation == androidx.compose.ui.unit.Dp.Unspecified) {
+            0.dp
+        } else {
+            shadowElevation
+        },
+        tonalElevation = 0.dp,
         content = content,
     )
 }

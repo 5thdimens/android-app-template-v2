@@ -51,7 +51,7 @@ import com.template.uikit.theme.resolve
 
 /**
  * Breeze inline search pill (the stitch Surveys/Guidelines filter field):
- * full pill on the idle surface-3 fill, lifting to surface-2 with a 1.5dp
+ * full pill on the idle surface-2 fill, lifting to surface with a 1.5dp
  * primary outline on focus (120ms), search glyph leading, clear button
  * trailing while a query is present. Owns no query state (UDF).
  */
@@ -81,8 +81,8 @@ fun SearchField(
     val container by animateColorAsState(
         targetValue = when {
             !enabled -> colors.surfaceVariant.copy(alpha = 0.55f)
-            isFocused -> colors.surfaceVariant
-            else -> Theme.statusColors.surface3
+            isFocused -> colors.surface
+            else -> colors.surfaceVariant
         },
         animationSpec = tween(Theme.motion.stateChangeMs),
         label = "search_pill_bg",
@@ -107,7 +107,8 @@ fun SearchField(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = spacing.lg,
+                    // Specimen: glyph at left-md (12dp), text at pl-10 (40dp).
+                    start = spacing.md,
                     end = if (!shownQueryEmpty) spacing.xs else spacing.lg,
                 ),
         ) {
@@ -115,7 +116,7 @@ fun SearchField(
                 icon = Icons.Search,
                 contentDescription = null,
                 tint = IconTint.ON_SURFACE_VARIANT,
-                modifier = Modifier.size(spacing.iconMd),
+                modifier = Modifier.size(spacing.iconSm),
             )
             Box(
                 modifier = Modifier
@@ -126,7 +127,7 @@ fun SearchField(
                     Text(
                         text = placeholder,
                         role = TextRole.BODY_MEDIUM,
-                        color = TextColor.ON_SURFACE_VARIANT,
+                        color = TextColor.INK3,
                         maxLines = 1,
                     )
                 }

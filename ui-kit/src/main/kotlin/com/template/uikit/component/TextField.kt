@@ -205,12 +205,15 @@ internal fun rejectBeyondLength(maxLength: Int): InputTransformation =
 
 /**
  * Shared Breeze field chrome behind every text-entry component in this
- * library (text, number, search, dropdown, date/time). Idle fill is the
- * deepest neutral (surface-3); focus lifts it one step (surface-2) and
- * draws a 1.5dp primary outline, both animated over the 120ms state-change
- * motion token. Errors keep the lifted fill with an error outline.
- * Written for `:ui-kit` from the stitch1 spec values — the source repo's
- * component files were not ported.
+ * library (text, number, search, dropdown, date/time), per the Stitch
+ * Field Inputs specimen: idle fill is surface-2 with no visible border;
+ * focus lifts the fill to surface and draws a 1.5dp primary outline
+ * (the specimen's border+ring pair), both animated over the 120ms
+ * state-change motion token. Errors tint the fill with danger-soft at
+ * [StatusColors.errorFieldFillAlpha] under an error outline; the
+ * validated/success state keeps the idle fill under a success outline;
+ * read-only fields carry the faintest hairline (line-2) instead of no
+ * border. Error wins over success when both are set.
  */
 @Composable
 internal fun FieldShell(
@@ -218,6 +221,8 @@ internal fun FieldShell(
     shapeToken: ShapeToken = ShapeToken.MEDIUM,
     active: Boolean,
     isError: Boolean = false,
+    isSuccess: Boolean = false,
+    isReadOnly: Boolean = false,
     enabled: Boolean = true,
     minHeight: androidx.compose.ui.unit.Dp? = null,
     content: @Composable () -> Unit,
@@ -226,11 +231,13 @@ internal fun FieldShell(
     val colors = Theme.colors
     val status = Theme.statusColors
     val motionMs = Theme.motion.stateChangeMs
+    val success = isSuccess && !isError
     val container by animateColorAsState(
         targetValue = when {
             !enabled -> colors.surfaceVariant.copy(alpha = 0.55f)
-            active || isError -> colors.surfaceVariant
-            else -> status.surface3
+            isError -> colors.errorContainer.copy(alpha = status.errorFieldFillAlpha)
+            active -> colors.surface
+            else -> colors.surfaceVariant
         },
         animationSpec = tween(motionMs),
         label = "field_container",
@@ -238,7 +245,9 @@ internal fun FieldShell(
     val border by animateColorAsState(
         targetValue = when {
             isError -> colors.error
+            success -> status.success
             active -> colors.primary
+            isReadOnly -> colors.outlineVariant
             else -> Color.Transparent
         },
         animationSpec = tween(motionMs),
@@ -247,7 +256,7 @@ internal fun FieldShell(
     Surface(
         shape = shape,
         color = container,
-        border = BorderStroke(if (active || isError) 1.5.dp else 1.dp, border),
+        border = BorderStroke(if (active || isError || success) 1.5.dp else 1.dp, border),
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = minHeight ?: Theme.spacing.fieldHeight),
@@ -267,11 +276,15 @@ private fun FieldLabelLine(label: String, enabled: Boolean = true) {
 }
 
 @Composable
-private fun FieldSupportingLine(text: String, isError: Boolean) {
+private fun FieldSupportingLine(text: String, isError: Boolean, isSuccess: Boolean = false) {
     Text(
         text = text,
         role = TextRole.BODY_SMALL,
-        color = if (isError) TextColor.ERROR else TextColor.ON_SURFACE_VARIANT,
+        color = when {
+            isError -> TextColor.ERROR
+            isSuccess -> TextColor.SUCCESS
+            else -> TextColor.ON_SURFACE_VARIANT
+        },
         modifier = Modifier.padding(top = Theme.spacing.xs),
     )
 }
@@ -311,7 +324,9 @@ internal fun ClearFieldButton(
  * Breeze filled text field: flat neutral fill, no underline indicator,
  * 14dp radius, 48dp minimum height. [label] renders as the form label
  * above the field (the stitch form pattern); [supportingText] renders as
- * the helper line below it. Icons are [Icons] tokens at 20dp.
+ * the helper line below it. Leading/trailing glyphs are [Icons] tokens
+ * at 18dp. [isSuccess] shows the validated state (success outline +
+ * check glyph + green helper); [isError] wins when both are set.
  */
 @Composable
 fun TextField(
@@ -331,14 +346,15 @@ fun TextField(
     trailingIcon: Icons? = null,
     trailingIconContentDescription: String? = null,
     // When set, the trailing glyph becomes an icon button (password
-    // visibility toggles, clear-field actions) instead of a static glyph.
+    // visibility toggles) instead of a static glyph.
     trailingIconOnClick: (() -> Unit)? = null,
-    // Clear (×) affordance: shown before the trailing glyph while the
+    // Clear (×) affordance (opt-in, off by default — only search fields
+    // show one by default): shown before the trailing glyph while the
     // field has text, is enabled and not read-only; tapping forwards
     // `onValueChange("")` exactly like selecting-and-deleting the text
     // (parents that reject edits resync via the synced adapter).
     // [clearContentDescription] is its localised accessible name.
-    showClearButton: Boolean = true,
+    showClearButton: Boolean = false,
     clearContentDescription: String? = null,
     // Password masking owned here: callers pass visibility state only,
     // never raw VisualTransformation types.
@@ -348,14 +364,18 @@ fun TextField(
     // Optional type-role override (e.g. BODY_MEDIUM for the search field,
     // whose mock placeholder sets in one line at body-md size).
     textRole: TextRole? = null,
+    // Validated/success state (Stitch Field Inputs): success outline +
+    // trailing check glyph + green supporting line. Error wins.
+    isSuccess: Boolean = false,
     // Legacy Material filled-field knob kept for call-site compatibility;
     // the Breeze chrome never draws an indicator line.
     showIndicator: Boolean = true,
     keyboardType: KeyboardType = KeyboardType.TEXT,
     imeAction: ImeAction = ImeAction.UNSPECIFIED,
     onImeAction: (() -> Unit)? = null,
-    // Placeholder ink: ink-2 by default, ink-3 for the larger survey-form
-    // placeholders (stitch `placeholderInk3`).
+    // Placeholder ink: ink-3 per the Stitch Field Inputs specimen.
+    // Retained for source compatibility; the flag no longer changes
+    // the colour (ink-3 is now the default for every field).
     placeholderInk3: Boolean = false,
     tabularNums: Boolean = false,
     // Input-level filtering (decimal/number sanitising, length caps):
@@ -383,10 +403,12 @@ fun TextField(
     val status = Theme.statusColors
 
     val textStyle = (textRole?.toTextStyle() ?: Theme.typography.bodyMedium).copy(
-        color = if (enabled) colors.onSurface else colors.onSurfaceVariant,
+        // Read-only values set in ink-2 (Stitch read-only specimen);
+        // editable values ink, disabled ink-2.
+        color = if (enabled && !readOnly) colors.onSurface else colors.onSurfaceVariant,
         fontFeatureSettings = if (tabularNums) "tnum" else null,
     )
-    val placeholderColor = if (placeholderInk3) status.ink3 else colors.onSurfaceVariant
+    val placeholderColor = status.ink3
 
     val spacing = Theme.spacing
     val startPadding = when {
@@ -395,12 +417,17 @@ fun TextField(
         compactHorizontalPadding -> spacing.md
         else -> spacing.lg
     }
+    // Automatic success/error glyphs occupy the trailing slot too, so
+    // they sit at the xs inset like a caller trailing glyph (specimen:
+    // glyph centred ~21dp from the right edge in a 36dp slot).
     val endPadding = when {
-        trailingIcon != null -> spacing.xs
+        trailingIcon != null || isError || (isSuccess && !isError) -> spacing.xs
         compactHorizontalPadding -> spacing.gapSm
         else -> spacing.lg
     }
-    val leadingWidth = if (compactHorizontalPadding) spacing.tileSm else spacing.tileMd
+    // Specimen: leading glyph centred ~21dp from the edge, text at 40dp
+    // (pl-10) — a 36dp slot after the xs start inset lands both.
+    val leadingWidth = spacing.tileSm
 
     Column(modifier = modifier) {
         if (label != null) FieldLabelLine(label, enabled)
@@ -408,6 +435,8 @@ fun TextField(
             shapeToken = shape,
             active = active,
             isError = isError,
+            isSuccess = isSuccess,
+            isReadOnly = readOnly,
             enabled = enabled,
         ) {
             Row(
@@ -428,7 +457,7 @@ fun TextField(
                             icon = leadingIcon,
                             contentDescription = null,
                             tint = IconTint.ON_SURFACE_VARIANT,
-                            modifier = Modifier.size(spacing.iconMd),
+                            modifier = Modifier.size(spacing.iconSm),
                         )
                     }
                 }
@@ -508,11 +537,50 @@ fun TextField(
                         enabled = enabled,
                     ) { onValueChange("") }
                 }
+                if (trailingIcon == null && isSuccess && !isError) {
+                    // Validated-state check (Stitch specimen); a caller
+                    // trailing glyph wins over the automatic check.
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = spacing.tileSm,
+                            minHeight = spacing.fieldHeight,
+                        ),
+                    ) {
+                        Icon(
+                            icon = Icons.CheckCircle,
+                            contentDescription = null,
+                            tint = IconTint.SUCCESS,
+                            modifier = Modifier.size(spacing.iconSm),
+                        )
+                    }
+                }
+                if (trailingIcon == null && isError) {
+                    // Error-state glyph (Stitch specimen trailing error);
+                    // a caller trailing glyph wins over the automatic one.
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = spacing.tileSm,
+                            minHeight = spacing.fieldHeight,
+                        ),
+                    ) {
+                        Icon(
+                            icon = Icons.Error,
+                            contentDescription = null,
+                            tint = IconTint.ERROR,
+                            modifier = Modifier.size(spacing.iconSm),
+                        )
+                    }
+                }
                 if (trailingIcon != null) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier.defaultMinSize(
-                            minWidth = spacing.tileMd,
+                            // Static glyphs sit in the 36dp specimen slot;
+                            // the clickable toggle keeps the wider box
+                            // (its 48dp IconButton governs the size anyway).
+                            minWidth = if (trailingIconOnClick != null) spacing.tileMd else spacing.tileSm,
                             minHeight = spacing.fieldHeight,
                         ),
                     ) {
@@ -531,19 +599,19 @@ fun TextField(
                                 icon = trailingIcon,
                                 contentDescription = trailingIconContentDescription,
                                 tint = IconTint.ON_SURFACE_VARIANT,
-                                modifier = Modifier.size(spacing.iconMd),
+                                modifier = Modifier.size(spacing.iconSm),
                             )
                         }
                     }
                 }
             }
         }
-        if (supportingText != null) FieldSupportingLine(supportingText, isError)
+        if (supportingText != null) FieldSupportingLine(supportingText, isError, isSuccess)
     }
 }
 
 /**
- * Decimal number input (canopy %, soil moisture, …): decimal keyboard,
+ * Decimal number input (canopy cover, soil moisture, …): decimal keyboard,
  * tabular figures, optional trailing unit glyph slot via [trailingIcon].
  */
 @Composable
@@ -559,7 +627,8 @@ fun DecimalField(
     readOnly: Boolean = false,
     leadingIcon: Icons? = null,
     trailingIcon: Icons? = null,
-    showClearButton: Boolean = true,
+    isSuccess: Boolean = false,
+    showClearButton: Boolean = false,
     clearContentDescription: String? = null,
     imeAction: ImeAction = ImeAction.NEXT,
     onImeAction: (() -> Unit)? = null,
@@ -572,6 +641,7 @@ fun DecimalField(
         placeholder = placeholder,
         supportingText = supportingText,
         isError = isError,
+        isSuccess = isSuccess,
         enabled = enabled,
         readOnly = readOnly,
         leadingIcon = leadingIcon,
@@ -602,7 +672,8 @@ fun NumberField(
     readOnly: Boolean = false,
     leadingIcon: Icons? = null,
     trailingIcon: Icons? = null,
-    showClearButton: Boolean = true,
+    isSuccess: Boolean = false,
+    showClearButton: Boolean = false,
     clearContentDescription: String? = null,
     imeAction: ImeAction = ImeAction.NEXT,
     onImeAction: (() -> Unit)? = null,
@@ -615,6 +686,7 @@ fun NumberField(
         placeholder = placeholder,
         supportingText = supportingText,
         isError = isError,
+        isSuccess = isSuccess,
         enabled = enabled,
         readOnly = readOnly,
         leadingIcon = leadingIcon,
@@ -644,6 +716,7 @@ fun TextAreaField(
     placeholder: String? = null,
     supportingText: String? = null,
     isError: Boolean = false,
+    isSuccess: Boolean = false,
     enabled: Boolean = true,
     readOnly: Boolean = false,
     minLines: Int = 3,
@@ -653,7 +726,7 @@ fun TextAreaField(
     onImeAction: (() -> Unit)? = null,
     // Clear (×) at the shell's top-end while the field has text (see
     // [TextField]); text wraps clear of it.
-    showClearButton: Boolean = true,
+    showClearButton: Boolean = false,
     clearContentDescription: String? = null,
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -665,7 +738,7 @@ fun TextAreaField(
     val colors = Theme.colors
     Column(modifier = modifier) {
         if (label != null) FieldLabelLine(label, enabled)
-        FieldShell(active = isFocused, isError = isError, enabled = enabled, minHeight = Theme.spacing.textAreaMinHeight) {
+        FieldShell(active = isFocused, isError = isError, isSuccess = isSuccess, isReadOnly = readOnly, enabled = enabled, minHeight = Theme.spacing.textAreaMinHeight) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 Box(
                     modifier = Modifier
@@ -678,7 +751,7 @@ fun TextAreaField(
                                 Theme.spacing.lg
                             },
                             top = Theme.spacing.md,
-                            bottom = Theme.spacing.section,
+                            bottom = Theme.spacing.xl,
                         ),
                 ) {
                     if (textFieldState.text.isEmpty() && !placeholder.isNullOrEmpty()) {
@@ -694,7 +767,7 @@ fun TextAreaField(
                         readOnly = readOnly,
                         inputTransformation = lengthGuard,
                         textStyle = Theme.typography.bodyMedium.copy(
-                            color = if (enabled) colors.onSurface else colors.onSurfaceVariant,
+                            color = if (enabled && !readOnly) colors.onSurface else colors.onSurfaceVariant,
                         ),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = keyboardType.toMaterial(),
@@ -734,7 +807,7 @@ fun TextAreaField(
                 }
             }
         }
-        if (supportingText != null) FieldSupportingLine(supportingText, isError)
+        if (supportingText != null) FieldSupportingLine(supportingText, isError, isSuccess)
     }
 }
 
@@ -758,6 +831,7 @@ fun OutlinedTextField(
     placeholder: String? = null,
     supportingText: String? = null,
     isError: Boolean = false,
+    isSuccess: Boolean = false,
     enabled: Boolean = true,
     readOnly: Boolean = false,
     singleLine: Boolean = true,
@@ -769,7 +843,7 @@ fun OutlinedTextField(
     trailingIconOnClick: (() -> Unit)? = null,
     // Clear (×) before the trailing glyph while the field has text (the
     // value-based API reads [value] directly here); see [TextField].
-    showClearButton: Boolean = true,
+    showClearButton: Boolean = false,
     clearContentDescription: String? = null,
     isPassword: Boolean = false,
     passwordVisible: Boolean = true,
@@ -779,6 +853,7 @@ fun OutlinedTextField(
     onImeAction: (() -> Unit)? = null,
 ) {
     val colors = Theme.colors
+    val status = Theme.statusColors
     val outlinedClearVisible = showClearButton && enabled && !readOnly &&
         value.isNotEmpty()
     MaterialOutlinedTextField(
@@ -792,7 +867,9 @@ fun OutlinedTextField(
         leadingIcon = leadingIcon?.let { glyph ->
             { Icon(icon = glyph, contentDescription = null) }
         },
-        trailingIcon = if (trailingIcon == null && !outlinedClearVisible) {
+        trailingIcon = if (trailingIcon == null &&
+            !(isSuccess && !isError) && !isError && !outlinedClearVisible
+        ) {
             null
         } else {
             {
@@ -801,6 +878,22 @@ fun OutlinedTextField(
                         contentDescription = clearContentDescription,
                         enabled = enabled,
                     ) { onValueChange("") }
+                }
+                if (trailingIcon == null && isSuccess && !isError) {
+                    Icon(
+                        icon = Icons.CheckCircle,
+                        contentDescription = null,
+                        tint = IconTint.SUCCESS,
+                        modifier = Modifier.size(Theme.spacing.iconSm),
+                    )
+                }
+                if (trailingIcon == null && isError) {
+                    Icon(
+                        icon = Icons.Error,
+                        contentDescription = null,
+                        tint = IconTint.ERROR,
+                        modifier = Modifier.size(Theme.spacing.iconSm),
+                    )
                 }
                 val glyph = trailingIcon
                 if (glyph != null) {
@@ -839,9 +932,16 @@ fun OutlinedTextField(
         } else {
             VisualTransformation.None
         },
+        // Aligned to the filled Field Inputs palette: surface fill with
+        // a hairline outline idle, primary outline on focus, success
+        // outlines green. Containers stay surface in every state: the
+        // value-based outlined API paints the floating-label notch in
+        // the container colour, so a tinted idle/error container would
+        // show a white label patch (verified on device) — the filled
+        // variant carries the tints instead.
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = colors.onSurface,
-            unfocusedTextColor = colors.onSurface,
+            unfocusedTextColor = if (readOnly) colors.onSurfaceVariant else colors.onSurface,
             disabledTextColor = colors.onSurfaceVariant,
             errorTextColor = colors.onSurface,
             focusedContainerColor = colors.surface,
@@ -849,19 +949,19 @@ fun OutlinedTextField(
             disabledContainerColor = colors.surfaceVariant,
             errorContainerColor = colors.surface,
             cursorColor = colors.primary,
-            focusedBorderColor = colors.primary,
-            unfocusedBorderColor = colors.outline,
+            focusedBorderColor = if (isSuccess && !isError) status.success else colors.primary,
+            unfocusedBorderColor = if (isSuccess && !isError) status.success else colors.outline,
             disabledBorderColor = colors.outlineVariant,
             errorBorderColor = colors.error,
-            focusedLabelColor = colors.primary,
-            unfocusedLabelColor = colors.onSurfaceVariant,
+            focusedLabelColor = if (isSuccess && !isError) TextColor.SUCCESS.resolve() else colors.primary,
+            unfocusedLabelColor = if (isSuccess && !isError) TextColor.SUCCESS.resolve() else colors.onSurfaceVariant,
             errorLabelColor = colors.error,
             focusedLeadingIconColor = colors.onSurfaceVariant,
             unfocusedLeadingIconColor = colors.onSurfaceVariant,
             focusedTrailingIconColor = colors.onSurfaceVariant,
             unfocusedTrailingIconColor = colors.onSurfaceVariant,
-            focusedPlaceholderColor = colors.onSurfaceVariant,
-            unfocusedPlaceholderColor = colors.onSurfaceVariant,
+            focusedPlaceholderColor = status.ink3,
+            unfocusedPlaceholderColor = status.ink3,
         ),
     )
 }
@@ -883,10 +983,17 @@ private fun TextFieldPreview() {
                 leadingIcon = Icons.Person,
             )
             DecimalField(
-                value = "74.5 %",
+                value = "74.5",
                 onValueChange = {},
                 label = "Canopy Cover",
                 supportingText = "Percentage of overhead foliage obstruction",
+            )
+            TextField(
+                value = "PLOT-04-B",
+                onValueChange = {},
+                label = "Validated / Success",
+                isSuccess = true,
+                supportingText = "Plot identifier verified in registry",
             )
             TextAreaField(
                 value = "",

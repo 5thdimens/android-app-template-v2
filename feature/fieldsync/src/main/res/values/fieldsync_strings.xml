@@ -205,10 +205,6 @@
     <string name="fs_error_location_provider_off">Location services are turned off. Turn them on in system Settings.</string>
     <string name="fs_error_location_no_fix">No GPS fix is available yet. Try again outdoors.</string>
     <string name="fs_error_location_timeout">GPS timed out. Try again outdoors.</string>
-    <string name="fs_clear_date">Clear date</string>
-    <string name="fs_clear_time">Clear time</string>
-    <string name="fs_clear_selection">Clear selection</string>
-    <string name="fs_clear_field">Clear field</string>
     <string name="fs_dismiss">Cancel</string>
 
     <!-- Tabs -->

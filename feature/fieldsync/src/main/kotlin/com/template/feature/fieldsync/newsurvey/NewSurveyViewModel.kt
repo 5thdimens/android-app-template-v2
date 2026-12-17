@@ -33,9 +33,9 @@ data class NewSurveyUiState(
     val isLoadingExisting: Boolean = false,
     // Stitch New Survey mock defaults (the form opens prefilled).
     val locationName: String = "",
-    val canopyCover: String = "75 %",
+    val canopyCover: String = "75",
     val vegetationType: VegetationType? = VegetationType.DECIDUOUS_BROADLEAF,
-    val soilMoisture: String = "24.5 %",
+    val soilMoisture: String = "24.5",
     val exposure: ExposureCondition? = ExposureCondition.FULL_SUN,
     val standingWater: Boolean = true,
     val erosionRisk: Boolean = false,
@@ -286,9 +286,9 @@ class NewSurveyViewModel(
         _state.update {
             it.copy(
                 locationName = survey.locationName,
-                canopyCover = survey.canopyCoverPct?.let { formatDecimal(it) + " %" } ?: "",
+                canopyCover = survey.canopyCoverPct?.let { formatDecimal(it) } ?: "",
                 vegetationType = survey.vegetationType,
-                soilMoisture = survey.soilMoisturePct?.let { formatDecimal(it) + " %" } ?: "",
+                soilMoisture = survey.soilMoisturePct?.let { formatDecimal(it) } ?: "",
                 exposure = survey.exposure,
                 standingWater = survey.standingWater,
                 erosionRisk = survey.erosionRisk,

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Alert dialog hero icon (info dark) — verbatim transcription of the
+  inline SVG (viewBox 0 0 96 80) from the Stitch Alert Dialogs specimen
+  screen "alert-dark.html" in project 9404398787114819956. Path data, fills,
+  strokes and stroke widths are copied exactly from the SVG; only the
+  SVG container is replaced by a VectorDrawable viewport (96x80) and
+  circles are expressed as arc paths (VectorDrawable has no <circle>).
+  Do not redraw or recolour: this is the Stitch artwork itself.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="80dp"
+    android:viewportWidth="96"
+    android:viewportHeight="80">
+    <path
+        android:fillColor="#3B93FF"
+        android:pathData="M22.0,40.0 a26.0,26.0 0 1,0 52.0,0 a26.0,26.0 0 1,0 -52.0,0 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M45.2,28.0 a2.8,2.8 0 1,0 5.6,0 a2.8,2.8 0 1,0 -5.6,0 Z" />
+    <path
+        android:pathData="M48,37 L48,52"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M22,20 L16,12 M17,29 L8,26 M16,39 L8,41"
+        android:strokeColor="#3B93FF"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round" />
+</vector>

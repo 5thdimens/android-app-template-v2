@@ -190,6 +190,7 @@ class InputStateSyncTest {
                 formatValue = { "D-$it" },
                 confirmLabel = "OK",
                 clearLabel = "Clear date",
+                showClearButton = true,
             )
             Button(text = "Set 2000", onClick = { picked = 2_000L })
         }

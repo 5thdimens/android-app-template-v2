@@ -8,6 +8,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AttachFile as MaterialAttachFile
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingCart
@@ -134,6 +136,7 @@ enum class Icons(
     Person(MaterialIcons.Filled.Person),
     Play(MaterialIcons.Filled.PlayArrow),
     Refresh(MaterialIcons.Filled.Refresh),
+    Remove(MaterialIcons.Filled.Remove),
     Search(MaterialIcons.Filled.Search),
     Send(MaterialIcons.AutoMirrored.Filled.Send),
     Settings(MaterialIcons.Filled.Settings),
@@ -175,5 +178,7 @@ enum class Icons(
     CheckCircleOutlined(MaterialIcons.Outlined.CheckCircleOutline),
     ScheduleOutlined(MaterialIcons.Outlined.Schedule),
     AttachFile(MaterialIcons.AutoMirrored.Outlined.InsertDriveFile),
+    // Paperclip (stitch `attach_file` dropzone header glyph).
+    Paperclip(MaterialIcons.Filled.MaterialAttachFile),
     ImagePlaceholder(MaterialIcons.Outlined.Image),
 }

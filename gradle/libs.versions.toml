@@ -80,6 +80,7 @@ squareup-okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwe
 # Compose UI tests (pinned: :app's androidTest runtime classpath does not
 # inherit the implementation BOM platform constraint reliably)
 androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4", version.ref = "composeUiTest" }
+androidx-test-uiautomator = { group = "androidx.test.uiautomator", name = "uiautomator", version = "2.4.1" }
 androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest", version.ref = "composeUiTest" }
 # Tests
 junit4 = { group = "junit", name = "junit", version.ref = "junit" }

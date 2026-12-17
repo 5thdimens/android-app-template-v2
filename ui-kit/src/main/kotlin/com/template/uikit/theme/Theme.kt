@@ -169,6 +169,10 @@ data class StatusColors(
     val ink3: Color,
     val line2: Color,
     val surface3: Color,
+    // Alpha of the danger-soft fill behind an error field (Stitch Field
+    // Inputs: 40% light / 30% dark). Defaulted so brand token sheets
+    // written before this field stay source-compatible.
+    val errorFieldFillAlpha: Float = 0.4f,
 )
 
 internal val LightStatusColors = StatusColors(
@@ -198,6 +202,7 @@ internal val DarkStatusColors = StatusColors(
     ink3 = Palette.DarkInk3,
     line2 = Palette.DarkLine2,
     surface3 = Palette.DarkSurface3,
+    errorFieldFillAlpha = 0.3f,
 )
 
 internal val LocalStatusColors = staticCompositionLocalOf { LightStatusColors }
@@ -262,6 +267,18 @@ data class Spacing(
     val chipVertical: androidx.compose.ui.unit.Dp = 9.dp,
     val attachmentPreview: androidx.compose.ui.unit.Dp = 128.dp,
     val textAreaMinHeight: androidx.compose.ui.unit.Dp = 96.dp,
+    // Fixed dimensions from the Stitch Alert Dialogs / Snackbars / Field
+    // Inputs specimen screens (dialog card, hero band, snackbar icon
+    // tile + action pill, OTP boxes, stepper buttons).
+    val dialogMaxWidth: androidx.compose.ui.unit.Dp = 344.dp,
+    val dialogHeroHeight: androidx.compose.ui.unit.Dp = 128.dp,
+    val dialogHeroDisc: androidx.compose.ui.unit.Dp = 52.dp,
+    val snackbarTile: androidx.compose.ui.unit.Dp = 32.dp,
+    val snackbarPillHeight: androidx.compose.ui.unit.Dp = 24.dp,
+    val otpBoxHeight: androidx.compose.ui.unit.Dp = 44.dp,
+    val stepperButton: androidx.compose.ui.unit.Dp = 28.dp,
+    val colorSwatch: androidx.compose.ui.unit.Dp = 24.dp,
+    val attachmentPillHeight: androidx.compose.ui.unit.Dp = 32.dp,
 )
 
 internal val LocalSpacing = staticCompositionLocalOf { Spacing() }

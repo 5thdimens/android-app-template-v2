@@ -47,6 +47,8 @@ enum class TextColor {
     // Soft-container foregrounds (status pills, tiles, forgot-password link).
     ON_SUCCESS, ON_WARNING, ON_PRIMARY_CONTAINER, ON_SECONDARY_CONTAINER, ON_TERTIARY_CONTAINER,
     INVERSE_ON_SURFACE,
+    // Tertiary ink (field placeholders per the Stitch Field Inputs spec).
+    INK3,
 }
 
 @Composable
@@ -71,6 +73,7 @@ internal fun TextColor.resolve(): Color = when (this) {
     TextColor.ON_SECONDARY_CONTAINER -> Theme.colors.onSecondaryContainer
     TextColor.ON_TERTIARY_CONTAINER -> Theme.colors.onTertiaryContainer
     TextColor.INVERSE_ON_SURFACE -> Theme.colors.inverseOnSurface
+    TextColor.INK3 -> Theme.statusColors.ink3
 }
 
 /**

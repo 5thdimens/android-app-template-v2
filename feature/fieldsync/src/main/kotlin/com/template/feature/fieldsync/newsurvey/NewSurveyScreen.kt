@@ -199,7 +199,6 @@ private fun NewSurveyContent(
                     TextField(
                         value = state.locationName,
                         onValueChange = onLocationChange,
-                        clearContentDescription = stringResource(R.string.fs_clear_field),
                         enabled = formEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -224,7 +223,6 @@ private fun NewSurveyContent(
                     DecimalField(
                         value = state.canopyCover,
                         onValueChange = onCanopyChange,
-                        clearContentDescription = stringResource(R.string.fs_clear_field),
                         enabled = formEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -254,7 +252,6 @@ private fun NewSurveyContent(
                             // -1 is the dropdown clear (×) sentinel.
                             onVegetationChange(VegetationType.entries.getOrNull(index))
                         },
-                        clearLabel = stringResource(R.string.fs_clear_selection),
                         enabled = formEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -275,7 +272,6 @@ private fun NewSurveyContent(
                     DecimalField(
                         value = state.soilMoisture,
                         onValueChange = onSoilChange,
-                        clearContentDescription = stringResource(R.string.fs_clear_field),
                         enabled = formEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -350,7 +346,6 @@ private fun NewSurveyContent(
                         },
                         confirmLabel = stringResource(R.string.fs_dialog_ok),
                         dismissLabel = stringResource(R.string.fs_dismiss),
-                        clearLabel = stringResource(R.string.fs_clear_date),
                         testTag = "survey_date_field",
                         modifier = Modifier.weight(1f),
                     )
@@ -365,7 +360,6 @@ private fun NewSurveyContent(
                         confirmLabel = stringResource(R.string.fs_dialog_ok),
                         dismissLabel = stringResource(R.string.fs_dismiss),
                         dialogTitle = stringResource(R.string.fs_time_dialog_title),
-                        clearLabel = stringResource(R.string.fs_clear_time),
                         testTag = "survey_time_field",
                         modifier = Modifier.weight(1f),
                     )
@@ -385,7 +379,6 @@ private fun NewSurveyContent(
                     TextField(
                         value = state.gpsText,
                         onValueChange = onGpsChange,
-                        clearContentDescription = stringResource(R.string.fs_clear_field),
                         enabled = formEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -430,7 +423,6 @@ private fun NewSurveyContent(
                             }
                         },
                         onRemove = onPhotoRemoved,
-                        placeholderModel = R.drawable.canopy_cover,
                         emptyTitle = stringResource(R.string.fs_attach_hint),
                         emptySubtitle = stringResource(R.string.fs_attach_types),
                         attachedTitle = stringResource(R.string.fs_photo_attached_title),
@@ -451,7 +443,6 @@ private fun NewSurveyContent(
                     TextAreaField(
                         value = state.notes,
                         onValueChange = onNotesChange,
-                        clearContentDescription = stringResource(R.string.fs_clear_field),
                         enabled = formEnabled,
                         maxLength = Survey.MAX_NOTES_LENGTH,
                         placeholder = stringResource(R.string.fs_notes_mock_placeholder),

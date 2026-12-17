@@ -464,6 +464,7 @@ class FormInputsTest {
                 confirmLabel = "OK",
                 dismissLabel = "Cancel",
                 clearLabel = "Clear date",
+                showClearButton = true,
                 testTag = "date",
             )
         }

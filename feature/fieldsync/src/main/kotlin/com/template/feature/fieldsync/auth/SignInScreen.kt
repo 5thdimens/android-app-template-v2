@@ -204,7 +204,6 @@ private fun SignInContent(
                             TextField(
                                 value = state.collectorName,
                                 onValueChange = onCollectorNameChange,
-                                clearContentDescription = stringResource(R.string.fs_clear_field),
                                 enabled = !state.isSubmitting,
                                 modifier = Modifier.fillMaxWidth(),
                                 placeholder = stringResource(R.string.fs_collector_name_placeholder),
@@ -222,7 +221,6 @@ private fun SignInContent(
                         TextField(
                             value = state.email,
                             onValueChange = onEmailChange,
-                            clearContentDescription = stringResource(R.string.fs_clear_field),
                             enabled = !state.isSubmitting,
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = stringResource(R.string.fs_email_placeholder),
@@ -240,7 +238,6 @@ private fun SignInContent(
                         TextField(
                             value = state.password,
                             onValueChange = onPasswordChange,
-                            clearContentDescription = stringResource(R.string.fs_clear_field),
                             enabled = !state.isSubmitting,
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = stringResource(R.string.fs_password_placeholder),

@@ -19,10 +19,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * The field clear (×) affordance across the catalog: shown while a field
- * has content (and is enabled/editable), tapping it clears back to the
- * empty value — `""` for text fields, `null` for date/time, `""` query
- * for search surfaces, and the `-1` sentinel for the exposed dropdown.
+ * The field clear (×) affordance across the catalog. It is opt-in
+ * (`showClearButton = true`) on every non-search field and hidden by
+ * default there; search surfaces keep it by default. When shown while
+ * a field has content (and is enabled/editable), tapping it clears
+ * back to the empty value — `""` for text fields, `null` for
+ * date/time, `""` query for search surfaces, and the `-1` sentinel
+ * for the exposed dropdown.
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -52,6 +55,7 @@ class ClearButtonTest {
                     onValueChange = { text = it },
                     placeholder = "Type here",
                     clearContentDescription = "Clear text",
+                    showClearButton = true,
                 )
             }
         }
@@ -111,11 +115,13 @@ class ClearButtonTest {
                         value = decimal,
                         onValueChange = { decimal = it },
                         clearContentDescription = "Clear decimal",
+                        showClearButton = true,
                     )
                     NumberField(
                         value = number,
                         onValueChange = { number = it },
                         clearContentDescription = "Clear number",
+                        showClearButton = true,
                     )
                 }
             }
@@ -135,6 +141,7 @@ class ClearButtonTest {
                     value = text,
                     onValueChange = { text = it },
                     clearContentDescription = "Clear notes",
+                    showClearButton = true,
                 )
             }
         }
@@ -155,6 +162,7 @@ class ClearButtonTest {
                     trailingIcon = Icons.Search,
                     trailingIconContentDescription = "Trailing glyph",
                     clearContentDescription = "Clear outlined",
+                    showClearButton = true,
                 )
             }
         }
@@ -180,6 +188,7 @@ class ClearButtonTest {
                     formatValue = { "09 Dec 2023" },
                     confirmLabel = "OK",
                     clearLabel = "Clear date",
+                    showClearButton = true,
                 )
             }
         }
@@ -221,6 +230,7 @@ class ClearButtonTest {
                     placeholder = "Pick time",
                     confirmLabel = "OK",
                     clearLabel = "Clear time",
+                    showClearButton = true,
                 )
             }
         }
@@ -311,6 +321,7 @@ class ClearButtonTest {
                     onSelect = { selected = it },
                     placeholder = "Pick one",
                     clearLabel = "Clear selection",
+                    showClearButton = true,
                 )
             }
         }
@@ -347,5 +358,44 @@ class ClearButtonTest {
         }
         composeRule.onNodeWithContentDescription("Clear none").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("Clear disabled dropdown").assertDoesNotExist()
+    }
+
+    @Test
+    fun fieldInputs_clearHiddenByDefault_searchKeepsClear() {
+        composeRule.setContent {
+            Theme {
+                androidx.compose.foundation.layout.Column {
+                    TextField(
+                        value = "abc",
+                        onValueChange = {},
+                        placeholder = "Plain field",
+                        clearContentDescription = "Clear plain default",
+                    )
+                    DecimalField(
+                        value = "12.5",
+                        onValueChange = {},
+                        clearContentDescription = "Clear decimal default",
+                    )
+                    DateField(
+                        valueMillis = 1_700_000_000_000L,
+                        onValueChange = {},
+                        placeholder = "Pick date",
+                        formatValue = { "09 Dec 2023" },
+                        confirmLabel = "OK",
+                        clearLabel = "Clear date default",
+                    )
+                    SearchField(
+                        query = "surveys",
+                        onQueryChange = {},
+                        placeholder = "Search",
+                        clearContentDescription = "Clear search default",
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithContentDescription("Clear plain default").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Clear decimal default").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Clear date default").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Clear search default").assertIsDisplayed()
     }
 }

@@ -91,7 +91,7 @@ fun DropdownMenu(
  * Exposed (text-field anchored) single-choice list dropdown — the stitch
  * form's standardised-classification picker. Owns its expanded state;
  * [selectedIndex] = -1 shows an empty field. Field chrome is the shared
- * Breeze [FieldShell] (idle surface-3, primary outline while expanded);
+ * Breeze [FieldShell] (idle surface-2, primary outline while expanded);
  * the selected row sets in primary with a trailing check, per spec.
  *
  * Clear (×): while a valid option is selected (and the field is enabled),
@@ -113,7 +113,7 @@ fun ExposedDropdownMenu(
     supportingText: String? = null,
     isError: Boolean = false,
     clearLabel: String? = null,
-    showClearButton: Boolean = true,
+    showClearButton: Boolean = false,
     testTag: String? = null,
 ) {
     // Saveable so an open menu survives rotation like the media dialogs.
@@ -173,7 +173,7 @@ fun ExposedDropdownMenu(
                             Text(
                                 text = placeholder,
                                 role = TextRole.BODY_MEDIUM,
-                                color = TextColor.ON_SURFACE_VARIANT,
+                                color = TextColor.INK3,
                                 maxLines = 1,
                             )
                         }
@@ -201,8 +201,7 @@ fun ExposedDropdownMenu(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .defaultMinSize(minWidth = spacing.tileMd, minHeight = spacing.fieldHeight)
-                            .padding(end = spacing.md),
+                            .defaultMinSize(minWidth = spacing.tileSm, minHeight = spacing.fieldHeight),
                     ) {
                         ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
                     }

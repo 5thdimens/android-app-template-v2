@@ -411,7 +411,7 @@ fun DateField(
     // (picker confirm also delivers null on clear). [clearLabel] is its
     // localised accessible name.
     clearLabel: String? = null,
-    showClearButton: Boolean = true,
+    showClearButton: Boolean = false,
     testTag: String? = null,
 ) {
     var showPicker by rememberSaveable { mutableStateOf(false) }
@@ -554,7 +554,7 @@ fun TimeField(
     // Trailing clear (×): shown while a time is present unless
     // [showClearButton] is false; [clearLabel] is its accessible name.
     clearLabel: String? = null,
-    showClearButton: Boolean = true,
+    showClearButton: Boolean = false,
     testTag: String? = null,
 ) {
     var showPicker by rememberSaveable { mutableStateOf(false) }

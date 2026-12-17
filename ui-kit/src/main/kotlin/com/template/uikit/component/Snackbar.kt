@@ -1,8 +1,16 @@
 package com.template.uikit.component
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.material3.Snackbar as MaterialSnackbar
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.SnackbarDuration as MaterialSnackbarDuration
 import androidx.compose.material3.SnackbarHost as MaterialSnackbarHost
 import androidx.compose.material3.SnackbarHostState as MaterialSnackbarHostState
@@ -14,8 +22,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Icons
 import com.template.uikit.theme.Theme
 import kotlinx.coroutines.sync.Mutex
@@ -37,11 +49,12 @@ internal fun MaterialSnackbarResult.toApp(): SnackbarResult = when (this) {
 }
 
 /**
- * Semantic variant of a snackbar. [DEFAULT] keeps the stock Material look
- * (inverse surface, no glyph); the others add a leading glyph +
- * container colours from the theme tokens (see `Theme.statusColors`,
- * never raw hex). Mirrors core's `NotificationSeverity` and
- * [DialogVariant] naming so variants read the same across notifications.
+ * Semantic variant of a snackbar. Per the Stitch Snackbars specimen
+ * every variant is the same surface card (surface fill, line-2 border,
+ * shadow); severity shows only in the soft icon tile and the filled
+ * action pill (see `Theme.statusColors`, never raw hex). [DEFAULT] has
+ * no tile. Mirrors core's `NotificationSeverity` and [DialogVariant]
+ * naming so variants read the same across notifications.
  */
 enum class SnackbarSeverity { DEFAULT, INFO, SUCCESS, WARNING, ERROR }
 
@@ -53,22 +66,45 @@ internal fun SnackbarSeverity.toIcon(): Icons = when (this) {
     SnackbarSeverity.ERROR -> Icons.Error
 }
 
+/** Soft tile fill behind the severity glyph (unused for DEFAULT: no tile). */
 @Composable
-internal fun SnackbarSeverity.containerColor(): Color = when (this) {
-    SnackbarSeverity.DEFAULT -> Theme.colors.inverseSurface
+internal fun SnackbarSeverity.tileColor(): Color = when (this) {
+    SnackbarSeverity.DEFAULT -> Theme.colors.surface
     SnackbarSeverity.INFO -> Theme.colors.secondaryContainer
     SnackbarSeverity.SUCCESS -> Theme.statusColors.successContainer
     SnackbarSeverity.WARNING -> Theme.statusColors.warningContainer
     SnackbarSeverity.ERROR -> Theme.colors.errorContainer
 }
 
-@Composable
-internal fun SnackbarSeverity.contentColor(): Color = when (this) {
-    SnackbarSeverity.DEFAULT -> Theme.colors.inverseOnSurface
-    SnackbarSeverity.INFO -> Theme.colors.onSecondaryContainer
-    SnackbarSeverity.SUCCESS -> Theme.statusColors.onSuccessContainer
-    SnackbarSeverity.WARNING -> Theme.statusColors.onWarningContainer
-    SnackbarSeverity.ERROR -> Theme.colors.onErrorContainer
+/**
+ * Glyph tint on the soft tile. Uses the on-*container* colours: in dark
+ * mode they carry the Stitch bright foreground (`#60CB7C`/`#F5B34C`)
+ * that the solid-fill on-colours deliberately avoid (see Theme docs).
+ */
+internal fun SnackbarSeverity.tileTint(): IconTint = when (this) {
+    SnackbarSeverity.DEFAULT -> IconTint.ON_SURFACE
+    SnackbarSeverity.INFO -> IconTint.ON_SECONDARY_CONTAINER
+    SnackbarSeverity.SUCCESS -> IconTint.ON_SUCCESS_CONTAINER
+    SnackbarSeverity.WARNING -> IconTint.ON_WARNING_CONTAINER
+    SnackbarSeverity.ERROR -> IconTint.ON_ERROR_CONTAINER
+}
+
+/** Filled action-pill surface token per severity. */
+internal fun SnackbarSeverity.pillSurface(): SurfaceColor = when (this) {
+    SnackbarSeverity.DEFAULT -> SurfaceColor.PRIMARY
+    SnackbarSeverity.INFO -> SurfaceColor.SECONDARY_CONTAINER
+    SnackbarSeverity.SUCCESS -> SurfaceColor.SUCCESS_CONTAINER
+    SnackbarSeverity.WARNING -> SurfaceColor.WARNING_CONTAINER
+    SnackbarSeverity.ERROR -> SurfaceColor.ERROR_CONTAINER
+}
+
+/** Action-pill label colour per severity (soft-container foregrounds). */
+internal fun SnackbarSeverity.pillTextColor(): TextColor = when (this) {
+    SnackbarSeverity.DEFAULT -> TextColor.ON_PRIMARY
+    SnackbarSeverity.INFO -> TextColor.ON_SECONDARY_CONTAINER
+    SnackbarSeverity.SUCCESS -> TextColor.ON_SUCCESS_CONTAINER
+    SnackbarSeverity.WARNING -> TextColor.ON_WARNING_CONTAINER
+    SnackbarSeverity.ERROR -> TextColor.ERROR
 }
 
 /**
@@ -124,30 +160,36 @@ fun SnackbarHost(
     state: SnackbarHostState,
     modifier: Modifier = Modifier,
 ) {
-    MaterialSnackbarHost(hostState = state.delegate, modifier = modifier) { data ->
-        val severity = state.currentSeverity
-        if (severity == SnackbarSeverity.DEFAULT) {
-            MaterialSnackbar(snackbarData = data)
-        } else {
-            // Material's SnackbarData overload has no content slot, so the
-            // severity variant renders through the visual-only Snackbar
-            // (tinted container + leading glyph), wiring action/dismiss
-            // back to the live SnackbarData.
-            Snackbar(
-                message = data.visuals.message,
-                actionLabel = data.visuals.actionLabel,
-                onAction = { data.performAction() },
-                showDismiss = data.visuals.withDismissAction,
-                onDismiss = { data.dismiss() },
-                severity = severity,
-            )
-        }
+    // Every severity renders through the visual-only [Snackbar] card
+    // (Material's SnackbarData overload has no content slot), wiring
+    // action/dismiss back to the live SnackbarData. The host keeps
+    // Material's queue animation/placement; a gutter inset floats the
+    // card off the screen edges and bottom bar like the specimen.
+    val hostModifier = modifier.padding(
+        horizontal = Theme.spacing.md,
+        vertical = Theme.spacing.sm,
+    )
+    MaterialSnackbarHost(hostState = state.delegate, modifier = hostModifier) { data ->
+        Snackbar(
+            message = data.visuals.message,
+            actionLabel = data.visuals.actionLabel,
+            onAction = { data.performAction() },
+            showDismiss = data.visuals.withDismissAction,
+            onDismiss = { data.dismiss() },
+            severity = state.currentSeverity,
+        )
     }
 }
 
 /**
- * Visual-only snackbar (for previews/custom hosts). Queue behaviour lives
- * in [SnackbarHostState.show]; prefer it in real screens.
+ * Visual-only snackbar card (for previews/custom hosts). Queue behaviour
+ * lives in [SnackbarHostState.show]; prefer it in real screens.
+ *
+ * Stitch specimen chrome: surface fill, line-2 hairline, `shadow-lg`,
+ * 18dp radius, body-md ink message. Severities other than DEFAULT lead
+ * with a 32dp soft circle tile (18dp glyph); the action is a small
+ * filled pill coloured per severity, the dismiss a plain close glyph —
+ * both at the specimen's compact sizes (24dp pill, 32dp dismiss).
  */
 @Composable
 fun Snackbar(
@@ -161,44 +203,111 @@ fun Snackbar(
     dismissContentDescription: String? = null,
     severity: SnackbarSeverity = SnackbarSeverity.DEFAULT,
 ) {
-    MaterialSnackbar(
-        modifier = modifier,
-        containerColor = severity.containerColor(),
-        contentColor = severity.contentColor(),
-        action = if (actionLabel != null && onAction != null) {
-            {
-                Button(
-                    text = actionLabel,
-                    onClick = onAction,
-                    variant = ButtonVariant.TEXT,
-                    enabled = enabled,
-                )
-            }
-        } else {
-            null
-        },
-        dismissAction = if (showDismiss && onDismiss != null) {
-            {
-                IconButton(
-                    onClick = onDismiss,
-                    icon = Icons.Close,
-                    contentDescription = dismissContentDescription ?: "",
-                    enabled = enabled,
-                )
-            }
-        } else {
-            null
-        },
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = SurfaceColor.SURFACE,
+        shape = com.template.uikit.theme.ShapeToken.LARGE,
+        bordered = true,
+        shadowElevation = 6.dp,
     ) {
-        if (severity == SnackbarSeverity.DEFAULT) {
-            Text(text = message, role = null)
-        } else {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Theme.spacing.md),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Theme.spacing.lg, vertical = Theme.spacing.md),
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Theme.spacing.sm),
+                modifier = Modifier.weight(1f),
             ) {
-                Icon(icon = severity.toIcon(), contentDescription = null)
-                Text(text = message, role = null)
+                if (severity != SnackbarSeverity.DEFAULT) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(Theme.spacing.snackbarTile)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(severity.tileColor()),
+                    ) {
+                        Icon(
+                            icon = severity.toIcon(),
+                            contentDescription = null,
+                            tint = severity.tileTint(),
+                            modifier = Modifier.size(Theme.spacing.iconSm),
+                        )
+                    }
+                }
+                Text(
+                    text = message,
+                    role = TextRole.BODY_MEDIUM,
+                    color = TextColor.ON_SURFACE,
+                )
+            }
+            if (actionLabel != null && onAction != null) {
+                SnackbarActionPill(
+                    label = actionLabel,
+                    onClick = onAction,
+                    enabled = enabled,
+                    severity = severity,
+                )
+            }
+            if (showDismiss && onDismiss != null) {
+                // Specimen dismiss: 32dp circle (same row height as the tile).
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(Theme.spacing.snackbarTile)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .clickable(enabled = enabled, role = Role.Button) { onDismiss() },
+                ) {
+                    Icon(
+                        icon = Icons.Close,
+                        contentDescription = dismissContentDescription ?: "",
+                        tint = IconTint.ON_SURFACE_VARIANT,
+                        modifier = Modifier.size(Theme.spacing.iconSm),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Filled severity pill (Undo/Retry): the specimen's compact action —
+ * 24dp tall (label-md + 4dp vertical padding), 12dp horizontal padding.
+ * `clickable` owns the merged button semantics (label merges into it).
+ */
+@Composable
+private fun SnackbarActionPill(
+    label: String,
+    onClick: () -> Unit,
+    enabled: Boolean,
+    severity: SnackbarSeverity,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .clip(androidx.compose.foundation.shape.CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+    ) {
+        Surface(
+            color = severity.pillSurface(),
+            shape = com.template.uikit.theme.ShapeToken.FULL,
+            modifier = Modifier
+                .height(Theme.spacing.snackbarPillHeight)
+                .alpha(if (enabled) 1f else 0.55f),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(horizontal = Theme.spacing.md),
+            ) {
+                Text(
+                    text = label,
+                    role = TextRole.LABEL_MEDIUM,
+                    color = severity.pillTextColor(),
+                    maxLines = 1,
+                )
             }
         }
     }
@@ -223,7 +332,7 @@ private fun SnackbarPreview() {
 @Composable
 private fun SnackbarSeverityPreview() {
     Theme {
-        Row(horizontalArrangement = Arrangement.spacedBy(Theme.spacing.sm)) {
+        Column(verticalArrangement = Arrangement.spacedBy(Theme.spacing.sm)) {
             Snackbar(message = "Heads up", severity = SnackbarSeverity.INFO)
             Snackbar(message = "Saved", severity = SnackbarSeverity.SUCCESS)
             Snackbar(message = "Check the GPS fix", severity = SnackbarSeverity.WARNING)

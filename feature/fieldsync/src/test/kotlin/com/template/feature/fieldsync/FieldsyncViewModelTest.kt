@@ -103,8 +103,8 @@ class FieldsyncLogicTest {
 
     @Test fun newSurveyDefaultsMatchStitchMock() {
         val fresh = NewSurveyUiState()
-        assertEquals("75 %", fresh.canopyCover)
-        assertEquals("24.5 %", fresh.soilMoisture)
+        assertEquals("75", fresh.canopyCover)
+        assertEquals("24.5", fresh.soilMoisture)
         assertEquals(14, fresh.hour)
         assertEquals(32, fresh.minute)
         assertEquals("37.7749 N, 122.4194 W", fresh.gpsText)
