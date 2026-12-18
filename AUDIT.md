@@ -2399,3 +2399,37 @@ round-trip hash-verified), renamed to their source names
 or generated artwork: the only drawn elements over the photographs
 remain the specimen's own disc/glyph/tick overlay. Parity captures
 re-verified on device (15/15).
+
+### Addendum — Dec 18, 2026 (dialog hero icons: Stitch SVGs verbatim)
+
+The hero icon overlay was a hand-drawn Canvas approximation (six
+symmetric ticks, token disc colours, sharp warning polygon) and did
+not match the specimen. It is replaced by the Stitch Alert Dialogs
+screens' own inline SVGs (viewBox 0 0 96 80), transcribed verbatim
+into VectorDrawables `res/drawable/dialog_hero_{info,error,warning,
+success}_{light,dark}.xml`: identical path data, fills, strokes and
+hexes (#1D74F2/#3B93FF info, #ED3A34/#F85A53 error, #FFB016/#FFB82E
+warning with #F59E0B stroke, #17B26A/#2AD182 success), including the
+asymmetric three-tick burst (left for info/warning, right for
+error/success) and the rounded warning triangle. Only the SVG
+container differs (VectorDrawable viewport; `<circle>` as arc paths,
+transparent fill explicit on stroke-only paths). Caller-supplied
+custom icons keep the token-disc rendering. Parity hero assertions
+now sample the specimen hexes. Verified on device: full
+`:ui-kit:connectedDebugAndroidTest` suite passes; info/warning/
+error/success captures show the specimen icons over the original
+hero photographs.
+
+### Addendum — Dec 18, 2026 (attachment fields: dashed border removed)
+
+Per request, the dashed dropzone outline on `ImageField`/`FileField`
+(`DropzoneShell` in `FieldInputs.kt`) was removed entirely: the
+fields are now borderless surface-2 rounded containers (14dp radius,
+12dp padding — unchanged), matching idle text-field chrome. The
+`dashedBorder` helper and its imports are deleted; pill-action
+borders inside the fields are unchanged. The parity harness now
+asserts zero outline-coloured pixels along the dropzone top edge
+(inverted from the earlier dashed-border assert). Verified on
+device: `fields-extended-c-light` capture shows no dashed outline
+on empty/attached `ImageField` or `FileField`; parity suite 15/15
+and `FormInputsTest` 21/21 pass; `:ui-kit:lintDebug` passes.

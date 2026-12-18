@@ -28,10 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog as MaterialDialog
@@ -80,8 +77,10 @@ internal fun DialogVariant.toTint(): IconTint = when (this) {
     DialogVariant.ERROR -> IconTint.ERROR
 }
 
-/** Solid hero-disc colour per variant (Breeze tokens, never the Stitch
- *  specimen's off-palette illustration hexes). */
+/** Solid hero-disc colour per variant (Breeze tokens). Used only for
+ *  the caller-supplied customicon disc; the built-in variant icons are
+ *  the Stitch specimen artwork itself (see [DialogVariant.heroIconRes]),
+ *  whose hexes are not tokenised. */
 @Composable
 private fun DialogVariant.heroColor(): Color = when (this) {
     DialogVariant.DEFAULT -> Theme.colors.primary
@@ -236,17 +235,23 @@ fun ConfirmDialog(
     }
 }
 
+/** Dark-mode artwork variant, picked from the resolved background
+ *  luminance so a forced-dark [Theme] gets the dark art regardless of
+ *  the system setting. Shared by the hero photograph and icon below. */
+@Composable
+private fun heroIsDark(): Boolean {
+    val bg = Theme.colors.background
+    return (0.299f * bg.red + 0.587f * bg.green + 0.114f * bg.blue) < 0.5f
+}
+
 /**
  * Hero illustration drawable per variant + mode: the original image
  * resources from the Stitch specimen screens, bundled verbatim (no
- * resizing or re-encoding). Dark is picked
- * from the resolved background luminance so a forced-dark [Theme]
- * gets the dark artwork regardless of the system setting.
+ * resizing or re-encoding).
  */
 @Composable
 private fun DialogVariant.heroImageRes(): Int? {
-    val bg = Theme.colors.background
-    val dark = (0.299f * bg.red + 0.587f * bg.green + 0.114f * bg.blue) < 0.5f
+    val dark = heroIsDark()
     return when (this) {
         DialogVariant.DEFAULT -> null
         DialogVariant.INFO -> if (dark) {
@@ -273,14 +278,51 @@ private fun DialogVariant.heroImageRes(): Int? {
 }
 
 /**
+ * Hero icon drawable per variant + mode: the Stitch specimen's own
+ * inline SVG (viewBox 0 0 96 80) transcribed verbatim into Android
+ * VectorDrawable resources
+ * (`dialog_hero_{variant}_{light,dark}.xml` in `res/drawable`) — same
+ * path data, fills, strokes, and the specimen's asymmetric three-tick
+ * burst (left for info/warning, right for error/success). Nothing is
+ * redrawn, recoloured, or token-mapped: if Stitch changes the SVG,
+ * these drawables are re-transcribed from it.
+ */
+@Composable
+private fun DialogVariant.heroIconRes(): Int? {
+    val dark = heroIsDark()
+    return when (this) {
+        DialogVariant.DEFAULT -> null
+        DialogVariant.INFO -> if (dark) {
+            com.template.uikit.R.drawable.dialog_hero_info_dark
+        } else {
+            com.template.uikit.R.drawable.dialog_hero_info_light
+        }
+        DialogVariant.SUCCESS -> if (dark) {
+            com.template.uikit.R.drawable.dialog_hero_success_dark
+        } else {
+            com.template.uikit.R.drawable.dialog_hero_success_light
+        }
+        DialogVariant.WARNING -> if (dark) {
+            com.template.uikit.R.drawable.dialog_hero_warning_dark
+        } else {
+            com.template.uikit.R.drawable.dialog_hero_warning_light
+        }
+        DialogVariant.ERROR -> if (dark) {
+            com.template.uikit.R.drawable.dialog_hero_error_dark
+        } else {
+            com.template.uikit.R.drawable.dialog_hero_error_light
+        }
+    }
+}
+
+/**
  * 128dp hero band: the specimen illustration photograph filling the
  * band (object-cover, top corners clipped to the card radius), with
- * the variant glyph drawn as white strokes on a solid token disc
- * (warning: filled triangle) and short radiating ticks overlaid —
- * matching the specimen's image + SVG composition. Disc colours are
- * Breeze tokens (the specimen SVG hexes are off-palette); dark discs
- * come from the dark tokens. An explicit caller [glyph] renders as a
- * material icon centred on the disc.
+ * the specimen's own SVG icon centred over it — see [heroIconRes]:
+ * the Stitch artwork transcribed verbatim (disc/triangle, white glyph,
+ * asymmetric three-tick burst, exact hexes), never redrawn. An
+ * explicit caller [glyph] has no Stitch artwork, so it renders as a
+ * material icon centred on a solid token disc with radiating ticks.
  */
 @Composable
 private fun DialogHero(variant: DialogVariant, glyph: Icons, customIcon: Boolean) {
@@ -300,73 +342,31 @@ private fun DialogHero(variant: DialogVariant, glyph: Icons, customIcon: Boolean
             )
         }
         val hero = variant.heroColor()
-        Canvas(modifier = Modifier.size(width = 96.dp, height = 80.dp)) {
-            // Specimen viewBox is 96x80 units; scale every coordinate by
-            // the canvas width so strokes/disc stay proportional.
-            val u = size.width / 96f
-            fun p(x: Float, y: Float) = Offset(x * u, y * u)
-            val center = p(48f, 40f)
-            // Radiating ticks around the disc (upper hemisphere).
-            listOf(195f, 220f, 250f, 290f, 320f, 345f).forEach { degrees ->
-                val rad = Math.toRadians(degrees.toDouble())
-                val inner = Offset(
-                    center.x + (cos(rad) * 33f * u).toFloat(),
-                    center.y + (sin(rad) * 33f * u).toFloat(),
-                )
-                val outer = Offset(
-                    center.x + (cos(rad) * 41f * u).toFloat(),
-                    center.y + (sin(rad) * 41f * u).toFloat(),
-                )
-                drawLine(
-                    color = hero,
-                    start = inner,
-                    end = outer,
-                    strokeWidth = 3.5f * u,
-                    cap = StrokeCap.Round,
-                )
-            }
-            if (!customIcon) {
-                val glyphStroke = 5f * u
-                if (variant == DialogVariant.WARNING) {
-                    val triangle = Path().apply {
-                        moveTo(44.2f * u, 16.5f * u)
-                        lineTo(51.8f * u, 16.5f * u)
-                        lineTo(73.6f * u, 54.5f * u)
-                        lineTo(69.8f * u, 61.2f * u)
-                        lineTo(26.2f * u, 61.2f * u)
-                        lineTo(22.4f * u, 54.5f * u)
-                        close()
-                    }
-                    drawPath(triangle, hero)
-                    drawLine(Color.White, p(48f, 31f), p(48f, 44f), 4.5f * u, StrokeCap.Round)
-                    drawCircle(Color.White, radius = 2.6f * u, center = p(48f, 52f))
-                } else {
-                    drawCircle(hero, radius = 26f * u, center = center)
-                    when (variant) {
-                        DialogVariant.INFO -> {
-                            drawCircle(Color.White, radius = 2.8f * u, center = p(48f, 28f))
-                            drawLine(Color.White, p(48f, 37f), p(48f, 52f), glyphStroke, StrokeCap.Round)
-                        }
-                        DialogVariant.SUCCESS -> {
-                            val check = Path().apply {
-                                moveTo(37f * u, 40.5f * u)
-                                lineTo(44.5f * u, 48f * u)
-                                lineTo(59.5f * u, 32.5f * u)
-                            }
-                            drawPath(
-                                check,
-                                Color.White,
-                                style = Stroke(width = glyphStroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                            )
-                        }
-                        DialogVariant.ERROR -> {
-                            drawLine(Color.White, p(39f, 31f), p(57f, 49f), glyphStroke, StrokeCap.Round)
-                            drawLine(Color.White, p(57f, 31f), p(39f, 49f), glyphStroke, StrokeCap.Round)
-                        }
-                        else -> {
-                            drawCircle(Color.White, radius = 3f * u, center = center)
-                        }
-                    }
+        if (customIcon) {
+            Canvas(modifier = Modifier.size(width = 96.dp, height = 80.dp)) {
+                // Specimen viewBox is 96x80 units; scale every coordinate by
+                // the canvas width so strokes/disc stay proportional.
+                val u = size.width / 96f
+                fun p(x: Float, y: Float) = Offset(x * u, y * u)
+                val center = p(48f, 40f)
+                // Radiating ticks around the disc (upper hemisphere).
+                listOf(195f, 220f, 250f, 290f, 320f, 345f).forEach { degrees ->
+                    val rad = Math.toRadians(degrees.toDouble())
+                    val inner = Offset(
+                        center.x + (cos(rad) * 33f * u).toFloat(),
+                        center.y + (sin(rad) * 33f * u).toFloat(),
+                    )
+                    val outer = Offset(
+                        center.x + (cos(rad) * 41f * u).toFloat(),
+                        center.y + (sin(rad) * 41f * u).toFloat(),
+                    )
+                    drawLine(
+                        color = hero,
+                        start = inner,
+                        end = outer,
+                        strokeWidth = 3.5f * u,
+                        cap = StrokeCap.Round,
+                    )
                 }
             }
         }
@@ -383,6 +383,16 @@ private fun DialogHero(variant: DialogVariant, glyph: Icons, customIcon: Boolean
                     contentDescription = null,
                     tint = IconTint.ON_PRIMARY,
                     modifier = Modifier.size(28.dp),
+                )
+            }
+        } else {
+            // Built-in variant: the Stitch specimen SVG itself (see
+            // heroIconRes), at its native 96x80dp — no Canvas redraw.
+            variant.heroIconRes()?.let { res ->
+                androidx.compose.foundation.Image(
+                    painter = androidx.compose.ui.res.painterResource(res),
+                    contentDescription = null,
+                    modifier = Modifier.size(width = 96.dp, height = 80.dp),
                 )
             }
         }

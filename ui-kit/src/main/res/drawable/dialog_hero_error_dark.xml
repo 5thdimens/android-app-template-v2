@@ -17,11 +17,13 @@
         android:fillColor="#F85A53"
         android:pathData="M22.0,40.0 a26.0,26.0 0 1,0 52.0,0 a26.0,26.0 0 1,0 -52.0,0 Z" />
     <path
+        android:fillColor="#00000000"
         android:pathData="M39,31 L57,49 M57,31 L39,49"
         android:strokeColor="#FFFFFF"
         android:strokeWidth="5"
         android:strokeLineCap="round" />
     <path
+        android:fillColor="#00000000"
         android:pathData="M74,20 L80,12 M79,29 L88,26 M80,39 L88,41"
         android:strokeColor="#F85A53"
         android:strokeWidth="3.5"

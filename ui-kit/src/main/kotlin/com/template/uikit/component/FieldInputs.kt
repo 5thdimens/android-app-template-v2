@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -34,18 +33,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -115,12 +107,11 @@ fun FormField(
 }
 
 /**
- * Attachment field chrome shared by [ImageField] and [FileField], per
- * the Stitch Field Inputs specimen ("File & Photo Upload" dropzone):
- * surface-2 fill, 1dp **dashed** line border, 14dp radius, 12dp
- * padding and rhythm. (This replaces the earlier shared solid
- * [FieldShell] chrome — the specimen dropzone is visually distinct
- * from text fields.)
+ * Attachment field chrome shared by [ImageField] and [FileField]:
+ * surface-2 fill, 14dp radius, 12dp padding and rhythm, and **no
+ * border** (the specimen's dashed dropzone outline was removed on
+ * request; the fill alone bounds the field, matching idle text
+ * fields).
  */
 @Composable
 private fun DropzoneShell(
@@ -138,8 +129,7 @@ private fun DropzoneShell(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(container, shape)
-            .dashedBorder(Theme.colors.outline, shape),
+            .background(container, shape),
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(Theme.spacing.md),
@@ -147,30 +137,6 @@ private fun DropzoneShell(
                 .fillMaxWidth()
                 .padding(Theme.spacing.md),
             content = content,
-        )
-    }
-}
-
-/** 1dp dashed stroke following [shape]'s outline (dropzone border). */
-@Composable
-private fun Modifier.dashedBorder(color: Color, shape: Shape): Modifier {
-    return drawBehind {
-        val strokeWidth = 1.dp.toPx()
-        val inset = strokeWidth / 2
-        val radius = (shape as? RoundedCornerShape)
-            ?.topStart?.toPx(size, this)
-            ?: 14.dp.toPx()
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(inset, inset),
-            size = Size(size.width - strokeWidth, size.height - strokeWidth),
-            cornerRadius = CornerRadius(radius, radius),
-            style = Stroke(
-                width = strokeWidth,
-                pathEffect = PathEffect.dashPathEffect(
-                    floatArrayOf(6.dp.toPx(), 4.dp.toPx()),
-                ),
-            ),
         )
     }
 }
@@ -259,7 +225,7 @@ private fun PillAction(
 
 /**
  * Photo attachment input (stitch New Survey "Site Photo Attachment"):
- * attachment field (dashed dropzone chrome) with camera-capture and photo-picker actions, a 128dp
+ * attachment field (borderless dropzone chrome) with camera-capture and photo-picker actions, a 128dp
  * preview with a Remove pill overlay once attached. [model] is a display
  * model (`Bitmap`, `Uri`, or drawable resource) echoed back through
  * [onImagePicked]; persistence belongs to the caller.

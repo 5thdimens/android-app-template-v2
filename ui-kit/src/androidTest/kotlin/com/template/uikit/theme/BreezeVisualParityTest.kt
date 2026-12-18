@@ -331,7 +331,8 @@ class BreezeVisualParityTest {
         confirm = "Sync Now",
         dismiss = "Cancel",
         variant = DialogVariant.INFO,
-        heroAssertions = { scheme, _, _ -> scheme.secondary },
+        // Stitch SVG disc fill (#1D74F2), not the secondary token.
+        heroAssertions = { _, _, _ -> Color(0xFF1D74F2) },
     )
 
     @Test
@@ -343,7 +344,8 @@ class BreezeVisualParityTest {
         confirm = "Delete",
         dismiss = "Keep",
         variant = DialogVariant.ERROR,
-        heroAssertions = { scheme, _, _ -> scheme.error },
+        // Stitch dark SVG disc fill (#F85A53), not the error token.
+        heroAssertions = { _, _, _ -> Color(0xFFF85A53) },
     )
 
     private fun dialogParity(
@@ -442,7 +444,8 @@ class BreezeVisualParityTest {
         variant = DialogVariant.WARNING,
         heroDxDp = 8f,
         heroDyDp = -84f,
-        heroAssertions = { _, _, _ -> capturedStatus!!.warning },
+        // Stitch light SVG triangle fill (#FFB016).
+        heroAssertions = { _, _, _ -> Color(0xFFFFB016) },
     )
 
     @Test
@@ -454,7 +457,8 @@ class BreezeVisualParityTest {
         confirm = "Got It",
         dismiss = null,
         variant = DialogVariant.SUCCESS,
-        heroAssertions = { _, _, _ -> capturedStatus!!.success },
+        // Stitch light SVG disc fill (#17B26A).
+        heroAssertions = { _, _, _ -> Color(0xFF17B26A) },
     )
 
     @Test
@@ -482,7 +486,8 @@ class BreezeVisualParityTest {
         variant = DialogVariant.WARNING,
         heroDxDp = 8f,
         heroDyDp = -84f,
-        heroAssertions = { _, _, _ -> capturedStatus!!.warning },
+        // Stitch dark SVG triangle fill (#FFB82E).
+        heroAssertions = { _, _, _ -> Color(0xFFFFB82E) },
     )
 
     @Test
@@ -494,7 +499,8 @@ class BreezeVisualParityTest {
         confirm = "Got It",
         dismiss = null,
         variant = DialogVariant.SUCCESS,
-        heroAssertions = { _, _, _ -> capturedStatus!!.success },
+        // Stitch dark SVG disc fill (#2AD182).
+        heroAssertions = { _, _, _ -> Color(0xFF2AD182) },
     )
 
     @Test
@@ -732,21 +738,24 @@ class BreezeVisualParityTest {
         composeRule.waitForIdle()
         val bitmap = composeRule.onRoot().captureToImage().asAndroidBitmap()
         savePng("fields-extended-c-light", bitmap)
-        // Dashed dropzone border: dashes of the outline colour along the
-        // top edge of the first dropzone (title sits 12dp inside it).
+        // No dashed dropzone border: no outline-coloured pixels along
+        // the top edge of the first dropzone (title sits 12dp inside
+        // it); the sample span starts past the header icon.
         val scheme = capturedScheme!!
         val titleTop = composeRule.onNodeWithText("Attach site photo or document")
             .fetchSemanticsNode().boundsInRoot.top
         val (sx, sy) = scaleOf(bitmap)
         val expectedArgb = scheme.outline.toArgb()
-        var dashPixels = 0
+        var outlinePixels = 0
+        val x0 = (40f * density * sx).toInt().coerceIn(0, bitmap.width - 1)
+        val x1 = (bitmap.width - 40f * density * sx).toInt().coerceIn(0, bitmap.width - 1)
         for (dyDp in listOf(-14f, -13f, -12f, -11f, -10f)) {
             val y = ((titleTop + dyDp * density) * sy).toInt().coerceIn(0, bitmap.height - 1)
-            for (x in 0 until bitmap.width) {
-                if (channelDiff(bitmap.getPixel(x, y), expectedArgb) <= 3) dashPixels++
+            for (x in x0..x1) {
+                if (channelDiff(bitmap.getPixel(x, y), expectedArgb) <= 3) outlinePixels++
             }
         }
-        assertTrue("expected dashed border pixels on dropzone top edge, found $dashPixels", dashPixels >= 3)
+        assertTrue("expected no dashed border pixels on dropzone top edge, found $outlinePixels", outlinePixels == 0)
     }
 
     private fun assertRowContainsBitmap(bitmap: Bitmap, y: Int, expected: Color, label: String, tolerance: Int = 3) {
