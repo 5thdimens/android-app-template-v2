@@ -106,7 +106,10 @@ fun Text(
             fontStyle = if (italic) androidx.compose.ui.text.font.FontStyle.Italic else base.fontStyle,
         ),
         textAlign = textAlign,
-        maxLines = maxLines,
+        // Material/BasicText requires maxLines >= 1 (IAE otherwise):
+        // sanitize at the funnel so no caller can crash every screen
+        // that renders a copy bound (e.g. ExpandableText collapsed=0).
+        maxLines = maxLines.coerceAtLeast(1),
         overflow = overflow,
     )
 }
@@ -134,7 +137,7 @@ fun Text(
             fontStyle = if (italic) androidx.compose.ui.text.font.FontStyle.Italic else base.fontStyle,
         ),
         textAlign = textAlign,
-        maxLines = maxLines,
+        maxLines = maxLines.coerceAtLeast(1),
         overflow = overflow,
     )
 }

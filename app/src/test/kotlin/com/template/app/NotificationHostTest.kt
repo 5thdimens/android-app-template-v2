@@ -56,9 +56,8 @@ private class FakeToastPresenter : ToastPresenter {
 class NotificationHostTest {
 
     @get:Rule
-    // Explicit host activity (Robolectric port): the back-press test
-    // dispatches via Activity.onBackPressedDispatcher, which
-    // createComposeRule's bare rule does not expose.
+    // Explicit host activity (Robolectric port): gives the suite a real
+    // activity window for dialog/back-press dispatch.
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private fun setHost(
@@ -243,11 +242,27 @@ class NotificationHostTest {
         awaitText("Working")
 
         // Back press must neither dismiss the dialog nor complete it.
-        // Dispatch through the activity's OnBackPressedDispatcher (the
-        // endpoint a real KEYCODE_BACK reaches); Robolectric's shadow
-        // Instrumentation.sendKeyDownUpSync cannot be trusted to deliver.
-        composeRule.activity.runOnUiThread {
-            composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        // Dispatch a real KEYCODE_BACK to the dialog window's decor
+        // view: Compose's DialogWrapper registers its callback on the
+        // *dialog's* OnBackPressedDispatcher (ComponentDialog's own),
+        // so activity-dispatcher dispatch never reaches it and passed
+        // vacuously (pass-30 review, bytecode-verified).
+        val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+            ?: error("no dialog shown")
+        val decor = checkNotNull(dialog.window?.decorView) { "dialog has no window" }
+        composeRule.runOnUiThread {
+            decor.dispatchKeyEvent(
+                android.view.KeyEvent(
+                    android.view.KeyEvent.ACTION_DOWN,
+                    android.view.KeyEvent.KEYCODE_BACK,
+                ),
+            )
+            decor.dispatchKeyEvent(
+                android.view.KeyEvent(
+                    android.view.KeyEvent.ACTION_UP,
+                    android.view.KeyEvent.KEYCODE_BACK,
+                ),
+            )
         }
         composeRule.waitForIdle()
         assertEquals(1, center.dialogs.value.size)

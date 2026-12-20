@@ -116,7 +116,13 @@ private val ONLINE = NetworkState(
 private class TrackingErrorBody(
     private val content: ByteArray,
     private val declaredLength: Long,
+    private val closeThrows: Boolean = false,
 ) : ResponseBody() {
+
+    override fun close() {
+        closed = true
+        if (closeThrows) throw java.io.IOException("connection reset on close")
+    }
     var closed: Boolean = false
         private set
     var bytesRead: Long = 0
@@ -457,6 +463,27 @@ class RemoteFileRepositoryTest {
         assertEquals("FILE_NOT_FOUND", error.metadata["server_code"])
         assertTrue(body.closed)
         assertTrue(body.bytesRead <= 8192L)
+    }
+
+    @Test
+    fun upload_errorBodyCloseThrows_typedFailureNotMasked() = runBlocking {
+        // A close failure in failure()'s finally must not replace the
+        // typed HTTP failure (and its parsed server_code) with a generic
+        // IO mapping from apiCall's catch.
+        val body = TrackingErrorBody(
+            """{"code":"FILE_NOT_FOUND"}""".toByteArray(),
+            declaredLength = -1L,
+            closeThrows = true,
+        )
+        val fake = FakeApi(Response.error(404, body))
+        val repo = RemoteFileRepository(api = fake, uploadApi = fake, fileStore = store)
+
+        val result = repo.upload(ref = "/files/report.bin", mimeType = "text/plain", sizeBytes = 5)
+
+        val error = (result as Result.Failure).error as AppError.Network
+        assertEquals("ERR_HTTP_404", error.code)
+        assertEquals("FILE_NOT_FOUND", error.metadata["server_code"])
+        assertTrue(body.closed)
     }
 
     @Test

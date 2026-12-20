@@ -3,6 +3,7 @@ package com.template.core.location
 import android.Manifest
 import android.content.Context
 import android.location.LocationManager
+import android.os.Looper
 import android.provider.Settings
 import org.robolectric.Shadows
 import androidx.test.core.app.ApplicationProvider
@@ -14,6 +15,8 @@ import com.template.core.foundation.result.Result
 import com.template.domain.location.model.LocationFix
 import com.template.domain.location.model.LocationRequest
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -113,14 +116,51 @@ class AndroidLocationPortTest {
         val automation = instrumentation.uiAutomation
         automation.grantRuntimePermission(pkg, Manifest.permission.ACCESS_FINE_LOCATION)
         automation.grantRuntimePermission(pkg, Manifest.permission.ACCESS_COARSE_LOCATION)
+        // Robolectric port (pass 30): seed a deliverable fix on every
+        // provider the port may choose and pump the paused main looper
+        // while current() runs on IO — otherwise getCurrentLocation's
+        // callback (posted to the main looper) is never delivered while
+        // runBlocking occupied this thread, and the success path was
+        // silently masked as a timeout.
+        val targetContext = instrumentation.targetContext
+        val locationManager = targetContext
+            .getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val shadowLocationManager = Shadows.shadowOf(locationManager)
+        val fix = android.location.Location(LocationManager.GPS_PROVIDER).apply {
+            latitude = 37.7749
+            longitude = -122.4194
+            time = System.currentTimeMillis()
+            elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos()
+        }
+        for (provider in listOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER,
+        )) {
+            shadowLocationManager.setLastKnownLocation(provider, fix)
+            shadowLocationManager.simulateLocation(provider, fix)
+        }
         runBlocking {
-            val result = port.current(LocationRequest(timeoutMs = 3_000L))
+            val deferred = async(Dispatchers.IO) {
+                port.current(LocationRequest(timeoutMs = 3_000L))
+            }
+            val deadline = System.currentTimeMillis() + 10_000L
+            while (!deferred.isCompleted && System.currentTimeMillis() < deadline) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10L)
+            }
+            assertTrue("current() never delivered", deferred.isCompleted)
+            val result = deferred.await()
             if (result is Result.Failure) {
                 assertTrue(
                     "granted one-shot must not fail as permission-denied, was ${result.error.code}",
                     result.error.code != "ERR_LOCATION_PERMISSION_DENIED",
                 )
                 assertTrue(result.error.code in KNOWN_CODES)
+            } else {
+                val value = (result as Result.Success).value
+                assertEquals(37.7749, value.latitude, 1e-9)
+                assertEquals(-122.4194, value.longitude, 1e-9)
             }
             // Granted updates path: registration/seeding/removal must not
             // throw; emission is a typed result or honest silence indoors.
@@ -236,7 +276,13 @@ class AndroidLocationPortTest {
                     if (!enabled) delay(500L)
                     attempts++
                 }
-                if (!enabled) return@runBlocking
+                // Environment cannot enable location: SKIP (assumption),
+                // never a vacuous pass — this test guards the mid-stream
+                // provider-exhaustion termination contract.
+                org.junit.Assume.assumeTrue(
+                    "location cannot be enabled in this environment",
+                    enabled,
+                )
 
                 val emissions = mutableListOf<AppResult<LocationFix>>()
                 val completed = CompletableDeferred<Unit>()

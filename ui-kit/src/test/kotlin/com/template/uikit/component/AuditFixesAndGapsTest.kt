@@ -22,6 +22,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasProgressBarRangeInfo
@@ -29,9 +30,11 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
@@ -410,12 +413,31 @@ class AuditFixesAndGapsTest {
         }
         composeRule.onNodeWithText("Camera access").assertIsDisplayed()
         // dismissOnBackPress=false must actually block back dismissal:
-        // the dialog survives and onDismiss has not fired.
-        composeRule.activity.runOnUiThread {
-            composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        // the dialog survives and onDismiss has not fired. Dispatch a
+        // real KEYCODE_BACK to the dialog window's decor view — the
+        // dialog's callback lives on the *dialog's* dispatcher
+        // (ComponentDialog's own), so activity-dispatcher dispatch
+        // never reaches it (pass-30 review). The focused dialog window
+        // consumes the press, so the host BackHandler must NOT fire.
+        val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+            ?: error("no dialog shown")
+        val decor = checkNotNull(dialog.window?.decorView) { "dialog has no window" }
+        composeRule.runOnUiThread {
+            decor.dispatchKeyEvent(
+                android.view.KeyEvent(
+                    android.view.KeyEvent.ACTION_DOWN,
+                    android.view.KeyEvent.KEYCODE_BACK,
+                ),
+            )
+            decor.dispatchKeyEvent(
+                android.view.KeyEvent(
+                    android.view.KeyEvent.ACTION_UP,
+                    android.view.KeyEvent.KEYCODE_BACK,
+                ),
+            )
         }
         composeRule.waitForIdle()
-        assertEquals("host back handler must receive the press", 1, backSeen.get())
+        assertEquals("host back handler must not receive a dialog-consumed press", 0, backSeen.get())
         assertEquals(0, dismissals.get())
         composeRule.onNodeWithText("Camera access").assertIsDisplayed()
         // ...while the explicit dismiss button still resolves it.
@@ -733,6 +755,329 @@ class AuditFixesAndGapsTest {
         tester.emulateSavedInstanceStateRestore()
 
         composeRule.onNodeWithText("Show less").assertIsDisplayed()
+    }
+
+    // pageCount 0 renders empty; negative crashed foundation pager
+    // ("size should be >= 0") before the wrapper clamp.
+    @Test
+    fun pager_zeroPages_rendersEmpty() {
+        setContent {
+            HorizontalPager(pageCount = 0) { }
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun pager_negativeHorizontalPages_doNotCrash() {
+        setContent {
+            HorizontalPager(pageCount = -1) { }
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun pager_negativeVerticalPages_doNotCrash() {
+        setContent {
+            VerticalPager(pageCount = -3) { }
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun pager_initialPageOutOfRange_coercesToLastPage() {
+        lateinit var state: PagerState
+        setContent {
+            state = rememberPagerState(pageCount = { 3 }, initialPage = 5)
+            HorizontalPager(pageCount = 3, state = state) { }
+        }
+        composeRule.waitForIdle()
+        assertEquals(2, state.currentPage)
+    }
+
+    @Test
+    fun pager_scrollOutOfRange_settlesInRange() {
+        lateinit var state: PagerState
+        setContent {
+            state = rememberPagerState(pageCount = { 3 })
+            HorizontalPager(pageCount = 3, state = state) { }
+        }
+        composeRule.waitForIdle()
+        state.animateScrollToPageAsync(99)
+        composeRule.waitForIdle()
+        assertEquals(2, state.currentPage)
+        state.animateScrollToPageAsync(-1)
+        composeRule.waitForIdle()
+        assertEquals(0, state.currentPage)
+    }
+
+    @Test
+    fun maxWidthContainer_negativeMaxWidth_doesNotCrash() {
+        setContent {
+            MaxWidthContainer(maxWidth = (-10).dp) {
+                Text(text = "constrained", role = TextRole.BODY_MEDIUM)
+            }
+        }
+        composeRule.onNodeWithText("constrained").assertExists()
+    }
+
+    @Test
+    fun stepper_emptySteps_rendersEmpty() {
+        setContent {
+            Stepper(steps = emptyList(), currentIndex = 3)
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun surface_negativeShadowElevation_doesNotCrash() {
+        setContent {
+            Surface(shadowElevation = (-4).dp) {
+                Text(text = "elevated", role = TextRole.BODY_MEDIUM)
+            }
+        }
+        composeRule.onNodeWithText("elevated").assertIsDisplayed()
+    }
+
+    @Test
+    fun tabs_selectedIndexOutOfRange_coercesToLastTab() {
+        setContent {
+            Tabs(
+                tabs = listOf(TabItem("One"), TabItem("Two")),
+                selectedIndex = 5,
+                onSelect = {},
+            )
+        }
+        composeRule.onNodeWithText("Two").assertIsSelected()
+    }
+
+    @Test
+    fun tabs_negativeSelectedIndex_coercesToFirstTab() {
+        setContent {
+            Tabs(
+                tabs = listOf(TabItem("One"), TabItem("Two")),
+                selectedIndex = -1,
+                onSelect = {},
+            )
+        }
+        composeRule.onNodeWithText("One").assertIsSelected()
+    }
+
+    @Test
+    fun tabs_emptyTabs_doesNotCrash() {
+        setContent {
+            Tabs(tabs = emptyList(), selectedIndex = 0, onSelect = {})
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun avatar_emptyName_showsFallbackInitial() {
+        setContent {
+            Avatar(name = "")
+        }
+        composeRule.onNodeWithText("?").assertIsDisplayed()
+    }
+
+    @Test
+    fun avatar_negativeSize_doesNotCrash() {
+        setContent {
+            Avatar(name = "Elena Vance", size = (-8).dp)
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun ratingBar_nanAndNegativeRatings_render() {
+        setContent {
+            RatingBar(rating = Float.NaN)
+            RatingBar(rating = -2f)
+            RatingBar(rating = Float.POSITIVE_INFINITY, maxStars = 0)
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun metricTile_nanProgress_renders() {
+        setContent {
+            MetricTile(label = "Canopy", value = "74%", progress = Float.NaN)
+        }
+        composeRule.onNodeWithText("74%").assertIsDisplayed()
+    }
+
+    @Test
+    fun sliders_extremeRangesAndNaNValues_doNotCrash() {
+        setContent {
+            Column {
+                Slider(
+                    value = 0.5f,
+                    onValueChange = {},
+                    valueRange = Float.MAX_VALUE..Float.MAX_VALUE,
+                )
+                Slider(
+                    value = Float.NaN,
+                    onValueChange = {},
+                    valueRange = Float.POSITIVE_INFINITY..Float.POSITIVE_INFINITY,
+                )
+                Slider(
+                    value = Float.POSITIVE_INFINITY,
+                    onValueChange = {},
+                    valueRange = 10f..0f,
+                    steps = -3,
+                )
+                RangeSlider(
+                    value = Float.NaN..Float.NaN,
+                    onValueChange = {},
+                    valueRange = Float.NEGATIVE_INFINITY..Float.POSITIVE_INFINITY,
+                )
+                RangeSlider(
+                    value = 0.9f..0.1f,
+                    onValueChange = {},
+                    valueRange = 5f..5f,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun datePickers_extremeYearRangesAndMillis_doNotCrash() {
+        setContent {
+            // Empty/inverted yearRange: Material requires a non-empty
+            // range; the wrapper must sanitize instead of letting the
+            // IAE escape composition.
+            val pickerState = rememberDatePickerState(yearRange = 2100..1900)
+            val rangeState = rememberDateRangePickerState(yearRange = 2000..2000)
+            androidx.compose.runtime.SideEffect {
+                pickerState.selectedDateMillis = Long.MAX_VALUE
+                pickerState.displayedMonthMillis = Long.MIN_VALUE
+                rangeState.selectedStartDateMillis = Long.MAX_VALUE
+                rangeState.selectedEndDateMillis = Long.MIN_VALUE
+            }
+            DatePicker(state = pickerState)
+            // Absurd epoch values as seeds.
+            rememberDatePickerState(
+                initialSelectedDateMillis = Long.MAX_VALUE,
+                initialDisplayedMonthMillis = Long.MIN_VALUE,
+            )
+            rememberDateRangePickerState(
+                initialStartDateMillis = Long.MAX_VALUE,
+                initialEndDateMillis = Long.MIN_VALUE,
+            )
+            DateField(
+                valueMillis = Long.MAX_VALUE,
+                onValueChange = {},
+                formatValue = { "x" },
+                confirmLabel = "OK",
+            )
+            TimeField(
+                hour = 25,
+                minute = -61,
+                onTimeChange = { _, _ -> },
+                confirmLabel = "OK",
+                placeholder = "time",
+            )
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun text_invalidMaxLines_doNotCrash() {
+        setContent {
+            Text(text = "zero", maxLines = 0)
+            Text(text = "negative", maxLines = -3)
+            Button(text = "ZeroLines", onClick = {}, maxLines = 0)
+            ExpandableText(
+                text = "expandable body copy for line clamping",
+                expandLabel = "More",
+                collapseLabel = "Less",
+                collapsedMaxLines = 0,
+            )
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun textField_negativeMaxLength_rejectsGrowthButAllowsDeletion() {
+        val captured = AtomicReference("abc")
+        setContent {
+            var value by remember { mutableStateOf("abc") }
+            TextField(
+                value = value,
+                onValueChange = {
+                    value = it
+                    captured.set(it)
+                },
+                maxLength = -1,
+            )
+        }
+        // Growth past the (clamped-to-0) cap is rejected...
+        composeRule.onNodeWithText("abc").performTextInput("d")
+        composeRule.waitForIdle()
+        assertEquals("abc", captured.get())
+        // ...but deleting prefilled text is always accepted (no freeze).
+        composeRule.onNodeWithText("abc").performTextClearance()
+        awaitNode("field cleared under negative maxLength") { captured.get().isEmpty() }
+    }
+
+    @Test
+    fun filterChip_plainPill_publishesToggleableState() {
+        setContent {
+            Column {
+                FilterChip(
+                    label = "OnChip",
+                    selected = true,
+                    onClick = {},
+                    showCheckWhenSelected = false,
+                    icon = null,
+                )
+                FilterChip(
+                    label = "OffChip",
+                    selected = false,
+                    onClick = {},
+                    showCheckWhenSelected = false,
+                    icon = null,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        val states = mutableListOf<androidx.compose.ui.state.ToggleableState>()
+        fun collect(node: androidx.compose.ui.semantics.SemanticsNode) {
+            if (node.config.contains(SemanticsProperties.ToggleableState)) {
+                states += node.config[SemanticsProperties.ToggleableState]
+            }
+            node.children.forEach(::collect)
+        }
+        collect(composeRule.onRoot(useUnmergedTree = true).fetchSemanticsNode())
+        assertTrue(
+            "expected On and Off toggleable states, got $states",
+            androidx.compose.ui.state.ToggleableState.On in states &&
+                androidx.compose.ui.state.ToggleableState.Off in states,
+        )
+    }
+
+    @Test
+    fun zoomableImage_infiniteScales_doNotCrash() {
+        setContent {
+            ZoomableImage(
+                model = null,
+                contentDescription = null,
+                maxScale = Float.POSITIVE_INFINITY,
+                doubleTapScale = Float.POSITIVE_INFINITY,
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("zoomable_image")
+            .performTouchInput { doubleClick() }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun skeletonListAndCarouselDots_hugeCounts_renderClamped() {
+        setContent {
+            SkeletonList(itemCount = 100_000, shimmerEnabled = false)
+            CarouselDots(pageCount = 100_000, selectedIndex = 0)
+        }
+        composeRule.waitForIdle()
     }
 
     @Test

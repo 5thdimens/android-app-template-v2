@@ -10,6 +10,9 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    # Bounded: a deadlock regression (one occurred during the Robolectric
+    # migration) must fail in minutes, not burn the 6h platform default.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -28,8 +31,16 @@ jobs:
           restore-keys: robolectric-
       - name: Stage release keystore (tags only)
         if: startsWith(github.ref, 'refs/tags/')
+        # Secrets via env: mapping (never interpolated into the shell
+        # script — a secret containing $(...) would execute).
+        env:
+          TEMPLATE_KEYSTORE_B64: ${{ secrets.TEMPLATE_KEYSTORE_B64 }}
+          TEMPLATE_KEYSTORE_PASSWORD: ${{ secrets.TEMPLATE_KEYSTORE_PASSWORD }}
+          TEMPLATE_KEY_ALIAS: ${{ secrets.TEMPLATE_KEY_ALIAS }}
+          TEMPLATE_KEY_PASSWORD: ${{ secrets.TEMPLATE_KEY_PASSWORD }}
+          TEMPLATE_API_BASE_URL: ${{ secrets.TEMPLATE_API_BASE_URL }}
         run: |
-          echo "${{ secrets.TEMPLATE_KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
+          printf '%s' "$TEMPLATE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
           if [ ! -s "$RUNNER_TEMP/release.jks" ]; then
             echo "::error::TEMPLATE_KEYSTORE_B64 is empty or missing - refusing to verify/build an unsigned release"
             exit 1
@@ -38,10 +49,10 @@ jobs:
           # later assemble step needs into GITHUB_ENV (subsequent steps).
           {
             echo "TEMPLATE_KEYSTORE=$RUNNER_TEMP/release.jks"
-            echo "TEMPLATE_KEYSTORE_PASSWORD=${{ secrets.TEMPLATE_KEYSTORE_PASSWORD }}"
-            echo "TEMPLATE_KEY_ALIAS=${{ secrets.TEMPLATE_KEY_ALIAS }}"
-            echo "TEMPLATE_KEY_PASSWORD=${{ secrets.TEMPLATE_KEY_PASSWORD }}"
-            echo "TEMPLATE_API_BASE_URL=${{ secrets.TEMPLATE_API_BASE_URL }}"
+            echo "TEMPLATE_KEYSTORE_PASSWORD=$TEMPLATE_KEYSTORE_PASSWORD"
+            echo "TEMPLATE_KEY_ALIAS=$TEMPLATE_KEY_ALIAS"
+            echo "TEMPLATE_KEY_PASSWORD=$TEMPLATE_KEY_PASSWORD"
+            echo "TEMPLATE_API_BASE_URL=$TEMPLATE_API_BASE_URL"
           } >> "$GITHUB_ENV"
       - name: Verify release signing + API URL (tags only)
         if: startsWith(github.ref, 'refs/tags/')
@@ -71,9 +82,16 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          # Only Tier C suites remain instrumented (pass 28 Robolectric
-          # migration): ui-kit pixel/visual-parity suites + app journeys.
-          script: ./gradlew :ui-kit:connectedDebugAndroidTest :app:connectedDebugAndroidTest --console=plain
+          # Only Tier C suites remain instrumented (passes 28-29
+          # Robolectric migration): ui-kit dialog screenshot parity,
+          # app journeys, and the FieldSync demo suites. Both journeys
+          # run here (pass 31 fixed the FieldSync journey's root causes:
+          # synced-field adoption polling + IME-dismiss in the harness);
+          # CI's fresh emulator per job satisfies its fresh-boot
+          # precondition.
+          script: |
+            ./gradlew :ui-kit:connectedDebugAndroidTest :feature:fieldsync:connectedDebugAndroidTest --console=plain
+            ./gradlew :app:connectedDebugAndroidTest --console=plain
       - name: Upload connected test reports
         if: failure()
         uses: actions/upload-artifact@v4

@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -772,6 +773,42 @@ class MediaViewModelsTest {
         assertEquals(1, repo.maxActiveCollectors)
         assertEquals(1, repo.activeCollectors)
         assertTrue(!vm.state.first().isLoading)
+    }
+
+    @Test
+    fun home_importSuccessBeforeTerminalFailureProcessed_restartsObservation() = runTest {
+        // Lost-wakeup race: the import coroutine resumes (job still active)
+        // BEFORE the collector processes the flow's terminal Failure. The
+        // awaiting-restart flag must make the collector restart observation
+        // itself; without it the imported photo never appears.
+        val delegate = FakeRepo()
+        var subscriptions = 0
+        val repo = object : MediaRepositoryPort by delegate {
+            override fun observeLibrary(): Flow<AppResult<List<MediaItem>>> = flow {
+                subscriptions++
+                delay(1_000)
+                emit(
+                    Result.Failure(
+                        AppError.System(
+                            code = "ERR_MEDIA_OBSERVE_FAILED",
+                            message = "db down",
+                            subsystem = AppError.Subsystem.MEDIA,
+                        ),
+                    ),
+                )
+                // Terminal: flow completes after the Failure emission.
+            }
+        }
+        val vm = MediaHomeViewModel(ObserveMediaLibraryUseCase(repo), ImportPickedImageUseCase(repo), DefaultNotificationCenter())
+
+        // Import completes during the collector's delay (before Failure).
+        vm.importPicked({ ByteArrayInputStream(byteArrayOf(1, 2, 3)) }, "image/png")
+        advanceUntilIdle()
+
+        // First collector failed terminally post-import -> restarted once;
+        // the restarted collector also fails but must not loop.
+        assertEquals(2, subscriptions)
+        assertTrue(vm.state.first().loadFailed)
     }
 
     @Test

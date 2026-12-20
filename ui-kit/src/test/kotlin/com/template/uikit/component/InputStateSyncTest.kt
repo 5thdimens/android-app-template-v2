@@ -269,10 +269,12 @@ class InputStateSyncTest {
                 Button(text = "Select Flora", onClick = { selected = true })
             }
         }
-        composeRule.onNodeWithText("Flora").assertIsNotSelected()
+        // Checkbox-role chips publish ToggleableState (what TalkBack
+        // reads), not the Selected property.
+        composeRule.onNodeWithText("Flora").assertIsOff()
         composeRule.onNodeWithText("Select Flora").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Flora").assertIsSelected()
+        composeRule.onNodeWithText("Flora").assertIsOn()
         assertTrue(selected)
     }
 

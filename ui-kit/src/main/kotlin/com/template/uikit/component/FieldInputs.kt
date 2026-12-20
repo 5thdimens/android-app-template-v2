@@ -519,11 +519,13 @@ fun OtpField(
     isError: Boolean = false,
     testTag: String? = null,
 ) {
-    require(length > 0) { "OtpField length must be positive" }
+    // Degenerate lengths render no boxes instead of crashing
+    // composition (consistent with sibling count arguments).
+    val safeLength = length.coerceAtLeast(0)
     var focusedIndex by remember { mutableIntStateOf(-1) }
-    val focusRequesters = remember(length) { List(length) { FocusRequester() } }
-    val digits: List<Char?> = remember(value, length) {
-        List(length) { index -> value.getOrNull(index)?.takeIf { it.isDigit() } }
+    val focusRequesters = remember(safeLength) { List(safeLength) { FocusRequester() } }
+    val digits: List<Char?> = remember(value, safeLength) {
+        List(safeLength) { index -> value.getOrNull(index)?.takeIf { it.isDigit() } }
     }
 
     fun emit(next: List<Char?>) {
@@ -544,13 +546,13 @@ fun OtpField(
             horizontalArrangement = Arrangement.spacedBy(Theme.spacing.sm),
             modifier = chain,
         ) {
-            for (index in 0 until length) {
+            for (index in 0 until safeLength) {
                 OtpBox(
                     digit = digits[index],
                     focused = focusedIndex == index,
                     isError = isError,
                     enabled = enabled,
-                    isLast = index == length - 1,
+                    isLast = index == safeLength - 1,
                     focusRequester = focusRequesters[index],
                     onFocusChange = { focused ->
                         focusedIndex = if (focused) index else if (focusedIndex == index) -1 else focusedIndex
@@ -569,18 +571,18 @@ fun OtpField(
                             // of keeping only the last digit in this box.
                             var pos = index
                             for (ch in typed) {
-                                if (pos >= length) break
+                                if (pos >= safeLength) break
                                 next[pos] = ch
                                 pos++
                             }
                             emit(next)
-                            focusRequesters[(pos.coerceAtMost(length - 1))].requestFocus()
+                            focusRequesters[(pos.coerceAtMost(safeLength - 1))].requestFocus()
                         } else {
                             val digit = typed.lastOrNull()
                             next[index] = digit
                             emit(next)
                             val target = if (digit != null) index + 1 else index - 1
-                            if (digit != null && target in 0 until length) {
+                            if (digit != null && target in 0 until safeLength) {
                                 focusRequesters[target].requestFocus()
                             }
                         }
@@ -589,7 +591,7 @@ fun OtpField(
                         if (index > 0) focusRequesters[index - 1].requestFocus()
                     },
                     onAdvance = {
-                        if (index + 1 < length) focusRequesters[index + 1].requestFocus()
+                        if (index + 1 < safeLength) focusRequesters[index + 1].requestFocus()
                     },
                     modifier = Modifier.weight(1f),
                 )
@@ -654,6 +656,32 @@ private fun OtpBox(
                     ""
                 }
                 onChange.value(inserted)
+                // Poll for adoption instead of a single frame (same
+                // rejection-resync as rememberSyncedTextFieldState): if
+                // the authoritative digit still differs after the window
+                // — rejected edit, or an adopted value identical to the
+                // previous one (same-digit retype, where
+                // LaunchedEffect(digit) never re-runs) — reset the box
+                // text instead of leaving diverged text that the next
+                // backspace would misread.
+                var startNanos = -1L
+                while (true) {
+                    val frameNanos = withFrameNanos { it }
+                    if (startNanos < 0L) startNanos = frameNanos
+                    if (textFieldState.text.toString() != newText) break
+                    if (newText == (currentDigit?.toString() ?: "")) break
+                    if (frameNanos - startNanos >= 1_000_000_000L) break
+                }
+                val adoptWant = currentDigit?.toString() ?: ""
+                if (!syncingExternal &&
+                    textFieldState.text.toString() == newText &&
+                    newText != adoptWant
+                ) {
+                    syncingExternal = true
+                    textFieldState.setTextAndPlaceCursorAtEnd(adoptWant)
+                    withFrameNanos {}
+                    syncingExternal = false
+                }
             }
     }
     FieldShell(

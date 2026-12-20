@@ -2955,3 +2955,440 @@ the only same-name class, `BreezeVisualParityTest`, was the disjoint
 split, renamed device-side to `BreezeDialogParityDeviceTest` so
 JVM/device reports cannot be misread as a test running twice
 (re-verified: 8 JVM + 7 device green post-rename).
+
+## Thirtieth-pass audit — Dec 20, 2026 (post-commit review fixes)
+
+Independent review of the pass-24..29 commit (`5bc725e`): no P1;
+6 P2 + 15 P3, all fixed this pass:
+
+- **Refresh dispatcher starvation (P2)**: `withoutAuthenticator()`
+  now gets its OWN OkHttp `Dispatcher` (was shared via `newBuilder()` —
+  ≥5 concurrent same-host 401s occupied every per-host slot while the
+  refresh queued behind its own mutex holders, deadlocking to the 45s
+  bound). Also strips `AuthInterceptor`: the refresh no longer carries
+  the just-rejected bearer (a backend bearer filter on that route
+  would 401 the refresh and wipe a valid session via clearTokens).
+- **Explicit-credential contract (P2/P3)**: `AuthInterceptor` stamps
+  requests it attaches (`BearerStamp` request tag);
+  `TokenAuthenticator` surfaces 401 untouched for unstamped explicit
+  headers instead of swapping in the stored token. Direct-authenticator
+  tests stamp their crafted requests (preserving one-shot/wedged-refresh
+  intent); the lowercase-bearer end-to-end test became the explicit-
+  contract assert.
+- **Download IO confinement (P2)**: `RemoteFileRepository.download`
+  runs on an injected IO dispatcher — its `@Streaming` error path does
+  a bounded blocking fill that previously ran on the caller's thread.
+- **OTP corruption (P2)**: retyping the same digit (or any rejected
+  edit) left diverged text in the box because emitted-value equality
+  meant `LaunchedEffect(digit)` never re-ran; the next backspace then
+  cleared the authoritative digit. OtpBox now rejection-resyncs after
+  one frame, mirroring `rememberSyncedTextFieldState`. `length<=0`
+  renders no boxes instead of `require()`-crashing.
+- **Release gate (P2/P3)**: `bundleRelease` now also depends on
+  `verifyReleaseSigning` (was APK-only — the AAB Play requires was
+  ungated; proven failing without URL env). Blank env vars no longer
+  shadow `key.properties`; `versionCode` = run_number*100 +
+  run_attempt (re-runs no longer collide).
+- **Dead back-press guards (P2)**: NotificationHost and AuditFixes
+  permission-dialog tests dispatched on the *activity* dispatcher,
+  which never reaches DialogWrapper's callback (registered on the
+  dialog's own ComponentDialog dispatcher — bytecode-verified). Both
+  now dispatch a real KEYCODE_BACK to the dialog window's decor view.
+  Mutation-verified: flipping production `dismissOnBackPress=true`
+  fails the NotificationHost test. Host BackHandler expectation
+  corrected to "must NOT receive" (focused dialog consumes).
+- **Smaller guards**: Slider sanitize falls back to `0f..1f` at float
+  extremes; `Image(maxDimensionPx<=0)` treated as no cap (Coil crash);
+  ZoomableImage resets pan offset when the cap clamps scale;
+  SearchBar adoption grace polls for 1s instead of a single 150ms
+  deadline (slow async parents no longer force-collapsed/remounted);
+  session-token cache no longer latches `loaded=true` after a timed-out
+  load (next read retries disk).
+- **PiiScrubber bypasses**: `Authorization=Basic …` map shape, `pass=`/
+  `passphrase` keys, quoted `Bearer "…"`, and space-separated labeled
+  geo pairs now masked (comma forms still handled by GEO_COORDS with
+  labels preserved); regression tests added.
+- **Test-harness honesty**: location granted test now seeds a fix via
+  shadow `setLastKnownLocation`/`simulateLocation` and pumps the paused
+  main looper while `current()` runs on IO (success path actually
+  delivered; previously masked as timeout); mid-stream test skips via
+  JUnit assumption instead of passing vacuously. FieldSync journey
+  sign-in restored to a real touch click (device).
+- **CI/build hygiene**: `verify` job `timeout-minutes: 30`; secrets
+  passed via step `env:` (no shell interpolation); connected job adds
+  `:feature:fieldsync` suites (previously run by nothing) and runs
+  MediaJourney only in `:app` (FieldSync journey excluded — documented
+  flake on this emulator, now failing at its later search-wait step
+  after sign-in touch-click works); `verifyModuleDag` include parsing
+  captures every quoted module in multi-arg/multi-line calls;
+  misleading empty `settings-gradle.lockfile` deleted + gitignored
+  (root/settings plugin classpaths pinned by exact versions; module
+  lockfiles unchanged in coverage).
+
+Verification: **JVM 696/696** (forced, XML-counted; +1 scrubber
+regression test); gates + lint clean; `bundleRelease` gate proven both
+ways; back-press mutation check proven; **API 36 connected: dialog
+parity 7/7, MediaJourney green**, FieldSync journey fails at its
+known later search-wait flake (excluded module; sign-in touch click
+verified by progression past sign-in/download).
+
+## Thirty-first-pass audit — Dec 20, 2026 (FieldSync journey flake fixed)
+
+The last remaining red test (FieldSync journey search waits on
+API 36) diagnosed with semantics dumps on-device; two root causes,
+both generic:
+
+- **Synced text-field adapter one-frame adoption window**
+  (`TextField.kt`, `OtpBox`): after forwarding an edit the adapter
+  resynced if the parent hadn't adopted within ONE frame. Under
+  emulator load an async VM parent (StateFlow) legitimately needs
+  several frames, so legitimate search edits were reverted
+  intermittently in both directions (type and clear). Both collectors
+  now poll for adoption bounded by 1s of frame time (synchronous
+  parents still break on frame 1; rejecting parents pay the bound
+  before resync) — same pattern as the SearchBar grace fix.
+- **IME-open LazyColumn viewport** (harness): with the keyboard open
+  the viewport above it was too short to compose the first result
+  card at all (dump proof: count text "1 submissions", zero card
+  nodes in tree). The journey now dismisses the IME after typing and
+  after clearing, as a user reading results would. Sign-in step also
+  waits (bounded) for the button to be displayed instead of racing
+  IME inset settling, and the journey requires a fresh emulator boot
+  per run (stale IME/window state accumulates across runs on one
+  boot — CI's fresh emulator satisfies this).
+
+Verification: `:ui-kit` JVM 204/204 (adapter consumers incl.
+InputStateSync/FormInputs/AuditFixes); journey **passes 2/2
+fresh-boot cycles on `light_api36`** (previously failing ~every run);
+re-included ungated in CI `:app` connected step. Demo production
+code untouched — both fixes are in `:ui-kit` production (adapter)
+and the `:app` test harness.
+
+## Thirty-second-pass audit — Dec 20, 2026 (per-module edge sweep, segment 1)
+
+Resource-aware sweep (stale daemons/emulators cleared first; modules
+run sequentially): `:core:foundation`, `:core:clipboard`,
+`:core:notifications`, `:core:permissions`, `:core:telemetry`,
+`:domain`, ui-kit `Carousel`/`Pagination`/`Display`/`Skeleton`/
+`Navigation`/`Snackbar`.
+
+- **No bugs**: foundation Result/AppError/Dispatchers/Clock/Logger;
+  clipboard containment (incl. clip-replacement race between
+  itemCount and getItemAt — caught); notification center exactly-once
+  completion, overflow, cancellation removal, model validation
+  (empty/duplicate actions contained by the center); permissions
+  observe/check/record mutex serialization, seeded flows, close
+  semantics; domain use cases (typed failures, CE propagation, sacred
+  prune, bounded prefs read); Pagination/Stepper/Badge numeric edges
+  (all coerced or text-based); Rotation write path in `LogSink`.
+- **Fixed — `HorizontalPager`/`VerticalPager` negative pageCount
+  crash**: foundation pager throws `IllegalArgumentException: size
+  should be >= 0` for negative counts (probed on Robolectric; 0,
+  out-of-range initialPage, and out-of-range scrolls were already
+  coerced by foundation). `rememberPagerState` now coerces the count
+  lambda `coerceAtLeast(0)` at the wrapper seam. Regression tests in
+  `AuditFixesAndGapsTest` (zero/negative horizontal+vertical,
+  initialPage coercion to last page, scroll settling in range) plus
+  guards for `MaxWidthContainer(negative)` and empty `Stepper`.
+- **Fixed — `RotatingFileSink` unbounded writer queue**: the single
+  writer thread used an unbounded `LinkedBlockingQueue`; a logging
+  storm grew memory without bound (in-memory sink was capped, file
+  queue wasn't). Now a bounded `ArrayBlockingQueue(8192)` with abort
+  policy — `emit()` already swallows rejections, so storms drop
+  entries instead of OOMing. (Capacity sized above the drain-after-
+  shutdown test's 2,000-entry burst, which now passes.)
+
+Verification: foundation 10/10, notifications+clipboard 30/30,
+telemetry 42/42, domain 59/59, `:ui-kit` 211/211 (incl. 7 new
+regressions); lint clean on changed modules. Sweep continues next
+segment (`:core:files`, `:core:persistence`, `:core:remote`,
+`:core:camera`, `:core:location`, `:core:network`, `:data`,
+`:feature:media`, `:feature:settings`, remaining ui-kit families,
+`:app`).
+
+## Thirty-third-pass audit — Dec 20, 2026 (per-module edge sweep, segment 2)
+
+Resource-aware continuation (daemons stopped first, 9.1 GiB free):
+`:core:files`, `:core:persistence`, `:core:camera` (arbiter),
+`:core:location` (one-shot lifecycle), `:core:network`, `:data`
+(sweep/delete), `:feature:settings`, `:feature:media`, ui-kit
+`Pagination`/`Display`/`Navigation`/`Snackbar` spot-checks.
+
+- **No bugs found**: `AppFileStore` (canonical confinement, cancel-safe
+  copies with close hooks, structural JPEG validation, durability
+  sync; `exists()` throwing is the designed "indeterminate" signal
+  its single caller already guards — catching-to-false would break
+  that distinction); sibling persistence stores (no latch pattern —
+  retry-with-backoff flows, bounded writes); `CameraBindArbiter`
+  (CAS busy, atomic close-vs-publish under reentrant lock);
+  location one-shot (CancellationSignal + exactly-once legacy
+  completion); network callbackFlow (`awaitClose` unregister +
+  generation gate); `MediaRepositoryImpl` sweep/delete (guarded
+  exists, NonCancellable cleanups, corrupt-row file ownership);
+  Settings/Camera ViewModel restart/backoff and capture guards;
+  Pagination/Stepper/Badge have no unguarded numeric paths.
+- Suites: files 33/33, network+camera+location 82/82, data+features
+  116/116.
+
+Segment 3 (next): remaining ui-kit families deep-read (Card, States,
+Dialog, Scaffold, Chip), `:app` deep-read, full forced JVM run,
+API 37 connected re-run (deferred since pass 26).
+
+## Thirty-fourth-pass audit — Dec 20, 2026 (per-module edge sweep, segment 3)
+
+Resource-aware continuation (daemons stopped, RAM checked before
+every run): ui-kit `Card`/`States`/`Dialog`/`Scaffold`/`Chip` deep
+reads, `:app` (`MainActivity`, `TemplateApplication`), full forced
+JVM run, API 37 connected re-run.
+
+- **No bugs** in Card (enabled honored on all paths, Surface/Badge
+  delegation), States (LoadingOverlay frame-clock exit wait,
+  progress sanitization downstream, empty/error states), Dialog
+  (per-window backdrop apply/restore best-effort, dismiss flags
+  forwarded), Scaffold (insets pinned by device-measured design),
+  Chip (48dp targets), MainActivity (full-route equality guards,
+  root-pop protection, theme resolution).
+- **Fixed — uncaught-handler delegation could be blocked by a
+  throwing sink**: `TemplateApplication`'s trap now wraps telemetry
+  logging and `fileSink.flush()` so delegation to the previous
+  handler / process termination always runs.
+- **Probed safe** (regression tests added to `AuditFixesAndGapsTest`):
+  `Surface(shadowElevation = -4.dp)`, `MaxWidthContainer(maxWidth <
+  0.dp)`, empty `Stepper` — all degrade without crashing.
+- **API 37 connected re-run (deferred since pass 26)**: dialog parity
+  7/7 + FieldSync demo suites 5/5 on first boot; `:app` journeys
+  initially ran **0 tests silently** — stale `com.template.app` on
+  the AVD signed with an old key (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`
+  → AGP installed nothing, still BUILD SUCCESSFUL). After uninstalling
+  the stale package: journeys failed sign-in-display on the reused
+  boot (same per-boot IME accumulation as pass 31), then **2/2 green
+  on a fresh boot**. Total API 37 residue: 14/14 across fresh boots.
+  Lesson recorded: verify test COUNTS from XMLs after every device
+  run — a "successful" connected build can have run zero tests.
+
+Verification: **JVM 704/704** (forced, XML-counted; +8 segment-2/3
+regressions over pass-30's 696); gates + lint clean; API 36 residue
+unchanged (dialogs 7/7, MediaJourney green); API 37 residue 14/14.
+
+## Thirty-fifth-pass audit — Dec 20, 2026 (per-module edge sweep, segment 3 — complete)
+
+Remaining families deep-read in full (`Chip`, `Display`, `Navigation`,
+`Snackbar`, `Card` tail, `Dialog` confirm/backdrop sections,
+`TemplateApplication`, `MainActivity`) and probed numerically:
+
+- **Fixed — `RatingBar` NaN crash**: `Float.coerceIn` passes NaN
+  through untouched and `roundToInt()` throws on NaN. Sanitized to
+  `0f` before coercion (same degradation as the sliders).
+- **Fixed — `Tabs` out-of-range `selectedIndex` crash**: Material's
+  indicator indexes `tabs[selectedTabIndex]` (verified:
+  `IndexOutOfBoundsException` for both -1 and size+3). Wrapper now
+  coerces into `tabs.indices` (empty tabs keep literal 0, which the
+  foundation tolerates) for both the row and per-tab selected flags.
+- **Behavioral test for the pass-34 handler hardening**:
+  `createUncaughtExceptionTrap` extracted from
+  `TemplateApplication.onCreate` (wiring unchanged, injectable
+  termination for the no-previous-handler path) +
+  `UncaughtExceptionTrapTest` (4 tests: happy-path delegation,
+  throwing logger still flushes+delegates, throwing breadcrumb/flush
+  still delegate, no-previous still terminates under throwing
+  telemetry).
+- **Probed safe** (regression tests in `AuditFixesAndGapsTest`):
+  empty tabs, empty/blank `Avatar` name ("?" fallback), negative
+  avatar size, `RatingBar` negative/Inf/maxStars=0,
+  `MetricTile(NaN progress)` (downstream sanitization), Snackbar
+  empty message + mutex severity pinning, NavigationBar/Rail
+  out-of-range selection (no match = unselected, by construction).
+- **Sound as-is**: Chip (pure delegation, custom pill 48dp +
+  Role.Checkbox), Display (initials/overflow/rating guards),
+  Navigation (drawer/tabs delegation, guarded drawer-item clicks),
+  Snackbar (mutex-pinned severity, finally-reset), Dialog
+  (per-window backdrop apply/restore, flags forwarded), Card
+  (enabled on all paths), MainActivity (route guards, theme
+  resolution with registry-completeness test).
+
+Verification (consolidated): **JVM 715/715** forced `--no-build-cache`,
+XML-counted (704 + 7 ui-kit probes + 4 trap tests); gates + full
+`lintDebug` clean; daemons stopped and RAM verified ≥7 GiB available
+before every run. The per-module sweep is now complete across all
+18 modules; remaining known items are the decided deferrals
+(corrupt-DB policy, real backend/pins, keystore replacement,
+API 37 re-verification each release).
+
+## Thirty-sixth-pass audit — Dec 20, 2026 (corrupt-DB policy resolved; big-file deep reads)
+
+- **Corrupt-DB policy RESOLVED (deferred since pass 8)**: empirical
+  finding — the platform SQLite open path DELETES a corrupt database
+  file and recreates it empty (garbage in, valid empty DB out,
+  Robolectric/native-verified), so a recreated DB + the orphan sweep
+  would silently delete the whole media library. Policy now:
+  (1) `MediaDatabase.create` validates the SQLite header before Room
+  opens anything and logs a loud ERROR on mismatch (no throw — a
+  throwing DI singleton would crash-loop startup), recording
+  `recreatedAfterCorruption` on the instance; (2) the repository
+  sweep refuses orphan deletion when that flag is set, with a
+  mass-orphan backstop (empty rows + >1 live files) for DB loss
+  without header corruption — legit single-stray cleanup against a
+  healthy empty DB still works and self-heals once rows exist.
+  Mid-file corruption (valid header) throws at query time → typed
+  `ERR_MEDIA_OBSERVE_FAILED` after retries. Regression tests:
+  persistence header-guard loud-log + file-preservation (x2), data
+  corrupt-DB file preservation, sweep-guard refuse-then-heal. (The
+  full-suite run caught a real hole in the first guard draft —
+  single-file library recreated empty was swept; the flag-based
+  guard closes it deterministically.)
+- **Deep-read personally this segment** (full files, not spot-checks):
+  `MediaRepositoryImpl` (observe/register/import/delete/prune/sweep —
+  cancellation-transaction protocol verified sound),
+  `AndroidLocationPort` (one-shot race + legacy exactly-once
+  completion, emission gate, provider rotation controller),
+  `AndroidCameraController` + `CameraBindArbiter` (close-vs-publish
+  atomicity, executor replacement vs close lock ordering, identity-
+  aware bind-if-needed). No bugs found in the three; their suites
+  green throughout.
+- **Behavioral test for pass-34 handler hardening**:
+  `createUncaughtExceptionTrap` extracted in `TemplateApplication`
+  (wiring unchanged) + `UncaughtExceptionTrapTest` (4 tests:
+  happy-path delegation+flush, throwing logger still
+  flushes/delegates, throwing breadcrumb/flush still delegate,
+  no-previous still terminates).
+- **Full reads completed**: `Chip` (pure delegation), `Display`
+  (initials/overflow/rating guards), `Navigation` (bar/rail/drawer/
+  tabs delegation, guarded drawer clicks), `Snackbar` (mutex-pinned
+  severity, finally-reset), `Card` tail (`ListItem` delegation).
+
+Verification: **JVM 719/719** forced, XML-counted (704 + 15: tabs/
+avatar/rating/metric probes 7, trap 4, corruption suite 4);
+gates + full `lintDebug` clean; daemons stopped, RAM checked
+before every run (≥6.8 GiB available baseline). Remaining deferrals
+are the decided ones only (real backend/pins, keystore replacement,
+per-release API 37 re-verification).
+
+## Thirty-seventh-pass audit — Dec 20, 2026 (per-module edge sweep, segment 4 — complete)
+
+Last unread sections deep-read in full (`Dialog` hero/variant +
+backdrop sections, `FieldInputs` head/launchers/`ColorField`/
+`TagInput`/`NumericStepper`/`OtpBox` tail, `Progress`,
+`Selection` head+remainder, `PermissionDialog`, `Card` list-item
+tail) and numeric/state inputs probed:
+
+- **Fixed — `RatingBar` NaN crash** (segment 3, recorded there) and
+  **`Tabs` out-of-range selectedIndex crash** (`IndexOutOfBounds`
+  from Material's indicator node; wrapper coerces into
+  `tabs.indices`, tabs selected-flag uses the coerced index).
+- **Handler behavioral test**: `createUncaughtExceptionTrap`
+  extracted from `TemplateApplication` (injectable termination) +
+  4 tests proving delegation/flush survive throwing sinks — the
+  pass-34 hardening now has executable evidence, not just compiles.
+- **Probed safe**: slider/range extremes (`MAX..MAX`, `Inf..Inf`,
+  NaN values, inverted ranges, negative steps — sanitize fallback
+  verified empirically), `Avatar` empty name (→ "?") and negative
+  size, `RatingBar` NaN/negative/Inf/`maxStars=0`, `MetricTile`
+  NaN progress, empty `Tabs`, empty `Stepper`, negative
+  `MaxWidthContainer` width. All are regressions in
+  `AuditFixesAndGapsTest`.
+- **Sound as read**: Progress sanitizers (NaN→indeterminate,
+  clamp; Inf clamps), PermissionDialog flag forwarding, Dialog hero
+  resource mapping + per-window backdrop apply/restore, FormField/
+  Dropzone/PillAction chrome, ImageField/FileField launch-guard
+  release on result/cancel/error, TagInput submit/clear semantics,
+  NumericStepper clamped arithmetic (no overflow at Int extremes),
+  Selection drag-end resync + RangeSlider ordering, Snackbar
+  mutex-pinned severity.
+
+Verification: **JVM 720/720** forced, XML-counted; gates + full
+`lintDebug` clean; RAM ≥7.6 GiB checked before the run, daemons
+stopped after. With passes 32–35 this completes the per-module
+sweep: every module and ui-kit family has had a full source read,
+edge probes where numeric/state inputs exist, and green suites.
+Remaining items are the decided deferrals only (real backend/pins,
+keystore replacement, per-release API 37 re-verification).
+
+## Thirty-eighth-pass audit — Dec 20, 2026 (independent subagent bug hunts + personal verification)
+
+Three read-only subagent hunts (core / ui-kit / data+feature+app)
+produced ranked candidates; every candidate was personally verified
+against source (and, for crash claims, by failing probes first)
+before fixing. FieldSync demo production code remained excluded.
+
+Confirmed and fixed:
+
+- **ui-kit crashes**: `rememberDatePickerState` extreme epoch-millis
+  seeds (`ArithmeticException: long overflow` in Material's calendar
+  model) and inverted/oversized `yearRange` (negative LazyRow count)
+  — ranges sanitize to a 1..9999 window (empty → default) and every
+  millis seed/setter clamps into it. Public `Text(maxLines <= 0)`
+  (and `Button` through it) threw IAE — coerced at the funnel.
+  `TextField(maxLength < 0)` froze the field (deletions rejected too)
+  — cap clamps to 0, deletions always accepted, counter clamps.
+- **ui-kit semantics/visual**: plain-pill `FilterChip` published
+  `selected` with `Role.Checkbox`, so TalkBack always announced
+  "not checked" — now `toggleable` (ToggleableState); existing
+  semantics test updated to assertIsOff/On. `ZoomableImage` +Inf
+  maxScale reached `graphicsLayer` — finite cap (100). `SkeletonBox`
+  unbounded-width guard never fired (`Int.MAX_VALUE.toFloat()` is
+  finite) — sentinel now checked in Int space. `SkeletonList` /
+  `CarouselDots` eager `repeat(unbounded)` clamped to 100.
+- **telemetry** (caller-thread safety): `PiiScrubber` got a 4096-char
+  input bound (separator cut + trailing-token drop + marker) —
+  adversarial long tokens made EMAIL/CREDENTIAL patterns quadratic
+  on the caller's thread; `InMemoryLogSink`/`BreadcrumbBuffer`
+  retention is now entry-count AND total-size budgeted;
+  `formatBounded` skips the full byte copy for oversized entries.
+- **persistence**: blank refresh token overwrote the stored valid
+  one in `SessionTokenDataSource.saveTokens` — blank now means
+  "no rotation" (like null). Preferences `editBounded` reported
+  Failure for writes that landed after the timeout — a 2 s
+  key-wise late-commit verification window now reconciles
+  (resilience-test collection counts +1 for the verification
+  pre-read; fake store gained a late-commit actor emulation).
+- **notifications/files/camera**: notification callbacks throwing
+  `Error` escaped `runCallback` and stranded the waiter — now
+  contained like Exceptions. `AppFileStore.exists()` could throw
+  (storage-init/canonical IO) from a plain Boolean API — degrades
+  to false. Camera capture-timeout: `shutdownNow()` discarded the
+  executor-queued temp delete — a daemon now drains the abandoned
+  executor, then deletes.
+- **network/location**: callback bursts could `trySend`-drop the
+  final state update past the emission gates (64-slot internal
+  channel) — both flows now buffer downstream `UNLIMITED`.
+- **permissions**: `commit=false` on the requested-before flag was
+  silently discarded — failed commits fall back to async `apply()`
+  of the same editor snapshot.
+- **data/media**: corrupt-DB sweep refusal re-ran both sweep phases
+  (IO + ERROR log) on EVERY collection for the process's life —
+  refusal is now a completed sweep (healing remains
+  restart-based, as the existing test already modelled).
+  `MediaHomeViewModel` import-success lost-wakeup race (import
+  resumes before the collector processes the terminal Failure) —
+  awaiting-restart flag closes both orderings. Home grid stayed
+  clickable during import, racing prune against the open Detail —
+  frozen like Take/Pick.
+- **remote**: `RemoteFileRepository.failure()` — a throwing
+  `body.close()` masked the typed HTTP failure, and the fill
+  blocked unboundedly on trickling error bodies — close is
+  contained, fill is deadline-bounded byte-at-a-time.
+  `RefreshingAccessTokenPort` — store throws (read/clear/save)
+  escaped the documented return-null contract — each is contained.
+  Crash trap: breadcrumb shared the error-log's try block —
+  independently contained now (test asserts breadcrumb survives).
+- **app**: cold-start theme flash (first frames always SYSTEM) —
+  bounded 1.5 s synchronous first read in `onCreate` seeds the
+  composition; timeout falls back to defaults.
+
+Accepted (documented at site): `SnackbarHostState.show` queueing
+is unbounded by design — queue policy is the caller's (the
+`:core:notifications` driver queue feeding it is bounded);
+file-writer queue stays 8192 with the new per-entry scrub cap
+bounding queued retention.
+
+Verification: **JVM 737/737** forced `--no-build-cache`,
+XML-counted (720 + 17: date/text/maxLength/filterChip/zoom/skeleton
+probes 6, blank-refresh + late-commit 2, refresh-port 3 + remote
+close 1, telemetry 3, notification-Error 1, home-race 1); gates +
+full `lintDebug` clean; daemons stopped and RAM checked (≥7.3 GiB
+available) before every run this pass. Device residue re-verified
+on a fresh `light_api36` boot: `:app` journeys 2/2 (incl. the new
+MainActivity first-frame read) + `:ui-kit` dialog parity 7/7,
+XML-counted. Standing test policy
+reaffirmed mid-pass: Robolectric default / UiAutomation device
+harness / plain JUnit only for framework-free logic.

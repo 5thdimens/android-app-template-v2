@@ -45,6 +45,16 @@ class MediaHomeViewModel(
     /** Synchronous in-flight guard (mirrors the other VMs): avoids relying on launch synchronicity. */
     private var importInFlight = false
 
+    /**
+     * Set by a successful import, cleared when observation (re)starts or
+     * emits Success. Closes the lost-wakeup race: if the import coroutine
+     * resumes BEFORE the collector processes the flow's terminal Failure
+     * (job still active, so the isActive check passes), the collector's
+     * Failure branch sees this flag and restarts observation itself —
+     * either resumption order now converges on a live collector.
+     */
+    private var importAwaitingRestart = false
+
     init {
         startObserving()
     }
@@ -67,9 +77,13 @@ class MediaHomeViewModel(
                 when (val result = importPickedImage(openStream, mimeType)) {
                     is Result.Success -> {
                         _state.update { it.copy(isImporting = false) }
-                        // If observation terminated after a load failure, a
-                        // successful import must restart it — otherwise the
-                        // new item never appears until manual retry.
+                        // If observation terminated (or is about to, via a
+                        // terminal Failure still in flight in the collector)
+                        // after a load failure, a successful import must
+                        // restart it — otherwise the new item never appears
+                        // until manual retry. The flag covers the
+                        // not-yet-processed-Failure ordering (see field doc).
+                        importAwaitingRestart = true
                         if (observeJob?.isActive != true) startObserving()
                     }
                     is Result.Failure -> {
@@ -87,6 +101,7 @@ class MediaHomeViewModel(
     }
 
     private fun startObserving() {
+        importAwaitingRestart = false
         val previous = observeJob
         // Cancel synchronously BEFORE launch, join inside (see CameraVM):
         // requesting the cancel from within the new job lets rapid retries
@@ -97,11 +112,20 @@ class MediaHomeViewModel(
             try {
                 observeLibrary().collect { result ->
                     when (result) {
-                        is Result.Success -> _state.update {
-                            it.copy(isLoading = false, items = result.value, loadFailed = false)
+                        is Result.Success -> {
+                            importAwaitingRestart = false
+                            _state.update {
+                                it.copy(isLoading = false, items = result.value, loadFailed = false)
+                            }
                         }
-                        is Result.Failure -> _state.update {
-                            it.copy(isLoading = false, loadFailed = true)
+                        is Result.Failure -> {
+                            _state.update {
+                                it.copy(isLoading = false, loadFailed = true)
+                            }
+                            // Terminal failure (the flow completes after
+                            // this emission): if an import succeeded while
+                            // this Failure was in flight, restart now.
+                            if (importAwaitingRestart) startObserving()
                         }
                     }
                 }
@@ -112,6 +136,7 @@ class MediaHomeViewModel(
                 // retryable load failure, not kill the collector silently
                 // with the UI stuck in loading.
                 _state.update { it.copy(isLoading = false, loadFailed = true) }
+                if (importAwaitingRestart) startObserving()
             }
         }
     }

@@ -346,10 +346,14 @@ fun Tabs(
     modifier: Modifier = Modifier,
     variant: TabsVariant = TabsVariant.PRIMARY,
 ) {
+    // Material TabRow indexes tabs[selectedTabIndex] for the indicator
+    // and crashes out-of-range: clamp at the wrapper seam (empty tabs
+    // keep the literal 0 the foundation tolerates).
+    val safeSelected = if (tabs.isEmpty()) 0 else selectedIndex.coerceIn(tabs.indices)
     val tabContent: @Composable () -> Unit = {
         tabs.forEachIndexed { index, item ->
             Tab(
-                selected = index == selectedIndex,
+                selected = index == safeSelected,
                 onClick = { onSelect(index) },
                 enabled = item.enabled,
                 text = { Text(text = item.label, role = null) },
@@ -361,22 +365,22 @@ fun Tabs(
     }
     when (variant) {
         TabsVariant.PRIMARY -> PrimaryTabRow(
-            selectedTabIndex = selectedIndex,
+            selectedTabIndex = safeSelected,
             modifier = modifier,
         ) { tabContent() }
 
         TabsVariant.SECONDARY -> SecondaryTabRow(
-            selectedTabIndex = selectedIndex,
+            selectedTabIndex = safeSelected,
             modifier = modifier,
         ) { tabContent() }
 
         TabsVariant.SCROLLABLE_PRIMARY -> PrimaryScrollableTabRow(
-            selectedTabIndex = selectedIndex,
+            selectedTabIndex = safeSelected,
             modifier = modifier,
         ) { tabContent() }
 
         TabsVariant.SCROLLABLE_SECONDARY -> SecondaryScrollableTabRow(
-            selectedTabIndex = selectedIndex,
+            selectedTabIndex = safeSelected,
             modifier = modifier,
         ) { tabContent() }
     }

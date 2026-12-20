@@ -181,9 +181,16 @@ fun SearchField(
     }
 }
 
-/** Grace window for an async parent to adopt an expansion change before
- * the sync helper treats it as rejected and forces the bar back. */
-private const val ADOPTION_GRACE_MS = 150L
+/**
+ * Total grace window for an async parent to adopt an expansion change
+ * before the sync helper treats it as rejected and forces the bar
+ * back. Polled (see the collector below): a slow-but-adopting parent
+ * must not be force-collapsed at an arbitrary early deadline and then
+ * remounted when its adoption lands; a rejecting parent pays one
+ * second of visible expansion before the authoritative collapse.
+ */
+private const val ADOPTION_GRACE_MS = 1_000L
+private const val ADOPTION_POLL_MS = 50L
 
 /**
  * Shared two-way sync between the external `active` contract and the
@@ -232,7 +239,18 @@ internal fun rememberSyncedSearchBarState(
                 // the CURRENT bar value, not the captured one.
                 withFrameNanos {}
                 withFrameNanos {}
-                delay(ADOPTION_GRACE_MS)
+                // Poll for adoption instead of one fixed deadline: exits
+                // early when the parent adopts (or the bar settles at the
+                // authoritative state), so slow async parents are not
+                // force-collapsed and remounted mid-adoption.
+                var waitedMs = 0L
+                while (waitedMs < ADOPTION_GRACE_MS) {
+                    delay(ADOPTION_POLL_MS)
+                    waitedMs += ADOPTION_POLL_MS
+                    val polledExpanded =
+                        searchBarState.currentValue == SearchBarValue.Expanded
+                    if (polledExpanded == (currentActive && currentEnabled)) break
+                }
                 val nowExpanded = searchBarState.currentValue == SearchBarValue.Expanded
                 val shouldExpand = currentActive && currentEnabled
                 if (nowExpanded != shouldExpand) {

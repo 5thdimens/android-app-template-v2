@@ -53,6 +53,10 @@ import com.template.feature.settings.SettingsScreen
 import com.template.app.theme.AppThemeDefinitions
 import com.template.uikit.component.Text
 import com.template.uikit.theme.Theme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
@@ -84,6 +88,15 @@ class MainActivity : ComponentActivity(), KoinComponent {
          * the production entry point is unchanged (FieldSync).
          */
         const val EXTRA_START_AT_MEDIA = "com.template.app.START_AT_MEDIA"
+
+        /**
+         * Bound for the synchronous first-frame preferences read in
+         * [onCreate]: long enough for a warm DataStore read on slow
+         * storage, short enough to stay well clear of ANR territory on a
+         * wedged store (falls back to defaults — the flow still delivers
+         * the persisted values right after).
+         */
+        const val INITIAL_PREFS_TIMEOUT_MS = 1_500L
     }
 
     // App-wide notification queue + platform toast presenter + logger,
@@ -97,11 +110,20 @@ class MainActivity : ComponentActivity(), KoinComponent {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Load persisted theme preferences BEFORE the first frame
+        // (bounded): collecting with a defaults initialValue flashed the
+        // SYSTEM theme + wrong bar-icon contrast on every cold start for
+        // forced LIGHT/DARK users until DataStore's first emission landed.
+        val initialPreferences = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(INITIAL_PREFS_TIMEOUT_MS) {
+                userPreferences.preferences.first()
+            }
+        } ?: UserPreferences()
         setContent {
             // Persisted theme preference (Settings) drives the shell theme;
             // SYSTEM follows the platform setting exactly as before.
             val preferences by userPreferences.preferences.collectAsStateWithLifecycle(
-                initialValue = UserPreferences(),
+                initialValue = initialPreferences,
             )
             val darkTheme = when (preferences.themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()

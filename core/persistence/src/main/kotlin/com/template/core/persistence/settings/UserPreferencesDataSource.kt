@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -167,16 +168,36 @@ class UserPreferencesDataSource(
 
     /**
      * Bounded [DataStore.edit]: a wedged write (locked file, deadlocked
-     * actor) must not suspend the caller forever. A timeout throws
-     * [PrefsWriteTimeoutException] — an ORDINARY exception, so it maps to
-     * the typed failure instead of escaping as caller cancellation (a raw
-     * TimeoutCancellationException would be rethrown by
-     * runCatchingAppErrorAsync). Caller cancellation still propagates:
-     * withTimeoutOrNull only converts its OWN timeout to null.
+     * actor) must not suspend the caller forever. A timeout first runs a
+     * short late-commit verification (the actor may still apply the edit);
+     * only an unconfirmed write throws [PrefsWriteTimeoutException] — an
+     * ORDINARY exception, so it maps to the typed failure instead of
+     * escaping as caller cancellation (a raw TimeoutCancellationException
+     * would be rethrown by runCatchingAppErrorAsync). Caller cancellation
+     * still propagates: withTimeoutOrNull only converts its OWN timeout.
      */
     private suspend fun editBounded(transform: suspend (MutablePreferences) -> Unit) {
+        val before = withTimeoutOrNull(WRITE_TIMEOUT_MS) { dataStore.data.first() }
+            ?: throw PrefsWriteTimeoutException(WRITE_TIMEOUT_MS)
+        val expected = before.toMutablePreferences().apply { transform(this) }.toPreferences()
         val written = withTimeoutOrNull(WRITE_TIMEOUT_MS) { dataStore.edit(transform) }
-        if (written == null) throw PrefsWriteTimeoutException(WRITE_TIMEOUT_MS)
+        if (written != null) return
+        // Late-commit reconciliation: the DataStore actor may still apply
+        // the edit after our bounded wait expires (the session-token store
+        // notes the same race). Reporting Failure while the value lands
+        // makes the UI contradict itself (error shown, value applied).
+        // Verify key-wise — only the keys this transform touched — briefly.
+        val expectedMap = expected.asMap()
+        val beforeMap = before.asMap()
+        val touchedKeys = (expectedMap.keys + beforeMap.keys)
+            .filter { expectedMap[it] != beforeMap[it] }
+        val landed = withTimeoutOrNull(VERIFY_TIMEOUT_MS) {
+            dataStore.data.first { prefs ->
+                val current = prefs.asMap()
+                touchedKeys.all { current[it] == expectedMap[it] }
+            }
+        }
+        if (landed == null) throw PrefsWriteTimeoutException(WRITE_TIMEOUT_MS)
     }
 
     /** Exponential backoff with a cap, so a dead store is retried at a bounded rate forever. */
@@ -206,6 +227,9 @@ class UserPreferencesDataSource(
 
         /** Bound for a single DataStore write. */
         const val WRITE_TIMEOUT_MS = 10_000L
+
+        /** Window to confirm a late-committing edit after the write timeout. */
+        const val VERIFY_TIMEOUT_MS = 2_000L
     }
 }
 

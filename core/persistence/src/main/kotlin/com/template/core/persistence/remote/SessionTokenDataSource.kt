@@ -73,6 +73,11 @@ class SessionTokenDataSource(
 
     override suspend fun saveTokens(accessToken: String, refreshToken: String?): Boolean {
         if (accessToken.isBlank()) return false
+        // A blank refresh token must never overwrite a stored valid one
+        // (reads already treat blank as absent, so persisting "" would
+        // silently destroy the session's only refresh credential).
+        // Blank == "no rotation supplied": keep the stored refresh token.
+        val rotatedRefreshToken = refreshToken?.takeIf { it.isNotBlank() }
         // Serialized with loads/clears under loadMutex: a load in flight
         // with a pre-write snapshot must never overwrite a fresher save.
         return loadMutex.withLock {
@@ -80,8 +85,8 @@ class SessionTokenDataSource(
                 withTimeoutOrNull(WRITE_TIMEOUT_MS) {
                     dataStore.edit { prefs ->
                         prefs[ACCESS_TOKEN_KEY] = accessToken
-                        if (refreshToken != null) {
-                            prefs[REFRESH_TOKEN_KEY] = refreshToken
+                        if (rotatedRefreshToken != null) {
+                            prefs[REFRESH_TOKEN_KEY] = rotatedRefreshToken
                         }
                     }
                 } != null
@@ -102,7 +107,7 @@ class SessionTokenDataSource(
                 return@withLock false
             }
             cachedAccessToken = accessToken
-            if (refreshToken != null) cachedRefreshToken = refreshToken
+            if (rotatedRefreshToken != null) cachedRefreshToken = rotatedRefreshToken
             loaded = true
             true
         }
@@ -142,20 +147,27 @@ class SessionTokenDataSource(
         if (loaded) return
         loadMutex.withLock {
             if (loaded) return@withLock
-            try {
-                val prefs = withTimeoutOrNull(READ_TIMEOUT_MS) { dataStore.data.first() }
-                cachedAccessToken = prefs?.get(ACCESS_TOKEN_KEY)
-                cachedRefreshToken = prefs?.get(REFRESH_TOKEN_KEY)
+            val prefs = try {
+                withTimeoutOrNull(READ_TIMEOUT_MS) { dataStore.data.first() }
             } catch (t: CancellationException) {
                 throw t
             } catch (t: Exception) {
-                // Degrade to signed-out for this process rather than
-                // retrying a wedged store on every request.
                 logger?.warn(TAG, "Loading session tokens failed (${t.javaClass.simpleName})")
+                null
+            }
+            if (prefs != null) {
+                cachedAccessToken = prefs.get(ACCESS_TOKEN_KEY)
+                cachedRefreshToken = prefs.get(REFRESH_TOKEN_KEY)
+                loaded = true
+            } else {
+                // Timed-out/failed load: present signed-out for THIS read
+                // but leave loaded=false so the next read retries against
+                // disk (a late-committing save/clear must not be latched
+                // out by one transient failure). The interceptor's own
+                // 5s bound keeps a wedged store from pinning callers.
                 cachedAccessToken = null
                 cachedRefreshToken = null
             }
-            loaded = true
         }
     }
 

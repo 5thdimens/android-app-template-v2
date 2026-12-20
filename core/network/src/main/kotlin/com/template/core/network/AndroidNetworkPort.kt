@@ -13,8 +13,10 @@ import com.template.core.foundation.log.Logger
 import com.template.domain.network.model.NetworkState
 import com.template.domain.network.model.NetworkTransport
 import com.template.domain.network.port.NetworkPort
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -154,7 +156,13 @@ class AndroidNetworkPort(
                 // Already unregistered / manager gone: nothing to release.
             }
         }
-    }.distinctUntilChanged()
+    }
+        // Unlimited downstream buffer: callbackFlow's internal channel
+        // (64) is drained by the buffer forwarder even while the collector
+        // is stalled, so a callback burst can no longer trySend-drop the
+        // FINAL state update (the gates advance their marks on send).
+        .buffer(Channel.UNLIMITED)
+        .distinctUntilChanged()
 
     override suspend fun current(): NetworkState {
         val manager = connectivity ?: return NetworkState.OFFLINE

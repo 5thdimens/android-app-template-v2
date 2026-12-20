@@ -47,6 +47,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadFactory
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
@@ -649,7 +650,12 @@ class AndroidCameraController(
     private suspend fun captureToFile(
         capture: ImageCapture,
         target: File,
-    ): AppResult<Unit> = try {
+    ): AppResult<Unit> {
+        // The executor running this capture's write: captured up front so
+        // the timeout path can own cleanup of the abandoned executor (see
+        // the TimeoutCancellationException branch below).
+        val captureExecutor = cameraExecutor
+        return try {
             withTimeout(CAPTURE_TIMEOUT_MS) {
                 // CameraX requires takePicture to be invoked on the main
                 // thread; the actual encoding/writing runs on cameraExecutor.
@@ -668,7 +674,7 @@ class AndroidCameraController(
                             // instead of resurrecting in tmp/.
                             logger?.warn(TAG, "Capture cancelled while CameraX was writing")
                             try {
-                                cameraExecutor.execute { runCatching { target.delete() } }
+                                captureExecutor.execute { runCatching { target.delete() } }
                             } catch (t: RejectedExecutionException) {
                                 // Executor already shut down (close() raced the
                                 // cancellation): the stale-temp sweep owns the file.
@@ -701,12 +707,31 @@ class AndroidCameraController(
             // write is owned by the stale-temp sweep.
             clearBinding()
             replaceCameraExecutor("Capture executor replaced after timeout (wedged write)")
+            // replaceCameraExecutor's shutdownNow DISCARDS the cleanup
+            // delete queued by invokeOnCancellation (shutdownNow drops
+            // queued tasks), and the caller's immediate delete can run
+            // before a late-landing write recreates the temp. Own the
+            // cleanup deterministically: a daemon waits for the abandoned
+            // executor to drain, then deletes. A write wedged past the
+            // bound still leaks to the stale-temp sweep (bounded, rare).
+            Thread(
+                {
+                    try {
+                        captureExecutor.awaitTermination(2, TimeUnit.MINUTES)
+                    } catch (_: InterruptedException) {
+                        // Proceed to the delete regardless.
+                    }
+                    runCatching { target.delete() }
+                },
+                "camera-temp-cleanup",
+            ).apply { isDaemon = true }.start()
             Result.Failure(cameraError("ERR_CAMERA_CAPTURE_TIMEOUT", t))
         } catch (t: CancellationException) {
             throw t
         } catch (t: Throwable) {
             Result.Failure(cameraError("ERR_CAMERA_CAPTURE_FAILED", t))
         }
+    }
 
     private suspend fun cameraProvider(): ProcessCameraProvider = try {
         withTimeout(PROVIDER_TIMEOUT_MS) {

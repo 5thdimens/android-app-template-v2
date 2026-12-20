@@ -68,10 +68,18 @@ tasks.register("verifyModuleDag") {
         // fails closed as a main edge instead of being silently ignored.
         val testConfiguration = Regex("""\b(androidTestImplementation|testImplementation)\b""")
         val violations = mutableListOf<String>()
-        val include = Regex("""include\(\s*["']([^"']+)["']\s*\)""")
-        val includedModules = file("settings.gradle.kts").readLines().mapNotNull { rawLine ->
-            include.find(rawLine.substringBefore("//"))?.groupValues?.get(1)
-        }.toSet()
+        // Capture EVERY quoted module in EVERY include(...) call —
+        // multi-arg `include(":a", ":b")` and multi-line calls included —
+        // or a smuggled module would never enter includedModules and
+        // its build file would never be scanned below.
+        val settingsText = file("settings.gradle.kts").readLines()
+            .joinToString("\n") { it.substringBefore("//") }
+        val quotedModule = Regex("""["']([^"']+)["']""")
+        val includedModules = Regex("""include\((.*?)\)""", RegexOption.DOT_MATCHES_ALL)
+            .findAll(settingsText)
+            .flatMap { quotedModule.findAll(it.groupValues[1]) }
+            .map { it.groupValues[1] }
+            .toSet()
         for (module in includedModules - allowedMain.keys) {
             violations += "$module is included but has no DAG allowlist entry"
         }
@@ -286,6 +294,13 @@ subprojects {
 // committed gradle.lockfile per project pins transitive resolutions
 // (direct versions already live in the version catalog); regenerate
 // with `./gradlew dependencies --write-locks` after catalog changes.
+// Root/settings plugin classpaths are NOT lockfile-covered: the root
+// project declares no resolvable configurations of its own and
+// Gradle's settings locking writes only an empty catalog entry —
+// both the version-catalog plugin versions and the settings foojay
+// plugin are pinned by exact version instead. (settings-gradle
+// .lockfile is gitignored so the empty generated file is never
+// committed as fake coverage.)
 subprojects {
     dependencyLocking {
         lockAllConfigurations()

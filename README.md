@@ -192,6 +192,19 @@ Only suites whose assertions *are* real-framework behaviour stay
 instrumented: the `:ui-kit` dialog screenshot parity tests
 (full-screen UiAutomator capture) and the `:app` E2E journeys.
 
+**Test technology policy (standing rule):** every test that touches
+the Android framework runs under **Robolectric** (host JVM, the
+default — see the migrated suites) or, where the assertion is
+real-framework behaviour only a device can provide (window
+screenshots, CameraX capture, full-app journeys), on device through
+the **UiAutomation/UiAutomator** harness. New plain instrumented
+tests without that harness justification are not added. Pure-Kotlin
+logic suites with no Android framework types (domain rules,
+`Result`/scrubber-style logic in `:domain`/`:core:foundation` JVM
+tests) stay plain JUnit — a Robolectric runner there would be a
+no-op sandbox with real cost. The excluded FieldSync demo's suites
+are the one legacy exception (demo scope, untouched by policy).
+
 ```sh
 ./gradlew testDebugUnitTest :domain:test :core:foundation:test   # JVM + Robolectric suites
 ./gradlew lintDebug assembleDebug                                # lint (abortOnError) + debug APK

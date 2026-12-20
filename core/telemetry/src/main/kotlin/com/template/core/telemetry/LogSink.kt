@@ -37,60 +37,95 @@ interface LogSink {
  */
 class InMemoryLogSink(
     private val capacity: Int = DEFAULT_CAPACITY,
+    private val maxChars: Int = DEFAULT_MAX_CHARS,
 ) : LogSink {
 
     init {
         // capacity < 0 would make the eviction loop removeFirst() on an
         // empty deque; 0 is legal (retains nothing).
         require(capacity >= 0) { "capacity must be >= 0" }
+        require(maxChars >= 0) { "maxChars must be >= 0" }
     }
 
     private val lock = Any()
     private val entries = ArrayDeque<LogEntry>()
 
+    // Retained-size accounting (chars ≈ UTF-16 units): entry-count caps
+    // alone let 300 huge entries pin unbounded heap, so eviction also
+    // enforces a total-size budget (scrub caps each message, but direct
+    // emit() callers bypass the logger).
+    private var totalChars = 0
+
     override fun emit(entry: LogEntry) {
         synchronized(lock) {
             entries.addLast(entry)
-            while (entries.size > capacity) entries.removeFirst()
+            totalChars += entry.retainedChars()
+            while (entries.isNotEmpty() &&
+                (entries.size > capacity || totalChars > maxChars)
+            ) {
+                totalChars -= entries.removeFirst().retainedChars()
+            }
         }
     }
 
     /** Oldest-to-newest snapshot copy. */
     fun snapshot(): List<LogEntry> = synchronized(lock) { entries.toList() }
 
-    fun clear() = synchronized(lock) { entries.clear() }
+    fun clear() = synchronized(lock) {
+        entries.clear()
+        totalChars = 0
+    }
+
+    private fun LogEntry.retainedChars(): Int =
+        tag.length + message.length + (throwableType?.length ?: 0) + 32
 
     companion object {
         const val DEFAULT_CAPACITY = 300
+        const val DEFAULT_MAX_CHARS = 256 * 1024
     }
 }
 
 /** Bounded FIFO of navigation/lifecycle breadcrumbs attached to crash context. */
 class BreadcrumbBuffer(
     private val capacity: Int = DEFAULT_CAPACITY,
+    private val maxChars: Int = DEFAULT_MAX_CHARS,
 ) {
 
     init {
         require(capacity >= 0) { "capacity must be >= 0" }
+        require(maxChars >= 0) { "maxChars must be >= 0" }
     }
 
     private val lock = Any()
     private val events = ArrayDeque<Pair<Long, String>>()
 
+    // Same total-size budget rationale as InMemoryLogSink.
+    private var totalChars = 0
+
     fun add(epochMillis: Long, event: String) {
         val scrubbed = PiiScrubber.scrub(event)
         synchronized(lock) {
             events.addLast(epochMillis to scrubbed)
-            while (events.size > capacity) events.removeFirst()
+            totalChars += scrubbed.length + TIMESTAMP_CHARS
+            while (events.isNotEmpty() &&
+                (events.size > capacity || totalChars > maxChars)
+            ) {
+                totalChars -= events.removeFirst().second.length + TIMESTAMP_CHARS
+            }
         }
     }
 
     fun snapshot(): List<Pair<Long, String>> = synchronized(lock) { events.toList() }
 
-    fun clear() = synchronized(lock) { events.clear() }
+    fun clear() = synchronized(lock) {
+        events.clear()
+        totalChars = 0
+    }
 
     companion object {
         const val DEFAULT_CAPACITY = 100
+        const val DEFAULT_MAX_CHARS = 64 * 1024
+        private const val TIMESTAMP_CHARS = 20
     }
 }
 
@@ -279,9 +314,17 @@ class RotatingFileSink internal constructor(
     private fun formatBounded(entry: LogEntry): String {
         val suffix = entry.throwableType?.let { " ($it)" } ?: ""
         val full = "${entry.epochMillis} ${entry.level.name}/${entry.tag} ${entry.message}$suffix\n"
-        if (full.toByteArray(Charsets.UTF_8).size.toLong() <= maxBytesPerFile) return full
         val budget = maxBytesPerFile.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         if (budget <= 0) return ""
+        // UTF-8 bytes >= UTF-16 units per string, so when the char count
+        // alone exceeds the budget the byte copy is skipped entirely —
+        // an oversized direct-emit entry never materializes as a second
+        // full-size byte array on the writer thread.
+        if (full.length <= budget &&
+            full.toByteArray(Charsets.UTF_8).size.toLong() <= maxBytesPerFile
+        ) {
+            return full
+        }
         // Reserve one byte for the newline: a truncated line without it
         // would merge the next entry onto the same physical line.
         return truncateUtf8(full, budget - 1) + "\n"
@@ -309,8 +352,27 @@ class RotatingFileSink internal constructor(
         const val DEFAULT_MAX_FILES = 3
 
         private fun newWriterExecutor(): ExecutorService =
-            Executors.newSingleThreadExecutor { runnable ->
-                Thread(runnable, "telemetry-file-sink").apply { isDaemon = true }
-            }
+            // Bounded queue: a logging storm must drop entries (emit()
+            // already swallows the rejection) instead of growing the
+            // queue without bound towards OOM. The in-memory sink is
+            // capped; the file queue must be too.
+            java.util.concurrent.ThreadPoolExecutor(
+                1,
+                1,
+                0L,
+                TimeUnit.MILLISECONDS,
+                java.util.concurrent.ArrayBlockingQueue(WRITER_QUEUE_CAPACITY),
+                { runnable ->
+                    Thread(runnable, "telemetry-file-sink").apply { isDaemon = true }
+                },
+                java.util.concurrent.ThreadPoolExecutor.AbortPolicy(),
+            )
+
+        // Entries are retained whole, but every entry that comes through
+        // TelemetryLogger is scrub-capped (PiiScrubber.MAX_SCRUB_INPUT_CHARS
+        // per message), which bounds worst-case queued retention; the
+        // 8192-entry queue absorbs logging storms (overflow drops — emit
+        // swallows the rejection — instead of growing without bound).
+        private const val WRITER_QUEUE_CAPACITY = 8192
     }
 }

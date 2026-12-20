@@ -47,6 +47,20 @@ class UserPreferencesDataSourceResilienceTest {
     }
 
     @Test
+    fun setThemeMode_writeLandingAfterTimeout_verifiesAsSuccess() = runTest {
+        // Late commit: the actor applies the edit after the bounded wait
+        // expires but inside the verification window. Reporting Failure
+        // would contradict the applied value, so the write verifies.
+        val store = FakePreferencesDataStore().apply { writeDelayMillis = 11_000 }
+        val dataSource = UserPreferencesDataSource(store)
+
+        val result = dataSource.setThemeMode(ThemeMode.DARK)
+
+        assertTrue("late-committed write must verify, was $result", result is Result.Success)
+        assertEquals(ThemeMode.DARK, dataSource.preferences.first().themeMode)
+    }
+
+    @Test
     fun setThemeMode_callerCancellation_propagatesNotMapped() = runTest {
         val store = FakePreferencesDataStore().apply { hangWrites = true }
         val dataSource = UserPreferencesDataSource(store)
@@ -70,7 +84,8 @@ class UserPreferencesDataSourceResilienceTest {
         val prefs = dataSource.preferences.first()
 
         assertEquals(ThemeMode.DARK, prefs.themeMode)
-        assertEquals("two failed collections retried, third succeeds", 3, store.dataCollections)
+        // +1: the write's late-commit verification pre-reads the store once.
+        assertEquals("write pre-read + two failed collections retried, then succeeds", 4, store.dataCollections)
     }
 
     @Test
@@ -194,8 +209,8 @@ class UserPreferencesDataSourceResilienceTest {
         assertEquals(2, emissions.size)
         assertEquals(ThemeMode.DARK, emissions[1].themeMode)
         assertEquals(
-            "one collection saw the write; the fake store is hot",
-            1,
+            "collector + write verification pre-read saw the write; fake store is hot",
+            2,
             store.dataCollections,
         )
     }

@@ -26,14 +26,15 @@ object PiiScrubber {
     // Basic leave the credential payload behind. A standalone Bearer token
     // (without the header name) is masked separately below.
     private val AUTH_HEADER = Regex(
-        // Optional quote before the colon covers JSON shapes
-        // ({"Authorization":"Basic …"}) where a `"` intervenes.
-        """(?i)\b(authorization|proxy-authorization)["']?\s*:\s*[^\r\n]+""",
+        // Optional quote before the separator covers JSON shapes
+        // ({"Authorization":"Basic …"}); a `=` separator covers map
+        // toString() shapes ({Authorization=Basic …}).
+        """(?i)\b(authorization|proxy-authorization)["']?\s*[:=]\s*[^\r\n]+""",
     )
 
     // Standalone `Bearer <token>` values (e.g. a log line that printed only
-    // the header value).
-    private val BEARER = Regex("""(?i)\b(bearer)\s+[A-Za-z0-9._~+/\-]+""")
+    // the header value), including quoted forms (`Bearer "opaque-token"`).
+    private val BEARER = Regex("""(?i)\b(bearer)\s+["']?[A-Za-z0-9._~+/\-]+""")
 
     // key=value / key: value credential pairs, including compound keys
     // (access_token=…, refresh-token: …), JSON shapes ("password":"…",
@@ -43,7 +44,7 @@ object PiiScrubber {
     // prefix ending in the credential word, so `access_token` matches
     // where a leading `\btoken` could not (no boundary after `_`).
     private val CREDENTIAL_PAIR = Regex(
-        """(?i)(["']?[A-Za-z0-9_-]*?(?:password|passwd|pwd|token|api[_-]?key|secret|access[_-]?key|session|cookie)(?:_id)?["']?\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)""",
+        """(?i)(["']?[A-Za-z0-9_-]*?(?:password|passphrase|passwd|pass|pwd|token|api[_-]?key|secret|access[_-]?key|session|cookie)(?:_id)?["']?\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)""",
     )
 
     // Geo-coordinate pairs ("37.7749, -122.4194"), including GeoJSON
@@ -52,6 +53,16 @@ object PiiScrubber {
     // versions, counts and ordinary decimal pairs are never masked.
     private val GEO_COORDS = Regex(
         """(?<![\d.])-?\d{1,3}\.\d{4,},\s*(?:[A-Za-z]{1,10}\s*[:=]\s*)?-?\d{1,3}\.\d{4,}\b""",
+    )
+
+    // Labeled space-separated pair ("latitude=… longitude=…") — no comma
+    // to anchor on, but the explicit lat/lon labels make it unambiguous.
+    private val GEO_LABELED = Regex(
+        // Comma-separated forms are left to GEO_COORDS (which preserves
+        // the leading label); this pattern is only for the comma-free
+        // space-separated labeled pair.
+        """(?<![\d.])(?:lat|latitude)\s*[:=]\s*-?\d{1,3}\.\d{4,}\b[^0-9\r\n,]*?(?:lon|lng|longitude)\s*[:=]\s*-?\d{1,3}\.\d{4,}\b""" +
+            """|(?<![\d.])(?:lon|lng|longitude)\s*[:=]\s*-?\d{1,3}\.\d{4,}\b[^0-9\r\n,]*?(?:lat|latitude)\s*[:=]\s*-?\d{1,3}\.\d{4,}\b""",
     )
 
     // Absolute filesystem paths (private sandbox paths embed package/user
@@ -90,7 +101,28 @@ object PiiScrubber {
             """|(?:\(\d{3}\)\s?|\d{3}[\s.-])\d{3}[\s.-]\d{4}""",
     )
 
+    /**
+     * Hard bound on scrub input. The shape patterns are quadratic on
+     * adversarial long runs (e.g. a 100 KB alphanumeric token with no `@`
+     * makes EMAIL backtrack per start position), and scrub runs on the
+     * CALLER's thread — "logging never blocks the caller" must hold even
+     * for a huge dumped payload. Oversized input is cut at a separator
+     * BEFORE the cap (dropping the possibly-split trailing token, whose
+     * fragment cannot be pattern-matched reliably), scrubbed, and marked.
+     */
+    const val MAX_SCRUB_INPUT_CHARS = 4096
+
+    private const val TRUNCATED_MARKER = "…[truncated]"
+
     fun scrub(text: String): String {
+        if (text.length <= MAX_SCRUB_INPUT_CHARS) return scrubInternal(text)
+        var head = text.take(MAX_SCRUB_INPUT_CHARS)
+        val lastSeparator = head.lastIndexOfAny(charArrayOf(' ', '\n', '\r', '\t'))
+        head = if (lastSeparator >= 0) head.take(lastSeparator) else ""
+        return scrubInternal(head) + TRUNCATED_MARKER
+    }
+
+    private fun scrubInternal(text: String): String {
         // Mask authorization headers while line boundaries still exist so a
         // header value cannot leak through a scheme-specific parser.
         var out = AUTH_HEADER.replace(text) { "${it.groupValues[1]}: $MASK" }
@@ -101,6 +133,7 @@ object PiiScrubber {
         out = out.replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ')
         out = CREDENTIAL_PAIR.replace(out) { "${it.groupValues[1]}$MASK" }
         out = EMAIL.replace(out, MASK)
+        out = GEO_LABELED.replace(out, MASK)
         out = GEO_COORDS.replace(out, MASK)
         out = ABS_PATH.replace(out, "<path>")
         // Digit runs only count as identifiers at 12+ digits — shorter runs

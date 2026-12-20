@@ -187,7 +187,7 @@ fun appModule(
     single<FileStorePort> { AppFileStore(appContext, get(), get(), get()) }
 
     // Persistence (:core:persistence): Room + DataStore camera/user prefs
-    single<MediaDatabase> { MediaDatabase.create(appContext) }
+    single<MediaDatabase> { MediaDatabase.create(appContext, logger = get()) }
     single { get<MediaDatabase>().mediaDao() }
     single<CameraPreferencesPort> { CameraPreferencesDataSource(appContext, get()) }
     single<UserPreferencesPort> { UserPreferencesDataSource(appContext, get()) }
@@ -205,6 +205,7 @@ fun appModule(
             dispatchers = get(),
             clock = get(),
             logger = get(),
+            databaseWasRecreated = { get<MediaDatabase>().recreatedAfterCorruption },
         )
     }
 

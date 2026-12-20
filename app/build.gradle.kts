@@ -18,13 +18,16 @@ val keystoreProperties = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 fun signingValue(property: String, env: String): String? =
-    (System.getenv(env) ?: keystoreProperties.getProperty(property))?.takeIf { it.isNotBlank() }
+    // A blank env var (direnv/shell profiles, CI staging of a missing
+    // secret) must not shadow a valid key.properties value.
+    System.getenv(env)?.takeIf { it.isNotBlank() }
+        ?: keystoreProperties.getProperty(property)?.takeIf { it.isNotBlank() }
 
 // API root for :core:remote (BuildConfig.API_BASE_URL): TEMPLATE_API_BASE_URL
 // env wins, then the `apiBaseUrl` Gradle property, then a deliberately
 // non-resolving placeholder so a fresh fork compiles/runs offline-first.
 fun apiBaseUrl(): String {
-    val raw = System.getenv("TEMPLATE_API_BASE_URL")
+    val raw = System.getenv("TEMPLATE_API_BASE_URL")?.takeIf { it.isNotBlank() }
         ?: project.findProperty("apiBaseUrl")?.toString()
         ?: "https://example.invalid/api/"
     val trimmed = raw.trim().takeIf { it.isNotBlank() } ?: "https://example.invalid/api/"
@@ -63,9 +66,14 @@ android {
         applicationId = "com.template.app"
         minSdk = 26
         targetSdk = 37
-        // CI-derived versioning: GITHUB_RUN_NUMBER increments per workflow
-        // run so store uploads never collide; local builds default to 1.
-        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        // CI-derived versioning: run_number*100 + run_attempt stays
+        // monotonic across re-runs of the same workflow (re-runs keep
+        // run_number and bump run_attempt — run_number alone would
+        // collide with an already-uploaded build). Forks restart the
+        // counter; bump the base there. Local builds default to 1.
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.let { run ->
+            run * 100 + (System.getenv("GITHUB_RUN_ATTEMPT")?.toIntOrNull() ?: 1)
+        } ?: 1
         versionName = System.getenv("TEMPLATE_VERSION_NAME") ?: "1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "API_BASE_URL", buildConfigString(apiBaseUrl()))
@@ -160,9 +168,12 @@ tasks.register("verifyReleaseSigning") {
 // placeholder URL can never slip through. Credential-less local smoke builds
 // stay unsigned and ungated (CI's verify job covers the pipeline path).
 if (signingValue("storeFile", "TEMPLATE_KEYSTORE") != null) {
-    tasks.matching { it.name == "assembleRelease" }.configureEach {
-        dependsOn("verifyReleaseSigning")
-    }
+    // assembleRelease AND bundleRelease (the AAB Play requires):
+    // gating only the APK would leave the store artifact ungated.
+    tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }
+        .configureEach {
+            dependsOn("verifyReleaseSigning")
+        }
 }
 
 kotlin {

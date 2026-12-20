@@ -7,6 +7,7 @@ import com.template.domain.network.port.NetworkPort
 import com.template.domain.remote.port.AccessTokenPort
 import okhttp3.Authenticator
 import okhttp3.CertificatePinner
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
@@ -97,12 +98,28 @@ fun OkHttpClient.withRedirectsDisabled(): OkHttpClient = newBuilder()
 
 /**
  * Auth-safety view of [this] client for the token-refresh endpoint:
- * same interceptors (connectivity, bearer attach, error-body cap),
- * connection pool and dispatcher, but NO [TokenAuthenticator]. The
- * refresh call itself must fail as a plain typed 401 when the presented
- * refresh credential is rejected — with the authenticator attached it
- * would recurse into a refresh while the single-flight mutex is held.
+ * same connection pool, but NO [TokenAuthenticator], NO bearer attach
+ * ([AuthInterceptor] stripped — the refresh must not carry the stale
+ * access token that just 401'd; a backend bearer filter rejecting it
+ * would masquerade as a rejected refresh token and wipe the session),
+ * and its OWN [Dispatcher]. The refresh executes nested inside
+ * `TokenAuthenticator.authenticate()` on a dispatcher thread while
+ * sibling calls block on the single-flight mutex: on the shared
+ * dispatcher (default `maxRequestsPerHost = 5`) the refresh call could
+ * never get a slot behind ≥5 concurrent 401s and deadlocked until the
+ * authenticator's 45s bound. The refresh call itself must fail as a
+ * plain typed 401 when the presented refresh credential is rejected —
+ * with the authenticator attached it would recurse into a refresh
+ * while the single-flight mutex is held.
  */
-fun OkHttpClient.withoutAuthenticator(): OkHttpClient = newBuilder()
-    .authenticator(Authenticator.NONE)
-    .build()
+fun OkHttpClient.withoutAuthenticator(): OkHttpClient {
+    val builder = newBuilder()
+        .authenticator(Authenticator.NONE)
+        .dispatcher(Dispatcher())
+    val interceptors = builder.interceptors()
+    val iterator = interceptors.listIterator()
+    while (iterator.hasNext()) {
+        if (iterator.next() is AuthInterceptor) iterator.remove()
+    }
+    return builder.build()
+}

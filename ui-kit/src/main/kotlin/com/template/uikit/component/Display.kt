@@ -140,7 +140,10 @@ fun RatingBar(
     onRatingChange: ((Float) -> Unit)? = null,
     contentDescription: String? = null,
 ) {
-    val filled = rating.coerceIn(0f, maxStars.coerceAtLeast(0).toFloat()).roundToInt()
+    // NaN passes through coerceIn untouched and roundToInt() throws on
+    // it: sanitize first (same degradation as the sliders).
+    val safeRating = if (rating.isNaN()) 0f else rating
+    val filled = safeRating.coerceIn(0f, maxStars.coerceAtLeast(0).toFloat()).roundToInt()
     // Merge descendants ONLY when read-only: merging an interactive bar
     // would collapse the per-star radio semantics/actions into one node
     // and screen readers could no longer adjust each star.

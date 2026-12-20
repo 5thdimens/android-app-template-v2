@@ -8,6 +8,8 @@ captures/
 *.apk
 *.aab
 .kotlin/
+# Generated empty by --write-locks; pins nothing (see root build.gradle.kts)
+/settings-gradle.lockfile
 
 # Signing secrets — never commit (see README "Release signing")
 *.jks

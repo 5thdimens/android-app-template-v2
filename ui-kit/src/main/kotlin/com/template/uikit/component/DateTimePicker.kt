@@ -64,6 +64,34 @@ internal fun androidx.compose.material3.DisplayMode.toWrapper() = when (this) {
     else -> DatePickerDisplayMode.DATEPICKER
 }
 
+// Material's calendar model converts epoch millis via Instant (verified:
+// Long.MAX_VALUE throws ArithmeticException: long overflow during state
+// init) and navigates a fixed year list. Sanitize both inputs instead of
+// letting caller extremes crash composition: empty/inverted ranges fall
+// back to the default window, years clamp to a UI-sane 1..9999 window,
+// and every millis seed/setter clamps into that window's bounds.
+private val DEFAULT_PICKER_YEAR_RANGE: IntRange = 1900..2100
+
+private fun sanitizeYearRange(range: IntRange): IntRange {
+    if (range.isEmpty()) return DEFAULT_PICKER_YEAR_RANGE
+    val lo = range.first.coerceIn(1, 9999)
+    val hi = range.last.coerceIn(1, 9999)
+    return lo..hi
+}
+
+private fun yearRangeBounds(range: IntRange): LongRange {
+    val safe = sanitizeYearRange(range)
+    val start = java.time.LocalDate.of(safe.first, 1, 1)
+        .atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+    val end = java.time.LocalDate.of(safe.last, 12, 31)
+        .atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+    return start..end
+}
+
+private fun Long?.clampedTo(bounds: LongRange): Long? = this?.coerceIn(bounds.first, bounds.last)
+
+private fun Long.clampedTo(bounds: LongRange): Long = coerceIn(bounds.first, bounds.last)
+
 /**
  * Ui-kit-owned date picker state (wraps Material `MaterialDatePickerState`).
  * Dates cross the ui-kit boundary as epoch millis — no date library types.
@@ -72,16 +100,18 @@ internal fun androidx.compose.material3.DisplayMode.toWrapper() = when (this) {
 class DatePickerState internal constructor(
     internal val delegate: MaterialDatePickerState,
 ) {
+    private val safeBounds: LongRange = yearRangeBounds(delegate.yearRange)
+
     var selectedDateMillis: Long?
         get() = delegate.selectedDateMillis
         set(value) {
-            delegate.selectedDateMillis = value
+            delegate.selectedDateMillis = value.clampedTo(safeBounds)
         }
 
     var displayedMonthMillis: Long
         get() = delegate.displayedMonthMillis
         set(value) {
-            delegate.displayedMonthMillis = value
+            delegate.displayedMonthMillis = value.clampedTo(safeBounds)
         }
 
     var displayMode: DatePickerDisplayMode
@@ -105,11 +135,13 @@ fun rememberDatePickerState(
     initialDisplayMode: DatePickerDisplayMode = DatePickerDisplayMode.DATEPICKER,
     yearRange: IntRange = 1900..2100,
 ): DatePickerState {
+    val safeRange = sanitizeYearRange(yearRange)
+    val bounds = yearRangeBounds(safeRange)
     val delegate = MaterialRememberDatePickerState(
-        initialSelectedDateMillis = initialSelectedDateMillis,
-        initialDisplayedMonthMillis = initialDisplayedMonthMillis,
+        initialSelectedDateMillis = initialSelectedDateMillis.clampedTo(bounds),
+        initialDisplayedMonthMillis = initialDisplayedMonthMillis.clampedTo(bounds),
         initialDisplayMode = initialDisplayMode.toMaterial(),
-        yearRange = yearRange,
+        yearRange = safeRange,
     )
     return remember(delegate) { DatePickerState(delegate) }
 }
@@ -182,16 +214,24 @@ fun DatePickerDialog(
 class DateRangePickerState internal constructor(
     internal val delegate: MaterialDateRangePickerState,
 ) {
+    private val safeBounds: LongRange = yearRangeBounds(delegate.yearRange)
+
     var selectedStartDateMillis: Long?
         get() = delegate.selectedStartDateMillis
         set(value) {
-            delegate.setSelection(value, delegate.selectedEndDateMillis)
+            delegate.setSelection(
+                value.clampedTo(safeBounds),
+                delegate.selectedEndDateMillis.clampedTo(safeBounds),
+            )
         }
 
     var selectedEndDateMillis: Long?
         get() = delegate.selectedEndDateMillis
         set(value) {
-            delegate.setSelection(delegate.selectedStartDateMillis, value)
+            delegate.setSelection(
+                delegate.selectedStartDateMillis.clampedTo(safeBounds),
+                value.clampedTo(safeBounds),
+            )
         }
 
     val yearRange: IntRange get() = delegate.yearRange
@@ -205,11 +245,13 @@ fun rememberDateRangePickerState(
     initialDisplayedMonthMillis: Long? = null,
     yearRange: IntRange = 1900..2100,
 ): DateRangePickerState {
+    val safeRange = sanitizeYearRange(yearRange)
+    val bounds = yearRangeBounds(safeRange)
     val delegate = MaterialRememberDateRangePickerState(
-        initialSelectedStartDateMillis = initialStartDateMillis,
-        initialSelectedEndDateMillis = initialEndDateMillis,
-        initialDisplayedMonthMillis = initialDisplayedMonthMillis,
-        yearRange = yearRange,
+        initialSelectedStartDateMillis = initialStartDateMillis.clampedTo(bounds),
+        initialSelectedEndDateMillis = initialEndDateMillis.clampedTo(bounds),
+        initialDisplayedMonthMillis = initialDisplayedMonthMillis.clampedTo(bounds),
+        yearRange = safeRange,
     )
     return remember(delegate) { DateRangePickerState(delegate) }
 }

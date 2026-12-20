@@ -107,6 +107,16 @@ internal class ConnectivityInterceptor(
 }
 
 /**
+ * Marker stamped (`Request.tag`) on requests whose bearer header came
+ * from [AuthInterceptor] itself. [TokenAuthenticator] uses it to tell
+ * "our token, refreshable" apart from an explicit per-request credential
+ * (which must surface a 401 untouched instead of being swapped for the
+ * stored token). Value equality cannot distinguish the two — a stale
+ * copy of our own token looks exactly like a caller's distinct token.
+ */
+internal object BearerStamp
+
+/**
  * Adds `Authorization: Bearer <token>` when the port has one, the request
  * targets the trusted origin (`RemoteConfig.trustedOrigin`) and the request
  * carries no Authorization header yet (explicit per-request headers win).
@@ -136,7 +146,10 @@ internal class AuthInterceptor(
             return chain.proceed(request)
         }
         return chain.proceed(
-            request.newBuilder().header("Authorization", "Bearer $token").build(),
+            request.newBuilder()
+                .header("Authorization", "Bearer $token")
+                .tag(BearerStamp::class.java, BearerStamp)
+                .build(),
         )
     }
 }
@@ -208,6 +221,12 @@ internal class TokenAuthenticator(
         // refreshed token would break their auth contract. (OkHttp trims
         // header values, so a blank "Bearer " arrives here as "Bearer".)
         val authHeader = response.request.header("Authorization")
+        // Explicit per-request credentials (no BearerStamp from
+        // AuthInterceptor) always win: surface the 401 untouched rather
+        // than swapping the caller's distinct token for the stored one.
+        if (authHeader != null && response.request.tag(BearerStamp::class.java) == null) {
+            return null
+        }
         val presented = when {
             authHeader == null -> null
             !authHeader.startsWith("Bearer ", ignoreCase = true) -> return null

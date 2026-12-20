@@ -31,6 +31,13 @@ import coil3.request.crossfade
 import java.io.File
 
 /**
+ * Finite ceiling substituted for an infinite `ZoomableImage` max scale:
+ * large enough to read as "unlimited" for photos, small enough that
+ * layer matrices stay finite.
+ */
+private const val MAX_FINITE_ZOOM_SCALE: Float = 100f
+
+/**
  * Design-system image (Coil-backed).
  * Accepts display models only (`File`, path `String`, `Uri`, `Drawable`,
  * `@DrawableRes Int`, `Bitmap`, `ImageBitmap`) — never domain entities.
@@ -59,7 +66,10 @@ fun Image(
 ) {
     val context = LocalContext.current
     val requestModel: Any? = remember(model, maxDimensionPx, context) {
-        if (maxDimensionPx != null) {
+        // Coil rejects size <= 0 during composition: treat a
+        // non-positive cap as "no cap" (e.g. derived from an
+        // unmeasured layout pass) instead of crashing the screen.
+        if (maxDimensionPx != null && maxDimensionPx > 0) {
             ImageRequest.Builder(context)
                 .data(model)
                 .size(maxDimensionPx, maxDimensionPx)
@@ -146,13 +156,26 @@ fun ZoomableImage(
     var offset by remember(model) { mutableStateOf(Offset.Zero) }
     // coerceIn(1f, maxScale) throws when maxScale < 1 (or NaN): sanitize
     // at entry so a bad caller value degrades to non-zoomable, not a crash.
-    val safeMaxScale = if (maxScale.isNaN() || maxScale < 1f) 1f else maxScale
+    // +Infinity passes the NaN/<1 checks but would put a non-finite scale
+    // into graphicsLayer (layer vanishes, pinch products stay Inf): cap
+    // it at a finite, effectively-unlimited ceiling instead.
+    val safeMaxScale = when {
+        maxScale.isNaN() || maxScale < 1f -> 1f
+        maxScale.isInfinite() -> MAX_FINITE_ZOOM_SCALE
+        else -> maxScale
+    }
     val safeDoubleTapScale =
         if (doubleTapScale.isNaN()) 1f else doubleTapScale.coerceIn(1f, safeMaxScale)
     // Reconcile a stale zoom when the caller lowers the cap mid-session.
+    // Clamping scale alone would leave a pan offset that the new scale
+    // cannot justify (image shifted partly off-screen): reset it too —
+    // the same reset double-tap uses.
     LaunchedEffect(safeMaxScale) {
         if (scale.isNaN() || scale < 1f) scale = 1f
-        if (scale > safeMaxScale) scale = safeMaxScale
+        if (scale > safeMaxScale) {
+            scale = safeMaxScale
+            offset = Offset.Zero
+        }
     }
     Box(
         modifier = modifier

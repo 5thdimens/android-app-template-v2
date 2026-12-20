@@ -51,6 +51,20 @@ class SessionTokenDataSourceTest {
     }
 
     @Test
+    fun saveWithBlankRefresh_keepsStoredRefreshToken() = runBlocking {
+        val fake = FakePreferencesDataStore()
+        val store = SessionTokenDataSource(fake)
+        assertTrue(store.saveTokens("access-1", "refresh-1"))
+
+        // A blank refresh (caller computed an empty rotation) must not
+        // destroy the stored credential — reads treat blank as absent.
+        assertTrue(store.saveTokens("access-2", ""))
+        assertEquals("access-2", store.readAccessToken())
+        assertEquals("refresh-1", store.readRefreshToken())
+        assertEquals("refresh-1", SessionTokenDataSource(fake).readRefreshToken())
+    }
+
+    @Test
     fun blankAccessToken_isRejected() = runBlocking {
         val store = SessionTokenDataSource(FakePreferencesDataStore())
         assertTrue(!store.saveTokens("  ", "refresh-1"))

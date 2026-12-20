@@ -502,15 +502,16 @@ class DefaultNotificationCenter(
     }
 
     /**
-     * Runs a notification callback outside the lock. Any escape (including
-     * a stray CancellationException from non-suspending code) is logged and
-     * swallowed: the queue has already advanced past this item, and the
-     * host's click path must never crash because of a callback.
+     * Runs a notification callback outside the lock. Any escape — Exception
+     * or Error alike (a callback throwing AssertionError/NimplementedError
+     * must not crash the host click path or strand the waiter whose
+     * `result.complete` sits after this call) — is logged and swallowed:
+     * the queue has already advanced past this item.
      */
     private inline fun runCallback(id: String, what: String, block: () -> Unit) {
         try {
             block()
-        } catch (t: Exception) {
+        } catch (t: Throwable) {
             logger.warn(TAG, "$what callback failed: id=$id", t)
         }
     }

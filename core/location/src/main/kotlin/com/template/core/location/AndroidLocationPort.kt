@@ -28,9 +28,11 @@ import com.template.domain.location.port.LocationPort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -328,6 +330,11 @@ class AndroidLocationPort(
             releaseListenerAndThread()
         }
     }
+        // Unlimited downstream buffer (see AndroidNetworkPort): the
+        // forwarder drains callbackFlow's 64-slot internal channel while
+        // the collector is stalled, so a burst of rapid fixes can no
+        // longer trySend-drop the final update past the emission gate.
+        .buffer(Channel.UNLIMITED)
 
     override suspend fun lastKnown(): AppResult<LocationFix> {
         val fix = lastKnownFix()

@@ -34,6 +34,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Theme
 
+/** Upper bound on eagerly composed [CarouselDots] (see clamp there). */
+private const val MAX_CAROUSEL_DOTS = 100
+
 /**
  * Ui-kit-owned carousel state (wraps Material `CarouselState`) so callers
  * can read/control scroll position without importing Material3 types.
@@ -155,7 +158,10 @@ fun rememberPagerState(
     val scope = rememberCoroutineScope()
     val delegate = FoundationRememberPagerState(
         initialPage = initialPage,
-        pageCount = pageCount,
+        // Foundation pager crashes on a negative count (interval list
+        // size >= 0): clamp at the wrapper seam so a caller-computed
+        // count (e.g. items.size - 1 gone wrong) degrades to empty.
+        pageCount = { pageCount().coerceAtLeast(0) },
     )
     return remember(delegate, scope) { PagerState(delegate, scope) }
 }
@@ -226,7 +232,9 @@ fun CarouselDots(
             horizontalArrangement = Arrangement.spacedBy(spacing.gapXs),
             modifier = Modifier.padding(horizontal = spacing.sm, vertical = spacing.xs),
         ) {
-            repeat(pageCount.coerceAtLeast(0)) { index ->
+            // Dots compose eagerly in a Row: clamp absurd counts (e.g. a
+            // server total passed by mistake) so they cannot hang/OOM.
+            repeat(pageCount.coerceIn(0, MAX_CAROUSEL_DOTS)) { index ->
                 Box(
                     modifier = Modifier
                         .size(spacing.gapXs)

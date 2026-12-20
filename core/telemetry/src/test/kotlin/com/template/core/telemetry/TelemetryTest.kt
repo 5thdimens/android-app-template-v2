@@ -68,6 +68,26 @@ class PiiScrubberTest {
     }
 
     @Test
+    fun masksReviewBypassShapes() {
+        // Pass-30 review regressions: map-toString auth header, short
+        // credential keys, quoted opaque bearer, labeled geo pair.
+        val mapHeader = PiiScrubber.scrub("headers={Authorization=Basic dXNlcjpodW50ZXIy}")
+        assertFalse(mapHeader.contains("dXNlcjpodW50ZXIy"))
+        assertTrue(mapHeader.contains("***"))
+        val pass = PiiScrubber.scrub("pass=hunter2")
+        assertFalse(pass.contains("hunter2"))
+        val passphrase = PiiScrubber.scrub("passphrase: correct-horse-9")
+        assertFalse(passphrase.contains("correct-horse-9"))
+        val quotedBearer = PiiScrubber.scrub("Bearer \"opaque-token-value-123\"")
+        assertFalse(quotedBearer.contains("opaque-token-value-123"))
+        val geo = PiiScrubber.scrub("fix latitude=37.774908 longitude=-122.419416 ok")
+        assertFalse(geo.contains("37.774908"))
+        assertFalse(geo.contains("122.419416"))
+        // Diagnostics that merely contain the words survive.
+        assertEquals("passengers: 5 ok", PiiScrubber.scrub("passengers: 5 ok"))
+    }
+
+    @Test
     fun masksCredentialPairsAndPaths() {
         val out = PiiScrubber.scrub("password=hunter2 at /data/user/0/com.template.app/files/media/x.jpg")
         assertFalse(out.contains("hunter2"))
@@ -175,6 +195,22 @@ class PiiScrubberTest {
     }
 
     @Test
+    fun hugeInput_isBoundedAtCapAndMarked() {
+        // Caller-thread bound: scrub work/retention must not scale with a
+        // huge dumped payload (also covers the quadratic-regex shape: one
+        // long alphanumeric run with no '@').
+        val payload = "a".repeat(200_000)
+        val scrubbed = PiiScrubber.scrub("dump $payload user@example.com")
+        assertTrue(
+            "scrubbed length ${scrubbed.length} exceeds cap",
+            scrubbed.length <= PiiScrubber.MAX_SCRUB_INPUT_CHARS + 16,
+        )
+        assertTrue("oversized scrub must be marked", scrubbed.endsWith("…[truncated]"))
+        // Short strings are untouched by the cap (no marker).
+        assertEquals("plain", PiiScrubber.scrub("plain"))
+    }
+
+    @Test
     fun throwableTypeIsClassNameOnly() {
         assertEquals(
             "java.lang.IllegalStateException",
@@ -198,6 +234,15 @@ class BreadcrumbBufferTest {
         val buffer = BreadcrumbBuffer()
         buffer.add(0L, "signed in elena@field.example")
         assertFalse(buffer.snapshot().single().second.contains("elena@"))
+    }
+
+    @Test
+    fun byteBudget_evictsOldestBeyondMaxChars() {
+        val buffer = BreadcrumbBuffer(capacity = 100, maxChars = 100)
+        repeat(3) { buffer.add(it.toLong(), "e".repeat(60)) }
+        val snapshot = buffer.snapshot()
+        assertEquals(1, snapshot.size)
+        assertTrue(snapshot.sumOf { it.second.length } <= 100)
     }
 }
 
@@ -311,6 +356,15 @@ class RotatingFileSinkTest {
         assertThrows(IllegalArgumentException::class.java) {
             RotatingFileSink(File("unused"), maxBytesPerFile = 0L)
         }
+    }
+
+    @Test
+    fun inMemorySink_byteBudget_evictsOldestBeyondMaxChars() {
+        val sink = InMemoryLogSink(capacity = 300, maxChars = 100)
+        repeat(3) { sink.emit(LogEntry(it.toLong(), LogLevel.INFO, "T", "m".repeat(60))) }
+        val snapshot = sink.snapshot()
+        assertEquals(1, snapshot.size)
+        assertEquals(2L, snapshot.single().epochMillis)
     }
 
     @Test

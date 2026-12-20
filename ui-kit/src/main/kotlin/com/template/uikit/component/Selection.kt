@@ -146,6 +146,11 @@ private fun sanitizeRange(range: ClosedFloatingPointRange<Float>): ClosedFloatin
     if (lo.isNaN()) lo = 0f
     if (hi.isNaN()) hi = lo + 1f
     if (hi <= lo) hi = lo + 1f
+    // Float extremes defeat the expansion above (MAX_VALUE + 1f ==
+    // MAX_VALUE; Inf + 1f == Inf): the range is still degenerate or
+    // non-finite, which Material states cannot consume. Fall back to a
+    // unit range so a caller bug degrades visually instead of throwing.
+    if (!lo.isFinite() || !hi.isFinite() || hi <= lo) return 0f..1f
     return lo..hi
 }
 

@@ -36,8 +36,17 @@ class RefreshingAccessTokenPort(
         store.readAccessToken()?.takeIf { it.isNotBlank() }
 
     override suspend fun refreshAccessToken(): String? {
-        val presentedRefresh = store.readRefreshToken()?.takeIf { it.isNotBlank() }
-            ?: return null
+        // The port owns its "failure -> null" contract: a throwing store
+        // must degrade to null (surface the original 401), never escape
+        // into the authenticator and fail the API call with a store error.
+        val presentedRefresh = try {
+            store.readRefreshToken()?.takeIf { it.isNotBlank() }
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Exception) {
+            logger?.warn(TAG, "Token refresh failed (${t.javaClass.simpleName})")
+            null
+        } ?: return null
         val response = try {
             authApi().refresh(RefreshTokenRequestDto(refreshToken = presentedRefresh))
         } catch (t: CancellationException) {
@@ -47,23 +56,40 @@ class RefreshingAccessTokenPort(
             return null
         }
         if (!response.isSuccessful) {
-            if (response.code() == HttpURLConnection.HTTP_UNAUTHORIZED) {
-                // Refresh token rejected: drop the local session so later
-                // requests go out anonymously instead of replaying a dead
-                // credential. A future sign-in writes fresh tokens.
-                store.clearTokens()
-            } else {
-                logger?.warn(TAG, "Token refresh rejected (HTTP ${response.code()})")
+            try {
+                if (response.code() == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                    // Refresh token rejected: drop the local session so later
+                    // requests go out anonymously instead of replaying a dead
+                    // credential. A future sign-in writes fresh tokens.
+                    try {
+                        store.clearTokens()
+                    } catch (t: CancellationException) {
+                        throw t
+                    } catch (t: Exception) {
+                        logger?.warn(TAG, "Clearing rejected tokens failed (${t.javaClass.simpleName})")
+                    }
+                } else {
+                    logger?.warn(TAG, "Token refresh rejected (HTTP ${response.code()})")
+                }
+            } finally {
+                // A close failure must never mask the null result below.
+                runCatching { response.errorBody()?.close() }
             }
-            response.errorBody()?.close()
             return null
         }
         val generated = response.body()?.accessToken?.takeIf { it.isNotBlank() } ?: return null
         val rotatedRefresh = response.body()?.refreshToken?.takeIf { it.isNotBlank() }
-        val persisted = store.saveTokens(
-            accessToken = generated,
-            refreshToken = rotatedRefresh ?: presentedRefresh,
-        )
+        val persisted = try {
+            store.saveTokens(
+                accessToken = generated,
+                refreshToken = rotatedRefresh ?: presentedRefresh,
+            )
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Exception) {
+            logger?.warn(TAG, "Generated token could not be persisted locally (${t.javaClass.simpleName})")
+            false
+        }
         if (!persisted) {
             logger?.warn(TAG, "Generated token could not be persisted locally")
             return null

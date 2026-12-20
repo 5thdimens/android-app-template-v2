@@ -13,6 +13,9 @@ import com.template.domain.media.port.FileStorePort
 import com.template.domain.remote.model.RemoteFileInfo
 import com.template.domain.remote.port.RemoteFilePort
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import retrofit2.Response
 
 /**
@@ -29,6 +32,7 @@ class RemoteFileRepository(
     private val api: TemplateApi,
     private val uploadApi: TemplateUploadApi,
     private val fileStore: FileStorePort,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : RemoteFilePort {
 
     override suspend fun upload(
@@ -94,9 +98,13 @@ class RemoteFileRepository(
         url: String,
         maxBytes: Long,
         onProgress: (bytesReceived: Long, totalBytes: Long?) -> Unit,
-    ): AppResult<StoredBlob> {
+    ): AppResult<StoredBlob> = withContext(ioDispatcher) {
+        // IO-confined: @Streaming error bodies are network-backed and
+        // failure() performs a bounded blocking fill on them; running
+        // on the caller's dispatcher (main, per the README pattern)
+        // against a trickling error body would ANR.
         if (url.isBlank()) {
-            return Result.Failure(
+            return@withContext Result.Failure(
                 NetworkErrorMapper.fromThrowable(
                     IllegalArgumentException("Blank download URL"),
                     endpoint = null,
@@ -104,7 +112,7 @@ class RemoteFileRepository(
             )
         }
         val endpoint = NetworkErrorMapper.sanitizeEndpoint(url)
-        return apiCall(endpoint = endpoint) {
+        apiCall(endpoint = endpoint) {
             val response = api.downloadFile(url)
             if (!response.isSuccessful) {
                 return@apiCall Result.Failure(response.failure(endpoint))
@@ -139,7 +147,22 @@ class RemoteFileRepository(
                     null
                 } else {
                     val source = body.source()
-                    source.request(MAX_ERROR_BODY_BYTES.toLong())
+                    // Bounded fill: request(MAX) blocks until the cap is
+                    // buffered or EOF — a trickling chunked error body
+                    // (bytes arriving just under the socket timeout) would
+                    // otherwise pin this IO thread indefinitely and shrug
+                    // off cancellation. Fill a byte at a time against a
+                    // wall-clock deadline instead (each socket read chunk
+                    // typically buffers the whole body in one pass); on
+                    // deadline we parse whatever arrived (usually nothing
+                    // usable -> no server_code, typed HTTP failure stands).
+                    val deadlineNs = System.nanoTime() +
+                        ERROR_BODY_FILL_TIMEOUT_MS * 1_000_000L
+                    while (source.buffer.size < MAX_ERROR_BODY_BYTES &&
+                        System.nanoTime() < deadlineNs
+                    ) {
+                        if (!source.request(1)) break
+                    }
                     val byteCount = minOf(source.buffer.size, MAX_ERROR_BODY_BYTES.toLong())
                     val text = source.buffer.readString(
                         byteCount,
@@ -155,7 +178,9 @@ class RemoteFileRepository(
                 if (t is CancellationException) throw t
                 null
             } finally {
-                body.close()
+                // A close failure (reset while closing a trickling body)
+                // must never mask the typed HTTP failure computed above.
+                runCatching { body.close() }
             }
         }
         return if (serverCode != null) {
@@ -181,6 +206,7 @@ class RemoteFileRepository(
         const val UPLOAD_ENDPOINT = "files"
         const val FILE_PART_NAME = "file"
         const val MAX_ERROR_BODY_BYTES = 8 * 1024
+        const val ERROR_BODY_FILL_TIMEOUT_MS = 5_000L
         val SERVER_CODE_REGEX = Regex("[A-Za-z0-9_-]{1,64}")
     }
 }

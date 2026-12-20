@@ -96,6 +96,9 @@ internal fun ImeAction.toMaterial(): UiImeAction = when (this) {
  * will see its late value land as an external change. Prefer expressing
  * filtering as an [InputTransformation], which never reaches this adapter.
  */
+/** Frame-time bound for polling parent adoption of an edit (see below). */
+private const val ADOPTION_WINDOW_NANOS = 1_000_000_000L
+
 @Composable
 internal fun rememberSyncedTextFieldState(
     value: String,
@@ -113,12 +116,25 @@ internal fun rememberSyncedTextFieldState(
         snapshotFlow { state.text.toString() }.collect { next ->
             if (next != currentValue) {
                 currentOnChange(next)
-                // Give the parent one frame to adopt the edit into [value]
-                // (a synchronous StateFlow update recomposes within it). If
-                // it rejected the edit or adopted a transformed string, the
-                // authoritative value still differs: resync rather than
-                // leaving the field showing text the parent never accepted.
-                withFrameNanos {}
+                // Poll for adoption instead of a single frame: a
+                // synchronous parent adopts within the first frame, but
+                // an async (VM/StateFlow) parent under load may need
+                // several frames — resyncing after one frame reverts
+                // legitimate edits (pass-30 journey flake: search text
+                // reverted before the VM recomposed). Bounded by frame
+                // time (~1s); a rejecting parent simply pays the bound
+                // before the resync lands. If the edit was rejected or
+                // transformed, the authoritative value still differs:
+                // resync rather than leaving text the parent never
+                // accepted.
+                var startNanos = -1L
+                while (true) {
+                    val frameNanos = withFrameNanos { it }
+                    if (startNanos < 0L) startNanos = frameNanos
+                    if (state.text.toString() != next) break
+                    if (next == currentValue) break
+                    if (frameNanos - startNanos >= ADOPTION_WINDOW_NANOS) break
+                }
                 if (state.text.toString() == next && next != currentValue) {
                     state.syncExternalValue(currentValue)
                 }
@@ -211,10 +227,16 @@ internal val DecimalInputTransformation: InputTransformation =
 internal val NumberInputTransformation: InputTransformation =
     InputTransformation.byValue { _, proposed -> proposed.filter { it.isDigit() } }
 
-/** Rejects edits that would exceed [maxLength] (previous text wins). */
+/**
+ * Rejects edits that would exceed [maxLength] (previous text wins).
+ * A negative cap (caller-computed budget gone wrong) clamps to 0 —
+ * and deletions are always accepted, so even a 0-cap field with
+ * prefilled text can be emptied by backspace instead of freezing.
+ */
 internal fun rejectBeyondLength(maxLength: Int): InputTransformation =
     InputTransformation.byValue { original, proposed ->
-        if (proposed.length <= maxLength) proposed else original
+        val cap = maxLength.coerceAtLeast(0)
+        if (proposed.length <= cap || proposed.length < original.length) proposed else original
     }
 
 /**
@@ -818,7 +840,7 @@ fun TextAreaField(
                     // Counter follows the internal field text (what the user
                     // sees), not the possibly-lagging external value.
                     Text(
-                        text = "${textFieldState.text.length}/$maxLength",
+                        text = "${textFieldState.text.length}/${maxLength.coerceAtLeast(0)}",
                         role = TextRole.BODY_SMALL,
                         color = TextColor.ON_SURFACE_VARIANT,
                         tabularNums = true,

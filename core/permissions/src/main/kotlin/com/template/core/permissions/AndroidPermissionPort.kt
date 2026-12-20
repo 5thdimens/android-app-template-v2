@@ -146,7 +146,7 @@ class AndroidPermissionPort(
                 // commit=true (already on IO): the flag must survive process
                 // death immediately — an async apply() flush lost to a kill
                 // would misread a permanent denial as NotDetermined.
-                prefs.edit(commit = true) {
+                commitFlagEdit {
                     if (granted) {
                         // Grant clears "requested": if the user later revokes
                         // in Settings, rationale=false + requested=false maps
@@ -179,6 +179,22 @@ class AndroidPermissionPort(
         check(!closed.get()) { "AndroidPermissionPort is closed" }
     }
 
+    /**
+     * Synchronous flag persistence (IO dispatcher only): commit() so the
+     * flag survives process death immediately. If the synchronous disk
+     * write fails (commit returns false — memory is already updated),
+     * queue an async apply() of the same editor as a fallback: it may
+     * land once transient disk pressure clears, instead of the flag
+     * being silently lost until the next recording.
+     */
+    private fun commitFlagEdit(mutation: SharedPreferences.Editor.() -> Unit) {
+        val editor = prefs.edit()
+        editor.mutation()
+        if (!editor.commit()) {
+            editor.apply()
+        }
+    }
+
     /** Assigns the flow value inside the main block, under [refreshMutex]. */
     private suspend fun checkLocked(permission: AppPermission): PermissionState {
         checkOpen()
@@ -203,7 +219,7 @@ class AndroidPermissionPort(
             withContext(dispatchers.io) {
                 if (closed.get()) return@withContext
                 if (prefs.getBoolean(requestedKey(permission), false)) {
-                    prefs.edit(commit = true) { remove(requestedKey(permission)) }
+                    commitFlagEdit { remove(requestedKey(permission)) }
                 }
             }
         }

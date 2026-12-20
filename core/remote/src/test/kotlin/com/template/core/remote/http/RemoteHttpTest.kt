@@ -275,6 +275,7 @@ class RemoteHttpTest {
                 ),
             )
             .header("Authorization", "Bearer old")
+.tag(BearerStamp::class.java, BearerStamp)
             .build()
         val response = okhttp3.Response.Builder()
             .request(request)
@@ -315,6 +316,7 @@ class RemoteHttpTest {
             .url(server.url("/files"))
             .post(multipart)
             .header("Authorization", "Bearer old")
+.tag(BearerStamp::class.java, BearerStamp)
             .build()
         val response = okhttp3.Response.Builder()
             .request(request)
@@ -796,17 +798,21 @@ class RemoteHttpTest {
     }
 
     @Test
-    fun lowercaseBearerScheme_isRefreshedAndReplayed() = runBlocking {
+    fun explicitBearerHeader_surfaces401WithoutRefresh() = runBlocking {
+        // Pass-30 contract: a caller-set Authorization header (no
+        // BearerStamp from AuthInterceptor) is explicit credentials —
+        // the authenticator must surface the 401 untouched instead of
+        // swapping in the stored/refreshed token, whatever the scheme
+        // casing. Lowercase parsing of OUR stamped header is covered
+        // by the stamped direct-authenticator tests above.
         server.enqueue(MockResponse().setResponseCode(401).setBody("expired"))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
         val tokens = FakeTokenPort(token = "oldtok", refreshedToken = "newtok")
 
         val result = remoteCall { api(tokens = tokens).textWithAuth("bearer oldtok").bodyOrThrow() }
 
-        assertTrue(result is Result.Success)
-        assertEquals(1, tokens.refreshCalls.get())
+        assertTrue(result is Result.Failure)
+        assertEquals(0, tokens.refreshCalls.get())
         assertEquals("bearer oldtok", server.takeRequest().getHeader("Authorization"))
-        assertEquals("Bearer newtok", server.takeRequest().getHeader("Authorization"))
     }
 
     @Test
@@ -826,6 +832,7 @@ class RemoteHttpTest {
         val request = Request.Builder()
             .url(server.url("/text"))
             .header("Authorization", "Bearer oldtok")
+.tag(BearerStamp::class.java, BearerStamp)
             .build()
         val response = okhttp3.Response.Builder()
             .request(request)

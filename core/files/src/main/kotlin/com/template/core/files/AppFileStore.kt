@@ -418,9 +418,21 @@ class AppFileStore(
             // Age-independent existence (no grace filter), canonical-path
             // confined to the media area: dangling-row reconciliation must
             // not delete a row whose file merely *looks* fresh under a
-            // jumped wall clock.
-            val target = privateFile(ref, mediaDir) ?: return@withContext false
-            target.isFile
+            // jumped wall clock. Unlike the Result-returning siblings this
+            // plain Boolean API must never throw: a storage-init failure
+            // (media dir uncreatable) or a canonicalization IOException on
+            // a malformed ref degrades to false (the sweep caller treats
+            // a false row as dangling and reconciles, which is the safe
+            // direction for a broken store).
+            try {
+                val target = privateFile(ref, mediaDir) ?: return@withContext false
+                target.isFile
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Exception) {
+                logger?.warn(TAG, "exists() failed (${t.javaClass.simpleName})")
+                false
+            }
         }
 
     override suspend fun cleanupTempFiles(olderThan: Instant): AppResult<Unit> =

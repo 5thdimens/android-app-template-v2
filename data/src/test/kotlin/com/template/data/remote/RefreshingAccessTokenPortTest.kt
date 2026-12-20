@@ -28,11 +28,16 @@ private class FakeSessionTokenStore : SessionTokenStore {
     @Volatile var refreshToken: String? = null
     @Volatile var saveResult: Boolean = true
     var clearCalls: Int = 0
+    var throwOnReadRefresh: Boolean = false
+    var throwOnSave: Boolean = false
+    var throwOnClear: Boolean = false
 
     override suspend fun readAccessToken(): String? = accessToken
-    override suspend fun readRefreshToken(): String? = refreshToken
+    override suspend fun readRefreshToken(): String? =
+        if (throwOnReadRefresh) throw IllegalStateException("store exploded") else refreshToken
 
     override suspend fun saveTokens(accessToken: String, refreshToken: String?): Boolean {
+        if (throwOnSave) throw IllegalStateException("store exploded")
         if (!saveResult) return false
         this.accessToken = accessToken
         if (refreshToken != null) this.refreshToken = refreshToken
@@ -41,6 +46,7 @@ private class FakeSessionTokenStore : SessionTokenStore {
 
     override suspend fun clearTokens() {
         clearCalls++
+        if (throwOnClear) throw IllegalStateException("store exploded")
         accessToken = null
         refreshToken = null
     }
@@ -70,6 +76,9 @@ class RefreshingAccessTokenPortTest {
         store.refreshToken = null
         store.saveResult = true
         store.clearCalls = 0
+        store.throwOnReadRefresh = false
+        store.throwOnSave = false
+        store.throwOnClear = false
     }
 
     @After
@@ -148,6 +157,43 @@ class RefreshingAccessTokenPortTest {
         assertEquals(1, store.clearCalls)
         assertNull(store.accessToken)
         assertNull(store.refreshToken)
+    }
+
+    @Test
+    fun refresh_401_clearTokensThrows_returnsNullWithoutThrowing() = runBlocking {
+        // Port contract: store failures degrade to null (surface the 401),
+        // never escape into the authenticator as a store exception.
+        store.accessToken = "expired-access"
+        store.refreshToken = "rejected-refresh"
+        store.throwOnClear = true
+        server.enqueue(MockResponse().setResponseCode(401).setBody("no"))
+
+        assertNull(port().refreshAccessToken())
+        assertEquals(1, store.clearCalls)
+    }
+
+    @Test
+    fun refresh_saveTokensThrows_returnsNullWithoutThrowing() = runBlocking {
+        store.refreshToken = "refresh-1"
+        store.throwOnSave = true
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"accessToken":"generated-access"}"""),
+        )
+
+        assertNull(port().refreshAccessToken())
+    }
+
+    @Test
+    fun refresh_readRefreshThrows_returnsNullWithoutNetwork() = runBlocking {
+        store.accessToken = "expired-access"
+        store.refreshToken = "refresh-1"
+        store.throwOnReadRefresh = true
+
+        assertNull(port().refreshAccessToken())
+        assertEquals(0, server.requestCount)
     }
 
     @Test

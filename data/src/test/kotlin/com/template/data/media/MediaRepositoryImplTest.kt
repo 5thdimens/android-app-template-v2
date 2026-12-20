@@ -91,6 +91,69 @@ class MediaRepositoryImplTest {
     }
 
     @Test
+    fun corruptDatabase_mediaFilesPreservedAndFailureIsTyped() = runTest {
+        // Pass-36 policy invariant: garbage-header DB => media files
+        // are NEVER deleted as orphans. The surface outcome is either
+        // a typed observe failure (mid-file corruption) or an empty
+        // library over a recreated DB (header corruption) — both are
+        // acceptable ONLY with files intact (sweep guard).
+        val stored = (fileStore.saveImageStream(ByteArrayInputStream(pngBytes()), "image/png") as Result.Success).value
+        // Age the file beyond the orphan grace so an unguarded sweep
+        // WOULD delete it if it ever got the chance.
+        assertTrue(File(stored.ref).setLastModified(System.currentTimeMillis() - 120_000L))
+        val dbFile = context.getDatabasePath("media.db")
+        dbFile.parentFile?.mkdirs()
+        File(dbFile.path + "-wal").delete()
+        File(dbFile.path + "-shm").delete()
+        File(dbFile.path + "-journal").delete()
+        dbFile.writeBytes(ByteArray(512) { 0x5A })
+
+        val corruptDb = MediaDatabase.create(context)
+        try {
+            val corruptRepo = MediaRepositoryImpl(
+                corruptDb.mediaDao(),
+                fileStore,
+                databaseWasRecreated = { corruptDb.recreatedAfterCorruption },
+            )
+            val result = corruptRepo.observeLibrary().first()
+            if (result is Result.Failure) {
+                assertEquals("ERR_MEDIA_OBSERVE_FAILED", result.error.code)
+            }
+            assertTrue("media file must survive corrupt-DB handling", File(stored.ref).exists())
+        } finally {
+            corruptDb.close()
+            dbFile.delete()
+            File(dbFile.path + "-wal").delete()
+            File(dbFile.path + "-shm").delete()
+            File(dbFile.path + "-journal").delete()
+        }
+    }
+
+    @Test
+    fun emptyDatabaseWithManyFiles_sweepRefusesMassOrphanDeletion() = runTest {
+        // Mass-orphan guard: aged files + zero rows = possible DB loss
+        // signature. The sweep must refuse to delete them, then heal
+        // once rows exist again (fresh repository = fresh sweep state).
+        val first = (fileStore.saveImageStream(ByteArrayInputStream(pngBytes()), "image/png") as Result.Success).value
+        val second = (fileStore.saveImageStream(ByteArrayInputStream(pngBytes()), "image/png") as Result.Success).value
+        val aged = System.currentTimeMillis() - 120_000L
+        assertTrue(File(first.ref).setLastModified(aged))
+        assertTrue(File(second.ref).setLastModified(aged))
+
+        val library = (repository.observeLibrary().first() as Result.Success).value
+        assertTrue(library.isEmpty())
+        assertTrue("guarded sweep must preserve files", File(first.ref).exists())
+        assertTrue("guarded sweep must preserve files", File(second.ref).exists())
+
+        // A row lands: a fresh sweep may now collect the true orphans.
+        val stored = (fileStore.saveImageStream(ByteArrayInputStream(pngBytes()), "image/png") as Result.Success).value
+        repository.registerCaptured(stored)
+        MediaRepositoryImpl(db.mediaDao(), fileStore).observeLibrary().first()
+        assertFalse("orphans collected once rows exist", File(first.ref).exists())
+        assertFalse("orphans collected once rows exist", File(second.ref).exists())
+    }
+
+    @Test
     fun pruneLibrary_keeps_newest_and_enforces_count_cap() = runTest {
         val first = (repository.importPicked({ ByteArrayInputStream(pngBytes()) }, "image/png") as Result.Success).value
         val second = (repository.importPicked({ ByteArrayInputStream(pngBytes()) }, "image/png") as Result.Success).value

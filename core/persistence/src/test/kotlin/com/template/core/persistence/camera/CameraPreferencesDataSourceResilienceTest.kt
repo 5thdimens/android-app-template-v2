@@ -71,7 +71,8 @@ class CameraPreferencesDataSourceResilienceTest {
         val config = dataSource.config.first()
 
         assertEquals(expected, config)
-        assertEquals("two failed collections retried, third succeeds", 3, store.dataCollections)
+        // +1: the write's late-commit verification pre-reads the store once.
+        assertEquals("write pre-read + two failed collections retried, then succeeds", 4, store.dataCollections)
     }
 
     @Test
@@ -149,8 +150,8 @@ class CameraPreferencesDataSourceResilienceTest {
         assertEquals(2, emissions.size)
         assertEquals(updated, emissions[1])
         assertEquals(
-            "one collection saw the write; the fake store is hot",
-            1,
+            "collector + write verification pre-read saw the write; fake store is hot",
+            2,
             store.dataCollections,
         )
     }

@@ -197,6 +197,10 @@ fun MediaHomeScreen(
                     MediaGrid(
                         items = state.items,
                         onOpenDetail = onOpenDetail,
+                        // Same freeze as Take/Pick during import: opening
+                        // Detail mid-import races the import's prune, which
+                        // can delete the very photo being viewed.
+                        openDetailEnabled = !state.isImporting,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -228,6 +232,7 @@ private fun MediaGrid(
     items: List<MediaItem>,
     onOpenDetail: (String) -> Unit,
     modifier: Modifier = Modifier,
+    openDetailEnabled: Boolean = true,
 ) {
     val spacing = Theme.spacing
     // One formatter per grid composition instead of one per visible cell on
@@ -262,7 +267,7 @@ private fun MediaGrid(
             val openLabel = stringResource(R.string.media_open_photo)
             Card(
                 modifier = Modifier.aspectRatio(1f),
-                onClick = { onOpenDetail(item.id) },
+                onClick = if (openDetailEnabled) ({ onOpenDetail(item.id) }) else null,
                 onClickLabel = openLabel,
             ) {
                 Box(contentAlignment = Alignment.Center) {

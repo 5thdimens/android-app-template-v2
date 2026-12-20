@@ -46,6 +46,24 @@ class FieldSyncJourneyE2ETest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
 
+    /**
+     * Dismisses the IME the way a user reading search results would.
+     * With the keyboard open, the LazyColumn viewport above it can be
+     * too short to compose the first result card at all (diagnosed
+     * pass-30: count text "1 submissions" but zero card nodes in the
+     * semantics tree), which flakes the search waits below.
+     */
+    private fun dismissIme() {
+        val imm = composeRule.activity
+            .getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+        composeRule.runOnUiThread {
+            imm?.hideSoftInputFromWindow(
+                composeRule.activity.window.decorView.windowToken, 0,
+            )
+        }
+        composeRule.waitForIdle()
+    }
+
     @Test
     fun signIn_download_openDetail_search_guidelines_andValidation_journey() {
         // 1. Sign in (local fake session; text input via semantics).
@@ -54,9 +72,20 @@ class FieldSyncJourneyE2ETest {
         // Stitch mock prefills demo credentials; replace (not append).
         textFields[0].performTextReplacement("elena@example.com")
         textFields[1].performTextReplacement("secret1")
-        // Submit through semantics so the IME cannot occlude the touch target.
-        composeRule.onNodeWithText("Sign in")
-            .performSemanticsAction(SemanticsActions.OnClick)
+        // Real touch click on device (pass-30 review): a semantics
+        // action would mask IME occlusion of the primary CTA, which
+        // this journey exists to catch. Wait (bounded, like every
+        // other step) for the button to actually be displayed first:
+        // after the credential replacements the IME window is still
+        // settling its insets on a loaded emulator, and a bare
+        // assertIsDisplayed races that layout.
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            runCatching {
+                composeRule.onNodeWithText("Sign in").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithText("Sign in").performClick()
 
         // 2. Templates empty state, then download seeds the design records
         composeRule.waitUntil(timeoutMillis = 10_000) {
@@ -87,12 +116,14 @@ class FieldSyncJourneyE2ETest {
         }
         val searchField = composeRule.onAllNodes(hasSetTextAction())[0]
         searchField.performTextInput("Soil")
+        dismissIme()
         composeRule.waitUntil(timeoutMillis = 10_000) {
             composeRule.onAllNodesWithText("Soil Moisture Core #12").fetchSemanticsNodes().isNotEmpty() &&
                 composeRule.onAllNodesWithText("Canopy Density Transect 4A")
                     .fetchSemanticsNodes().isEmpty()
         }
         searchField.performTextReplacement("")
+        dismissIme()
         composeRule.waitUntil(timeoutMillis = 10_000) {
             composeRule.onAllNodesWithText("Canopy Density Transect 4A")
                 .fetchSemanticsNodes().isNotEmpty()

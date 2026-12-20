@@ -1,7 +1,7 @@
 package com.template.uikit.component
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.defaultMinSize
@@ -25,8 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Icons
@@ -163,8 +161,16 @@ fun FilterChip(
                     minHeight = Theme.spacing.fieldHeight,
                 )
                 .clip(RoundedCornerShape(50))
-                .clickable(enabled = enabled, role = Role.Checkbox, onClick = onClick)
-                .semantics { this.selected = selected },
+                // toggleable (not clickable + selected semantics): TalkBack
+                // derives the checked state from ToggleableState, which
+                // only toggleable/selectable publish — a bare `selected`
+                // property announces "not checked" in both states.
+                .toggleable(
+                    value = selected,
+                    onValueChange = { onClick() },
+                    enabled = enabled,
+                    role = Role.Checkbox,
+                ),
         ) {
             Surface(
                 // Disabled loses the selected ink-fill (and its text contrast

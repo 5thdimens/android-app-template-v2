@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.ShapeToken
 import com.template.uikit.theme.Theme
@@ -65,11 +66,16 @@ fun SkeletonBox(
     ) {
         val widthPx = constraints.maxWidth.toFloat()
         // Finite-width guard: in an unbounded parent (horizontal lazy list)
-        // maxWidth is Infinity and an infinite-offset gradient renders
-        // nothing. The infinite transition is created ONLY on the shimmer
-        // path — creating it unconditionally kept a frame-clock animation
+        // maxWidth is Constraints.Infinity (Int.MAX_VALUE) — whose Float
+        // conversion is finite (2.1474836E9f), so the sentinel must be
+        // checked in Int space or the guard never fires and the highlight
+        // sweeps across ~2 billion px (flat colour, animation wasted).
+        // The infinite transition is created ONLY on the shimmer path —
+        // creating it unconditionally kept a frame-clock animation
         // running even for static (shimmerEnabled=false) skeletons.
-        if (shimmerEnabled && widthPx.isFinite() && widthPx > 0f) {
+        if (shimmerEnabled && constraints.maxWidth != Constraints.Infinity &&
+            widthPx.isFinite() && widthPx > 0f
+        ) {
             val transition = rememberInfiniteTransition(label = "SkeletonShimmer")
             val sweep by transition.animateFloat(
                 initialValue = 0f,
@@ -107,6 +113,9 @@ fun SkeletonBox(
 
 /** Shimmer sweep period for [SkeletonBox]. */
 private const val SHIMMER_DURATION_MS = 1400
+
+/** Upper bound on eagerly composed [SkeletonList] rows (see clamp there). */
+private const val MAX_SKELETON_ROWS = 100
 
 /**
  * One skeleton list row: avatar disc + two text bars + trailing block,
@@ -159,10 +168,15 @@ fun SkeletonList(
     showDividers: Boolean = true,
     shimmerEnabled: Boolean = true,
 ) {
+    // The rows are composed eagerly in a Column (not lazy): an absurd
+    // count (e.g. a server total passed by mistake) would hang/OOM the
+    // main thread. Placeholder rows past a few dozen are visually
+    // indistinguishable anyway — clamp the eager composition.
+    val safeCount = itemCount.coerceIn(0, MAX_SKELETON_ROWS)
     Column(modifier = modifier.fillMaxWidth()) {
-        repeat(itemCount.coerceAtLeast(0)) { index ->
+        repeat(safeCount) { index ->
             SkeletonListItem(shimmerEnabled = shimmerEnabled)
-            if (showDividers && index < itemCount - 1) {
+            if (showDividers && index < safeCount - 1) {
                 Divider(modifier = Modifier.padding(horizontal = Theme.spacing.md))
             }
         }

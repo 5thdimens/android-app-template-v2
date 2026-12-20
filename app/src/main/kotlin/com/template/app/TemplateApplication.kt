@@ -89,23 +89,13 @@ class TemplateApplication : Application() {
 
         // Install the trap before DI setup so a wiring failure is logged too.
         val previous = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            telemetryLogger.error(
-                TAG,
-                "Uncaught exception on ${thread.name}",
-                throwable,
-            )
-            telemetryLogger.breadcrumb("uncaught exception on ${thread.name}")
-            fileSink.flush()
-            if (previous != null) {
-                previous.uncaughtException(thread, throwable)
-            } else {
-                // Without a previous handler the process would linger on a
-                // dead thread; terminate explicitly like the platform does.
-                android.os.Process.killProcess(android.os.Process.myPid())
-                System.exit(10)
-            }
-        }
+        Thread.setDefaultUncaughtExceptionHandler(
+            createUncaughtExceptionTrap(
+                logger = telemetryLogger,
+                flush = { fileSink.flush() },
+                previous = previous,
+            ),
+        )
 
         // Composition root: bind every :domain port to its implementation.
         startKoin {
@@ -116,5 +106,52 @@ class TemplateApplication : Application() {
 
     private companion object {
         const val TAG = "TemplateApp"
+    }
+}
+
+/**
+ * Crash trap: log through telemetry, flush the file sink, then delegate
+ * to [previous] (or terminate when there is none — a process lingering
+ * on a dead thread is worse than an explicit exit). Telemetry is
+ * best-effort: a throwing sink/flush must never block delegation, hence
+ * the contained catches. Extracted (with injectable [onNoPrevious]) so
+ * the delegation contract is JVM-testable without dying in the test
+ * process.
+ */
+internal fun createUncaughtExceptionTrap(
+    logger: com.template.core.foundation.log.Logger,
+    flush: () -> Unit,
+    previous: Thread.UncaughtExceptionHandler?,
+    onNoPrevious: () -> Unit = {
+        android.os.Process.killProcess(android.os.Process.myPid())
+        System.exit(10)
+    },
+): Thread.UncaughtExceptionHandler = Thread.UncaughtExceptionHandler { thread, throwable ->
+    // Separate guards: a throwing error-log must not skip the breadcrumb
+    // (crash context) — each telemetry sink call is independently contained.
+    try {
+        logger.error(
+            "TemplateApp",
+            "Uncaught exception on ${thread.name}",
+            throwable,
+        )
+    } catch (_: Exception) {
+        // Swallowed: the crash path continues below regardless.
+    }
+    try {
+        logger.breadcrumb("uncaught exception on ${thread.name}")
+    } catch (_: Exception) {
+        // Swallowed: flush + delegation below still run.
+    }
+    try {
+        flush()
+    } catch (_: Exception) {
+        // flush() already maps its own failures to false; belt and
+        // braces so delegation below always runs.
+    }
+    if (previous != null) {
+        previous.uncaughtException(thread, throwable)
+    } else {
+        onNoPrevious()
     }
 }

@@ -132,6 +132,19 @@ class NotificationCenterTest {
     }
 
     @Test
+    fun throwingErrorSnackbarCallbackIsContainedAndQueueAdvances() {
+        // Error (not Exception): must be contained the same way, or the
+        // throw escapes completeSnackbar and strands the show waiter.
+        val center = center()
+        val id = center.snackbar(
+            UiText.Raw("boom"),
+            action = SnackbarAction(UiText.Raw("Go")) { throw AssertionError("callback bug") },
+        )
+        center.completeSnackbar(id, actionPerformed = true) // must not throw
+        assertTrue(center.snackbars.value.isEmpty())
+    }
+
+    @Test
     fun confirmDialog_extraActionWithConfirmRoleCannotHijackPrimaryAction() = runTest {
         val center = center()
         var primaryClicks = 0

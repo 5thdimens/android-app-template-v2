@@ -51,6 +51,13 @@ class MediaRepositoryImpl(
     private val dispatchers: DispatcherProvider = DispatcherProvider.Default,
     private val clock: Clock = Clock.SYSTEM,
     private val logger: Logger? = null,
+    /**
+     * True when the database was recreated after corruption
+     * (`MediaDatabase.recreatedAfterCorruption`): the row set is
+     * empty-by-accident, so orphan deletion is refused outright
+     * (see the mass-orphan guard in the sweep).
+     */
+    private val databaseWasRecreated: () -> Boolean = { false },
 ) : MediaRepositoryPort {
 
     /**
@@ -64,6 +71,13 @@ class MediaRepositoryImpl(
 
     @Volatile
     private var sweepCompleted = false
+
+    /**
+     * Latched under [sweepMutex] so a refused sweep (mass-orphan guard)
+     * logs its ERROR once per process instead of on every collection if
+     * a later phase failure forces a re-run.
+     */
+    private var sweepRefusalLogged = false
 
     /**
      * Serializes row/file mutations (register insert, delete, prune) so two
@@ -453,7 +467,40 @@ class MediaRepositoryImpl(
                         // row from the library; they never delete it).
                         val knownRefs = entities.map { it.ref }.toSet()
                         val listedRefs = listed.value.toSet()
+                        // Mass-orphan guard (pass 36 corruption policy):
+                        // refuse orphan deletions when the database was
+                        // recreated after corruption (the header guard
+                        // in MediaDatabase.create flags it), or — as a
+                        // backstop for DB loss without a bad header —
+                        // when an empty row set faces multiple live
+                        // files (never a legitimate steady state:
+                        // delete/prune remove files WITH their rows).
+                        // A single stray against a healthy empty DB
+                        // still sweeps normally and self-heals.
+                        val massOrphanGuardTripped =
+                            databaseWasRecreated() ||
+                                (entities.isEmpty() && listed.value.size > 1)
+                        if (massOrphanGuardTripped) {
+                            // Refusal is a COMPLETED sweep for this process,
+                            // not a failure: the guard condition (recreated
+                            // DB / empty rows) cannot change by re-running,
+                            // and marking failure made every later collection
+                            // re-run both sweep phases (listing IO + ERROR
+                            // log) before its first emission for the life of
+                            // the process. Healing is restart-based, as
+                            // before: the next process re-evaluates with a
+                            // valid header / (possibly) restored rows.
+                            if (!sweepRefusalLogged) {
+                                sweepRefusalLogged = true
+                                logger?.error(
+                                    TAG,
+                                    "Orphan sweep refused: ${listed.value.size} media files " +
+                                        "with no database rows (possible DB loss); files preserved",
+                                )
+                            }
+                        }
                         for (ref in listed.value) {
+                            if (massOrphanGuardTripped) break
                             if (ref in knownRefs) continue
                             try {
                                 val deleted = withContext(NonCancellable) { fileStore.delete(ref) }
