@@ -3448,3 +3448,29 @@ XML-counted (738 + OTP/rating/carousel probes 3); gates + full
 stopped after, no emulator booted (host-only pass). Remaining
 items are the decided deferrals only (real backend/pins, keystore
 replacement, per-release API 36/37 connected re-verification).
+
+## Forty-first-pass audit — Dec 20, 2026 (partial-value clear trap)
+
+- **Fixed — `TimeField` partial pair trapped its value**: with only
+  one of hour/minute set, the field rendered the placeholder but
+  the clear affordance required BOTH parts non-null, so the stale
+  partial value could not be cleared without opening the picker.
+  Clear now keys on either part being set (mirrors the invalid-pair
+  handling, which already allowed clearing). Regression probe
+  failed pre-fix (no clear node) and passes post-fix.
+- Re-checked analogous clear conditions (SearchBar/TextField key
+  on non-empty single-value text — sound), production
+  `require`/`check` sites reachable from caller/platform input
+  (`PendingDialog` action contracts are caught and dropped in
+  `NotificationCenter`; platform `Location` mapping finite/range-
+  guards every field before constructing `LocationFix`;
+  file-store directory checks map to typed failures except
+  `exists()`, hardened in pass 38), and `RemoteConfig` validation
+  (fail-fast by design at the composition root).
+
+Verification: **JVM 742/742** forced `--no-build-cache`,
+XML-counted (741 + TimeField partial-clear probe); gates + full
+`lintDebug` clean; RAM ≥7.8 GiB checked before runs, daemons
+stopped after, no emulator booted (host-only pass). Remaining
+items are the decided deferrals only (real backend/pins, keystore
+replacement, per-release API 36/37 connected re-verification).

@@ -49,6 +49,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -1158,6 +1159,30 @@ class AuditFixesAndGapsTest {
         }
         composeRule.onNodeWithText("Scroll extremes").performClick()
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun timeField_partialValue_showsClearAffordance() {
+        // Partial pair (hour set, minute null) renders the placeholder,
+        // but the user must still be able to clear the stale hour —
+        // the clear affordance keys on EITHER part being set.
+        val cleared = AtomicBoolean(false)
+        setContent {
+            TimeField(
+                hour = 10,
+                minute = null,
+                onTimeChange = { hour, minute ->
+                    if (hour == null && minute == null) cleared.set(true)
+                },
+                placeholder = "Pick time",
+                confirmLabel = "OK",
+                showClearButton = true,
+                clearLabel = "Clear time",
+            )
+        }
+        composeRule.onNodeWithContentDescription("Clear time").performClick()
+        composeRule.waitForIdle()
+        assertTrue("partial time must be clearable", cleared.get())
     }
 
     @Test

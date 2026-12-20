@@ -689,7 +689,10 @@ fun TimeField(
                     )
                     }
                 }
-                if (hour != null && minute != null && showClearButton && enabled) {
+                // Either part set shows clear: a partial pair (hour only)
+                // renders the placeholder but must still be clearable —
+                // requiring both trapped the stale partial value.
+                if ((hour != null || minute != null) && showClearButton && enabled) {
                     ClearFieldButton(
                         contentDescription = clearLabel,
                         enabled = enabled,
