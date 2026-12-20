@@ -508,6 +508,9 @@ fun FileField(
  * not preserved (the emitted value is the filled digits in order).
  */
 @OptIn(ExperimentalLayoutApi::class)
+/** Upper bound on eagerly composed [OtpField] boxes (see clamp there). */
+private const val MAX_OTP_LENGTH = 32
+
 @Composable
 fun OtpField(
     value: String,
@@ -520,8 +523,11 @@ fun OtpField(
     testTag: String? = null,
 ) {
     // Degenerate lengths render no boxes instead of crashing
-    // composition (consistent with sibling count arguments).
-    val safeLength = length.coerceAtLeast(0)
+    // composition (consistent with sibling count arguments), and absurd
+    // lengths clamp: every box is a focusable text field composed
+    // eagerly in a Row, so an unbounded length would hang/OOM the main
+    // thread (32 boxes still exceeds any real OTP).
+    val safeLength = length.coerceIn(0, MAX_OTP_LENGTH)
     var focusedIndex by remember { mutableIntStateOf(-1) }
     val focusRequesters = remember(safeLength) { List(safeLength) { FocusRequester() } }
     val digits: List<Char?> = remember(value, safeLength) {

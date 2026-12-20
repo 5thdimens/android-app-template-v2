@@ -91,15 +91,31 @@ tasks.register("verifyModuleDag") {
             check(buildFile.exists()) { "Missing build file for $module: $buildFile" }
             val mainDeps = mutableSetOf<String>()
             val testDeps = mutableSetOf<String>()
-            for (rawLine in buildFile.readLines()) {
-                // Strip // line comments first so a commented-out
-                // dependency cannot false-positive (or mask real edges).
-                val line = rawLine.substringBefore("//")
-                val isTestEdge = testConfiguration.containsMatchIn(line)
-                for (match in projectDep.findAll(line)) {
+            fun scanDeps(text: String) {
+                val isTestEdge = testConfiguration.containsMatchIn(text)
+                for (match in projectDep.findAll(text)) {
                     (if (isTestEdge) testDeps else mainDeps) += match.groupValues[1]
                 }
             }
+            // Per-line scan with a rolling buffer: a dependency split
+            // across lines (`implementation(\n project(":x")\n)`) must not
+            // slip past — accumulate until the closing paren lands, then
+            // classify by the configuration keyword on the first line.
+            var pending: String? = null
+            for (rawLine in buildFile.readLines()) {
+                // Strip // line comments first so a commented-out
+                // dependency cannot false-positive (or mask real edges).
+                val stripped = rawLine.substringBefore("//")
+                val text = pending?.let { "$it $stripped" } ?: stripped
+                val openIndex = text.indexOf("project(")
+                if (openIndex >= 0 && text.indexOf(')', openIndex) < 0) {
+                    pending = text
+                    continue
+                }
+                pending = null
+                scanDeps(text)
+            }
+            pending?.let(::scanDeps)
             for (dep in mainDeps - allowed) {
                 violations += "$module -> $dep (not in DAG allowlist)"
             }
@@ -221,10 +237,21 @@ tasks.register("verifyDesignTokens") {
                 // Component files are scanned by the "component" pass;
                 // the theme-definitions pass covers theme/ only.
                 if (kind == "theme-definitions" && rel.contains("/component/")) continue
+                // Preview scope is brace-tracked: suppression applies only
+                // inside the @Preview function body. (The previous latch
+                // never reset, silently disabling dp checks for the rest
+                // of any file containing a preview.)
                 var inPreview = false
+                var previewBaseDepth = 0
+                var previewEntered = false
+                var braceDepth = 0
                 source.readLines().forEachIndexed { index, rawLine ->
                     val line = rawLine.substringBefore("//")
-                    if (line.contains("@Preview")) inPreview = true
+                    if (line.contains("@Preview")) {
+                        inPreview = true
+                        previewBaseDepth = braceDepth
+                        previewEntered = false
+                    }
                     fun bad(rule: String) {
                         violations += "$rel:${index + 1} [$rule] ${line.trim()}"
                     }
@@ -253,6 +280,14 @@ tasks.register("verifyDesignTokens") {
                             if (materialTheme.containsMatchIn(line)) bad("MaterialTheme")
                             if (rawLocal.containsMatchIn(line)) bad("raw composition local")
                             if (dpLiteral.containsMatchIn(line) && !inPreview) bad("dp/sp literal")
+                        }
+                    }
+                    braceDepth += line.count { it == '{' } - line.count { it == '}' }
+                    if (inPreview) {
+                        if (braceDepth > previewBaseDepth) {
+                            previewEntered = true
+                        } else if (previewEntered && braceDepth <= previewBaseDepth) {
+                            inPreview = false
                         }
                     }
                 }

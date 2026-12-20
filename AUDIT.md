@@ -3416,3 +3416,35 @@ clean; RAM checked before every run (≥6.7 GiB available at close),
 emulator and daemons stopped after. Remaining items are the
 decided deferrals only (real backend/pins, keystore replacement,
 per-release API 36/37 connected re-verification).
+
+## Fortieth-pass audit — Dec 20, 2026 (unbounded eager counts + gate parser holes)
+
+- **Unbounded eager composition counts** (same defect class as the
+  pass-38 skeleton/dots clamps, found by re-scanning every
+  `repeat(`/`List(` in ui-kit): `OtpField(length)` composed one
+  focusable text field per box with no upper bound — now clamped
+  to 32. `RatingBar(maxStars)` composed one star per count — now
+  clamped to 100. Negative/zero were already safe in both.
+  Carousel `scrollToItem` extremes probed safe (the delegate
+  coerces into range) and kept as a regression.
+- **Architecture-gate parser holes** (build scripts, personally
+  found): `verifyDesignTokens` set `inPreview = true` on the first
+  `@Preview` and never reset it, silently disabling dp/sp checks
+  for the rest of any file containing a preview — now brace-depth
+  tracked so suppression covers only the preview function body.
+  `verifyModuleDag` scanned per line and missed a `project(...)`
+  dependency split across lines — now buffers until the closing
+  paren. Both fixes negative-probed: a post-preview dp literal and
+  a multi-line smuggled `:domain` edge into `:core:clipboard` are
+  now caught (probes reverted after capture).
+- Re-read and sound this pass: `:core:clipboard` (contained,
+  documented empty-text semantics), `SettingsScreen` index mapping
+  (options derived from the same entries), `Pagination`/
+  `Connectivity`/`Menu` numeric surfaces.
+
+Verification: **JVM 741/741** forced `--no-build-cache`,
+XML-counted (738 + OTP/rating/carousel probes 3); gates + full
+`lintDebug` clean; RAM ≥8.9 GiB checked before runs, daemons
+stopped after, no emulator booted (host-only pass). Remaining
+items are the decided deferrals only (real backend/pins, keystore
+replacement, per-release API 36/37 connected re-verification).

@@ -1110,6 +1110,57 @@ class AuditFixesAndGapsTest {
     }
 
     @Test
+    fun otpField_hugeLength_rendersClamped() {
+        setContent {
+            OtpField(
+                value = "123456",
+                onValueChange = {},
+                length = 100_000,
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("1").assertExists()
+    }
+
+    @Test
+    fun ratingBar_hugeMaxStars_rendersClamped() {
+        setContent {
+            RatingBar(rating = 3f, maxStars = 100_000)
+        }
+        composeRule.waitForIdle()
+        // Read-only bars merge descendants; the star tags live in the
+        // unmerged tree.
+        composeRule.onNodeWithTag("rating_star_0", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun carouselState_scrollToItemExtremeIndices_doNotCrash() {
+        setContent {
+            val carouselState = rememberCarouselState(itemCount = { 3 })
+            val scope = rememberCoroutineScope()
+            Column {
+                Button(
+                    text = "Scroll extremes",
+                    onClick = {
+                        carouselState.animateScrollToItemAsync(-1)
+                        carouselState.animateScrollToItemAsync(Int.MAX_VALUE)
+                        scope.launch { carouselState.scrollToItem(-5) }
+                    },
+                )
+                HorizontalUncontainedCarousel(
+                    itemCount = 3,
+                    state = carouselState,
+                    modifier = Modifier.height(120.dp),
+                ) { index ->
+                    Text(text = "Item $index")
+                }
+            }
+        }
+        composeRule.onNodeWithText("Scroll extremes").performClick()
+        composeRule.waitForIdle()
+    }
+
+    @Test
     fun scaffold_maxWidthContainer_smoke() {
         setContent {
             MaxWidthContainer {

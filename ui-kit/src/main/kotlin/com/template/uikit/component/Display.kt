@@ -27,6 +27,9 @@ import com.template.uikit.theme.Icons
 import com.template.uikit.theme.Theme
 import kotlin.math.roundToInt
 
+/** Upper bound on eagerly composed [RatingBar] stars (see clamp there). */
+private const val MAX_RATING_STARS = 100
+
 /** Colour intent for display tiles (metric/avatar fills). */
 enum class DisplayTint { PRIMARY_CONTAINER, SECONDARY_CONTAINER, TERTIARY_CONTAINER, SURFACE_VARIANT }
 
@@ -143,7 +146,10 @@ fun RatingBar(
     // NaN passes through coerceIn untouched and roundToInt() throws on
     // it: sanitize first (same degradation as the sliders).
     val safeRating = if (rating.isNaN()) 0f else rating
-    val filled = safeRating.coerceIn(0f, maxStars.coerceAtLeast(0).toFloat()).roundToInt()
+    // Stars compose eagerly in a Row: an absurd maxStars (caller passing
+    // a server total by mistake) would hang/OOM composition — clamp.
+    val safeMaxStars = maxStars.coerceIn(0, MAX_RATING_STARS)
+    val filled = safeRating.coerceIn(0f, safeMaxStars.toFloat()).roundToInt()
     // Merge descendants ONLY when read-only: merging an interactive bar
     // would collapse the per-star radio semantics/actions into one node
     // and screen readers could no longer adjust each star.
@@ -155,7 +161,7 @@ fun RatingBar(
         horizontalArrangement = Arrangement.spacedBy(Theme.spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        repeat(maxStars.coerceAtLeast(0)) { index ->
+        repeat(safeMaxStars) { index ->
             val isFilled = index < filled
             // 48dp touch target (design-system minimum); the 24dp glyph
             // stays optically centred inside it.
