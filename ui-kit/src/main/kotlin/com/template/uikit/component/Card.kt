@@ -215,11 +215,11 @@ fun Surface(
         contentColor = contentColor,
         border = if (bordered) BorderStroke(1.dp, Theme.colors.outlineVariant) else null,
         shadowElevation = if (shadowElevation == androidx.compose.ui.unit.Dp.Unspecified) {
-            0.dp
+            Theme.spacing.none
         } else {
             shadowElevation
         },
-        tonalElevation = 0.dp,
+        tonalElevation = Theme.spacing.none,
         content = content,
     )
 }

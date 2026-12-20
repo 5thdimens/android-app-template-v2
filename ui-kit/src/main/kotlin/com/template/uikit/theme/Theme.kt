@@ -279,6 +279,17 @@ data class Spacing(
     val stepperButton: androidx.compose.ui.unit.Dp = 28.dp,
     val colorSwatch: androidx.compose.ui.unit.Dp = 24.dp,
     val attachmentPillHeight: androidx.compose.ui.unit.Dp = 32.dp,
+    // Hairline borders and floating elevation (dialog/snackbar shadow) plus
+    // the specimen icon slots added with the Alert Dialogs / Field Inputs
+    // chrome — kept here so components never hardcode dp.
+    val hairline: androidx.compose.ui.unit.Dp = 1.dp,
+    val floatingShadowElevation: androidx.compose.ui.unit.Dp = 6.dp,
+    val dialogHeroIconWidth: androidx.compose.ui.unit.Dp = 96.dp,
+    val dialogHeroIconHeight: androidx.compose.ui.unit.Dp = 80.dp,
+    val dialogHeroGlyph: androidx.compose.ui.unit.Dp = 28.dp,
+    val pillIcon: androidx.compose.ui.unit.Dp = 16.dp,
+    // Alert/confirm dialog backdrop blur, matching LoadingOverlay's 4dp.
+    val dialogBackdropBlur: androidx.compose.ui.unit.Dp = 4.dp,
 )
 
 internal val LocalSpacing = staticCompositionLocalOf { Spacing() }

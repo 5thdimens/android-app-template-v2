@@ -1,6 +1,7 @@
 package com.template.core.remote
 
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrl
 
 /**
  * HTTP client configuration, built once in the composition root (`:app`)
@@ -32,6 +33,21 @@ data class RemoteConfig(
         require(certificatePins.all { PIN_REGEX.matches(it) }) {
             "RemoteConfig pins must look like host=sha256/<base64>"
         }
+    }
+
+    /**
+     * Trusted origin for bearer credentials, derived from [baseUrl] as
+     * `scheme://host:effectivePort` with [okhttp3.HttpUrl] normalisation
+     * (lower-case scheme/host, scheme default port filled in — e.g.
+     * `https://api.example.com/` → `https://api.example.com:443`).
+     * `AuthInterceptor` attaches tokens and `TokenAuthenticator`
+     * refreshes/replays only for requests to this exact origin; absolute
+     * `@Url` calls to any other host go out anonymously and never trigger
+     * a refresh. An unparseable [baseUrl] fails fast here
+     * (IllegalArgumentException).
+     */
+    val trustedOrigin: String = baseUrl.toHttpUrl().let { url ->
+        "${url.scheme}://${url.host}:${url.port}"
     }
 
     private companion object {

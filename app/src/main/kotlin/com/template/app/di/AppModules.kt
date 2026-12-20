@@ -26,9 +26,15 @@ import com.template.app.BuildConfig
 import com.template.core.remote.RemoteConfig
 import com.template.core.remote.http.RetrofitFactory
 import com.template.core.remote.http.api
+import com.template.core.remote.http.withRedirectsDisabled
+import com.template.core.remote.http.withoutAuthenticator
+import com.template.core.persistence.remote.SessionTokenDataSource
 import com.template.data.media.MediaRepositoryImpl
+import com.template.data.remote.RefreshingAccessTokenPort
 import com.template.data.remote.RemoteFileRepository
 import com.template.data.remote.TemplateApi
+import com.template.data.remote.TemplateAuthApi
+import com.template.data.remote.TemplateUploadApi
 import com.template.data.survey.InMemorySession
 import com.template.data.survey.InMemorySurveyRepository
 import com.template.domain.camera.port.CameraPort
@@ -64,8 +70,8 @@ import com.template.domain.survey.usecase.SignInUseCase
 import com.template.domain.survey.usecase.SignOutUseCase
 import com.template.domain.survey.usecase.SyncAllPendingUseCase
 import com.template.domain.remote.port.AccessTokenPort
-import com.template.domain.remote.port.NoOpAccessTokenPort
 import com.template.domain.remote.port.RemoteFilePort
+import com.template.domain.remote.port.SessionTokenStore
 import com.template.domain.permission.usecase.EnsureCameraPermissionUseCase
 import com.template.domain.settings.port.UserPreferencesPort
 import com.template.domain.settings.usecase.ObserveUserPreferencesUseCase
@@ -135,9 +141,25 @@ fun appModule(
     // Remote HTTP (:core:remote + :data/remote): one OkHttpClient/Retrofit
     // pair per process. Base URL comes from BuildConfig (env/Gradle property
     // in app/build.gradle.kts); request logging is debug-only and redacted.
-    // Auth is anonymous until a real session/token store replaces the NoOp
-    // binding (see AccessTokenPort contract in :domain).
-    single<AccessTokenPort> { NoOpAccessTokenPort }
+    // Bearer auth (generate-on-401 model): the access token is generated
+    // ONLY by a refresh round-trip after a 401 (single-flight, in
+    // :core:remote's authenticator), persisted locally via
+    // SessionTokenStore, and then attached to every request by
+    // AuthInterceptor from that local store. `accessToken()` itself is a
+    // pure local read and never touches the network. The refresh call
+    // runs on a no-authenticator view of the shared client so a rejected
+    // refresh surfaces instead of recursing. A future sign-in flow writes
+    // the initial tokens through the same store.
+    single<SessionTokenStore> { SessionTokenDataSource(appContext, get()) }
+    single<AccessTokenPort> {
+        RefreshingAccessTokenPort(store = get(), authApi = { get() })
+    }
+    single<TemplateAuthApi> {
+        RetrofitFactory.create(
+            config = get(),
+            client = get<OkHttpClient>().withoutAuthenticator(),
+        ).api()
+    }
     single<RemoteConfig> {
         RemoteConfig(
             baseUrl = BuildConfig.API_BASE_URL,
@@ -149,7 +171,17 @@ fun appModule(
     }
     single<Retrofit> { RetrofitFactory.create(config = get(), client = get()) }
     single<TemplateApi> { get<Retrofit>().api() }
-    single<RemoteFilePort> { RemoteFileRepository(api = get(), fileStore = get()) }
+    // Uploads run on a no-redirect view of the shared client (same connection
+    // pool, interceptors and authenticator): a 3xx must surface as a typed
+    // failure, not be followed — 301/302/303 convert the POST to a GET
+    // follow-up without consulting body one-shot.
+    single<TemplateUploadApi> {
+        RetrofitFactory.create(
+            config = get(),
+            client = get<OkHttpClient>().withRedirectsDisabled(),
+        ).api()
+    }
+    single<RemoteFilePort> { RemoteFileRepository(api = get(), uploadApi = get(), fileStore = get()) }
 
     // Private file store (:core:files)
     single<FileStorePort> { AppFileStore(appContext, get(), get(), get()) }

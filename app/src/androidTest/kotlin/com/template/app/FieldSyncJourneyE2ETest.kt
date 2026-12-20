@@ -48,13 +48,15 @@ class FieldSyncJourneyE2ETest {
 
     @Test
     fun signIn_download_openDetail_search_guidelines_andValidation_journey() {
-        // 1. Sign in (local fake session; text input via semantics avoids IME races)
+        // 1. Sign in (local fake session; text input via semantics).
         composeRule.onNodeWithText("FieldSync Authentication").assertIsDisplayed()
         val textFields = composeRule.onAllNodes(hasSetTextAction())
         // Stitch mock prefills demo credentials; replace (not append).
         textFields[0].performTextReplacement("elena@example.com")
         textFields[1].performTextReplacement("secret1")
-        composeRule.onNodeWithText("Sign in").performClick()
+        // Submit through semantics so the IME cannot occlude the touch target.
+        composeRule.onNodeWithText("Sign in")
+            .performSemanticsAction(SemanticsActions.OnClick)
 
         // 2. Templates empty state, then download seeds the design records
         composeRule.waitUntil(timeoutMillis = 10_000) {

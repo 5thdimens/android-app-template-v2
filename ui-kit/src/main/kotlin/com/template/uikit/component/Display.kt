@@ -62,9 +62,17 @@ fun Avatar(
                     DisplayTint.SURFACE_VARIANT -> Theme.colors.surfaceVariant
                 },
             )
-            .semantics {
-                contentDescription?.let { this.contentDescription = it }
-            },
+            .then(
+                if (contentDescription != null) {
+                    // Name the avatar as the person instead of announcing the
+                    // content description AND the decorative initials text.
+                    Modifier.clearAndSetSemantics {
+                        this.contentDescription = contentDescription
+                    }
+                } else {
+                    Modifier
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -87,7 +95,7 @@ fun AvatarStack(
     modifier: Modifier = Modifier,
     maxVisible: Int = 3,
 ) {
-    val visible = names.take(maxVisible)
+    val visible = names.take(maxVisible.coerceAtLeast(0))
     val overflow = names.size - visible.size
     Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
         visible.forEachIndexed { index, name ->
@@ -132,7 +140,7 @@ fun RatingBar(
     onRatingChange: ((Float) -> Unit)? = null,
     contentDescription: String? = null,
 ) {
-    val filled = rating.coerceIn(0f, maxStars.toFloat()).roundToInt()
+    val filled = rating.coerceIn(0f, maxStars.coerceAtLeast(0).toFloat()).roundToInt()
     // Merge descendants ONLY when read-only: merging an interactive bar
     // would collapse the per-star radio semantics/actions into one node
     // and screen readers could no longer adjust each star.
@@ -144,7 +152,7 @@ fun RatingBar(
         horizontalArrangement = Arrangement.spacedBy(Theme.spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        repeat(maxStars) { index ->
+        repeat(maxStars.coerceAtLeast(0)) { index ->
             val isFilled = index < filled
             // 48dp touch target (design-system minimum); the 24dp glyph
             // stays optically centred inside it.

@@ -61,18 +61,23 @@ tasks.register("verifyModuleDag") {
     val allowedTestOnly = mapOf(":data" to setOf(":core:files"))
 
     doLast {
-        // Single- or double-quoted project("...") / project('...') forms.
-        val projectDep = Regex("""project\(\s*["']([^"']+)["']\s*\)""")
-        // Configuration keyword classifying each edge. Test edges may use
-        // the main allowlist plus the documented test-only allowlist;
-        // main edges may NOT use the test-only allowlist (previously the
-        // two sets were merged for every edge, so promoting a test-only
-        // edge like :data -> :core:files into `implementation` passed
-        // silently — a false green in the DAG gate).
-        val configuration = Regex(
-            """\b(androidTestImplementation|testImplementation|implementation|api|compileOnly|runtimeOnly|ksp|kapt)\b"""
-        )
+        // Positional and named-path forms, with either quote style.
+        val projectDep = Regex("""project\(\s*(?:path\s*=\s*)?["']([^"']+)["']\s*\)""")
+        // Only the two test configurations are test edges. Every other
+        // configuration (including debug/release/testFixtures variants)
+        // fails closed as a main edge instead of being silently ignored.
+        val testConfiguration = Regex("""\b(androidTestImplementation|testImplementation)\b""")
         val violations = mutableListOf<String>()
+        val include = Regex("""include\(\s*["']([^"']+)["']\s*\)""")
+        val includedModules = file("settings.gradle.kts").readLines().mapNotNull { rawLine ->
+            include.find(rawLine.substringBefore("//"))?.groupValues?.get(1)
+        }.toSet()
+        for (module in includedModules - allowedMain.keys) {
+            violations += "$module is included but has no DAG allowlist entry"
+        }
+        for (module in allowedMain.keys - includedModules) {
+            violations += "$module has a stale DAG allowlist entry but is not included"
+        }
         for ((module, allowed) in allowedMain) {
             val buildFile = file(module.removePrefix(":").replace(':', '/') + "/build.gradle.kts")
             check(buildFile.exists()) { "Missing build file for $module: $buildFile" }
@@ -82,8 +87,7 @@ tasks.register("verifyModuleDag") {
                 // Strip // line comments first so a commented-out
                 // dependency cannot false-positive (or mask real edges).
                 val line = rawLine.substringBefore("//")
-                val config = configuration.find(line)?.groupValues?.get(1)
-                val isTestEdge = config == "testImplementation" || config == "androidTestImplementation"
+                val isTestEdge = testConfiguration.containsMatchIn(line)
                 for (match in projectDep.findAll(line)) {
                     (if (isTestEdge) testDeps else mainDeps) += match.groupValues[1]
                 }
@@ -260,5 +264,30 @@ tasks.register("verifyDesignTokens") {
                 violations.joinToString("\n")
         }
         println("verifyDesignTokens: OK (no raw hex/dp/Palette/MaterialTheme outside the tokens)")
+    }
+}
+
+// Wire the architecture gates into every module's `check` so a local
+// `./gradlew build` cannot silently skip them (CI also lists them
+// explicitly as belt-and-braces). The tasks are marked
+// notCompatibleWithConfigurationCache above; depending on them from
+// `check` simply discards the configuration-cache entry for the build.
+subprojects {
+    tasks.matching { it.name == "check" }.configureEach {
+        dependsOn(
+            rootProject.tasks.named("verifyModuleDag"),
+            rootProject.tasks.named("verifyUiKitOnly"),
+            rootProject.tasks.named("verifyDesignTokens"),
+        )
+    }
+}
+
+// Reproducible builds: lock every configuration in every module. The
+// committed gradle.lockfile per project pins transitive resolutions
+// (direct versions already live in the version catalog); regenerate
+// with `./gradlew dependencies --write-locks` after catalog changes.
+subprojects {
+    dependencyLocking {
+        lockAllConfigurations()
     }
 }

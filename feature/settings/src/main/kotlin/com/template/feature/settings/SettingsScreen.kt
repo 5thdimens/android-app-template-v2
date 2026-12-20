@@ -10,9 +10,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -50,16 +47,17 @@ fun SettingsScreen(
     val spacing = Theme.spacing
     val notifier = LocalNotificationCenter.current
 
-    // One-shot save errors only (seq-keyed, rotation-safe): saveable so a
-    // config change does not reset the marker and replay the snackbar.
-    var shownSeq by rememberSaveable { mutableIntStateOf(-1) }
-    LaunchedEffect(state.saveErrorSeq) {
-        if (state.saveErrorSeq > shownSeq && state.saveErrorSeq > 0) {
-            shownSeq = state.saveErrorSeq
+    // One-shot save errors: the ViewModel owns the signal and its
+    // consumption, so rotation neither replays nor drops it, and a process
+    // death (fresh VM) cannot leave a restored high-water mark suppressing
+    // later errors.
+    LaunchedEffect(state.saveErrorPending) {
+        if (state.saveErrorPending) {
             notifier?.snackbar(
                 UiText.Res(R.string.settings_save_error),
                 severity = NotificationSeverity.ERROR,
             )
+            viewModel.onSaveErrorShown()
         }
     }
 
@@ -89,12 +87,19 @@ fun SettingsScreen(
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(spacing.md)) {
                             AppearanceSection(
-                                modeOptions = listOf(
-                                    stringResource(R.string.settings_theme_system),
-                                    stringResource(R.string.settings_theme_light),
-                                    stringResource(R.string.settings_theme_dark),
-                                ),
-                                selectedModeIndex = state.themeMode.ordinal,
+                                // Derived from entries (like ThemeId below):
+                                // reordering/adding a ThemeMode can never
+                                // silently mislabel a segment.
+                                modeOptions = ThemeMode.entries.map { mode ->
+                                    stringResource(
+                                        when (mode) {
+                                            ThemeMode.SYSTEM -> R.string.settings_theme_system
+                                            ThemeMode.LIGHT -> R.string.settings_theme_light
+                                            ThemeMode.DARK -> R.string.settings_theme_dark
+                                        },
+                                    )
+                                },
+                                selectedModeIndex = ThemeMode.entries.indexOf(state.themeMode),
                                 onModeSelect = { index ->
                                     viewModel.onThemeModeChange(ThemeMode.entries[index])
                                 },
@@ -106,7 +111,7 @@ fun SettingsScreen(
                                         },
                                     )
                                 },
-                                selectedThemeIndex = state.themeId.ordinal,
+                                selectedThemeIndex = ThemeId.entries.indexOf(state.themeId),
                                 onThemeSelect = { index ->
                                     viewModel.onThemeIdChange(ThemeId.entries[index])
                                 },

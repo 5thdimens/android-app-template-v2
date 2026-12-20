@@ -134,6 +134,26 @@ fun Switch(
     )
 }
 
+/**
+ * Orders [range] and expands a degenerate (empty) range by 1: Material
+ * slider states throw on inverted ranges (coerceIn crash) and require
+ * start < endInclusive. Sanitizing here keeps a caller bug visual
+ * instead of fatal.
+ */
+private fun sanitizeRange(range: ClosedFloatingPointRange<Float>): ClosedFloatingPointRange<Float> {
+    var lo = minOf(range.start, range.endInclusive)
+    var hi = maxOf(range.start, range.endInclusive)
+    if (lo.isNaN()) lo = 0f
+    if (hi.isNaN()) hi = lo + 1f
+    if (hi <= lo) hi = lo + 1f
+    return lo..hi
+}
+
+/** NaN values pass straight through coerceIn (all comparisons false) and
+ * would poison the thumb fraction: degrade NaN to the range start. */
+private fun Float.sanitizedValueIn(range: ClosedFloatingPointRange<Float>): Float =
+    if (isNaN()) range.start else coerceIn(range)
+
 /** Single-value slider. Identify the value with a label/`Text` at the call site. */
 @Composable
 fun Slider(
@@ -151,19 +171,23 @@ fun Slider(
     // mid-drag, where a transforming parent (snap/round) would fight the
     // thumb. The drag-end sync below lands any skipped external value
     // once the drag finishes, so UI and [value] always converge.
-    val sliderState = remember(valueRange, steps) {
-        SliderState(value.coerceIn(valueRange), steps, valueRange)
+    // Inverted/degenerate valueRange and negative steps are caller bugs
+    // that throw inside SliderState; sanitize instead of crashing.
+    val safeRange = sanitizeRange(valueRange)
+    val safeSteps = steps.coerceAtLeast(0)
+    val sliderState = remember(safeRange, safeSteps) {
+        SliderState(value.sanitizedValueIn(safeRange), safeSteps, safeRange)
     }
     val currentValue by rememberUpdatedState(value)
-    LaunchedEffect(value, valueRange, steps) {
+    LaunchedEffect(value, safeRange, safeSteps) {
         if (!sliderState.isDragging && sliderState.value != value) {
-            sliderState.value = value.coerceIn(valueRange)
+            sliderState.value = value.sanitizedValueIn(safeRange)
         }
     }
     LaunchedEffect(sliderState) {
         snapshotFlow { sliderState.isDragging }.collect { dragging ->
             if (!dragging) {
-                val target = currentValue.coerceIn(valueRange)
+                val target = currentValue.sanitizedValueIn(safeRange)
                 if (sliderState.value != target) sliderState.value = target
             }
         }
@@ -377,18 +401,21 @@ fun RangeSlider(
 ) {
     // An inverted range (start > endInclusive) is a caller bug, but
     // coercing each end independently would preserve the inversion and
-    // crash inside RangeSliderState; order the pair first.
-    val orderedStart = minOf(value.start, value.endInclusive).coerceIn(valueRange)
-    val orderedEnd = maxOf(value.start, value.endInclusive).coerceIn(valueRange)
-    val rangeState = remember(valueRange, steps) {
+    // crash inside RangeSliderState; order the pair first, and sanitize
+    // valueRange/steps the same way as [Slider].
+    val safeRange = sanitizeRange(valueRange)
+    val safeSteps = steps.coerceAtLeast(0)
+    val orderedStart = minOf(value.start, value.endInclusive).sanitizedValueIn(safeRange)
+    val orderedEnd = maxOf(value.start, value.endInclusive).sanitizedValueIn(safeRange)
+    val rangeState = remember(safeRange, safeSteps) {
         RangeSliderState(
             orderedStart,
             orderedEnd,
-            steps,
-            valueRange,
+            safeSteps,
+            safeRange,
         )
     }
-    LaunchedEffect(value, valueRange, steps) {
+    LaunchedEffect(value, safeRange, safeSteps) {
         if (rangeState.startValue != orderedStart || rangeState.endValue != orderedEnd) {
             rangeState.startValue = orderedStart
             rangeState.endValue = orderedEnd

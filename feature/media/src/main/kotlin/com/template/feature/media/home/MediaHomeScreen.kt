@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -29,6 +30,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.template.core.notifications.LocalNotificationCenter
 import com.template.core.notifications.NotificationSeverity
 import com.template.core.notifications.UiText
@@ -100,23 +103,31 @@ fun MediaHomeScreen(
         }
     }
 
-    // Queried once per screen entry (remember), not on every tap.
-    val photoPickerAvailable = remember(context) {
-        ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)
+    // Resolve once off the main thread: isPhotoPickerAvailable can query
+    // package/system state (binder), and the picker button stays enabled
+    // with the safe GetContent fallback until the answer arrives.
+    val photoPickerAvailable by produceState<Boolean?>(initialValue = null, context) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)
+            }.getOrDefault(false)
+        }
     }
 
     fun launchPicker() {
         if (pickerLaunchInFlight || state.isImporting) return
         pickerLaunchInFlight = true
         try {
-            if (photoPickerAvailable) {
+            if (photoPickerAvailable == true) {
                 pickVisualMediaLauncher.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                 )
             } else {
                 getContentLauncher.launch("image/*")
             }
-        } catch (t: IllegalStateException) {
+        } catch (t: Exception) {
+            // Missing handler / launcher already active / headless device:
+            // surface a snackbar instead of crashing the screen.
             pickerLaunchInFlight = false
             scope.launch {
                 notifier?.snackbar(
@@ -207,11 +218,10 @@ fun MediaHomeScreen(
 
 private const val GRID_THUMBNAIL_MAX_PX = 512
 
-private fun formatDateTime(instant: Instant): String =
-    java.time.format.DateTimeFormatter.ofLocalizedDateTime(java.time.format.FormatStyle.MEDIUM)
-        .withLocale(java.util.Locale.getDefault())
-        .withZone(java.time.ZoneId.systemDefault())
-        .format(instant)
+private fun formatDateTime(
+    formatter: java.time.format.DateTimeFormatter,
+    instant: Instant,
+): String = formatter.format(instant)
 
 @Composable
 private fun MediaGrid(
@@ -220,6 +230,13 @@ private fun MediaGrid(
     modifier: Modifier = Modifier,
 ) {
     val spacing = Theme.spacing
+    // One formatter per grid composition instead of one per visible cell on
+    // every recomposition/scroll pass (keeps scrolling jank-free).
+    val dateFormatter = remember {
+        java.time.format.DateTimeFormatter.ofLocalizedDateTime(java.time.format.FormatStyle.MEDIUM)
+            .withLocale(java.util.Locale.getDefault())
+            .withZone(java.time.ZoneId.systemDefault())
+    }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = spacing.md * 7),
         modifier = modifier,
@@ -234,7 +251,9 @@ private fun MediaGrid(
             )
             // Date-time (not source/dimensions) makes every thumbnail
             // distinguishable for screen readers, even same-camera shots.
-            val dimensions = remember(item.createdAt) { formatDateTime(item.createdAt) }
+            val dimensions = remember(item.createdAt, dateFormatter) {
+                formatDateTime(dateFormatter, item.createdAt)
+            }
             val itemDescription = stringResource(
                 R.string.media_thumbnail_description_with_meta,
                 sourceLabel,

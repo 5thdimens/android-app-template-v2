@@ -25,9 +25,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Icons
 import com.template.uikit.theme.Theme
 import kotlinx.coroutines.sync.Mutex
@@ -189,7 +189,9 @@ fun SnackbarHost(
  * 18dp radius, body-md ink message. Severities other than DEFAULT lead
  * with a 32dp soft circle tile (18dp glyph); the action is a small
  * filled pill coloured per severity, the dismiss a plain close glyph —
- * both at the specimen's compact sizes (24dp pill, 32dp dismiss).
+ * both at the specimen's compact visual sizes (24dp pill, 32dp dismiss).
+ * Each sits inside a 48dp clickable wrapper; that wrapper reserves real
+ * layout space and owns the entire pointer hit region.
  */
 @Composable
 fun Snackbar(
@@ -208,7 +210,7 @@ fun Snackbar(
         color = SurfaceColor.SURFACE,
         shape = com.template.uikit.theme.ShapeToken.LARGE,
         bordered = true,
-        shadowElevation = 6.dp,
+        shadowElevation = Theme.spacing.floatingShadowElevation,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -253,20 +255,29 @@ fun Snackbar(
                 )
             }
             if (showDismiss && onDismiss != null) {
-                // Specimen dismiss: 32dp circle (same row height as the tile).
+                // The outer 48dp wrapper owns the hit region; the inner box
+                // preserves the specimen's 32dp visual geometry.
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(Theme.spacing.snackbarTile)
+                        .size(Theme.spacing.fieldHeight)
                         .clip(androidx.compose.foundation.shape.CircleShape)
                         .clickable(enabled = enabled, role = Role.Button) { onDismiss() },
                 ) {
-                    Icon(
-                        icon = Icons.Close,
-                        contentDescription = dismissContentDescription ?: "",
-                        tint = IconTint.ON_SURFACE_VARIANT,
-                        modifier = Modifier.size(Theme.spacing.iconSm),
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(Theme.spacing.snackbarTile)
+                            .clip(androidx.compose.foundation.shape.CircleShape),
+                    ) {
+                        Icon(
+                            icon = Icons.Close,
+                            contentDescription = dismissContentDescription
+                                ?: stringResource(com.template.uikit.R.string.uikit_dismiss),
+                            tint = IconTint.ON_SURFACE_VARIANT,
+                            modifier = Modifier.size(Theme.spacing.iconSm),
+                        )
+                    }
                 }
             }
         }
@@ -277,6 +288,8 @@ fun Snackbar(
  * Filled severity pill (Undo/Retry): the specimen's compact action —
  * 24dp tall (label-md + 4dp vertical padding), 12dp horizontal padding.
  * `clickable` owns the merged button semantics (label merges into it).
+ * The outer wrapper reserves at least 48dp in both dimensions and owns
+ * the hit region; the drawn pill keeps its specimen geometry.
  */
 @Composable
 private fun SnackbarActionPill(
@@ -288,6 +301,10 @@ private fun SnackbarActionPill(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
+            .defaultMinSize(
+                minWidth = Theme.spacing.fieldHeight,
+                minHeight = Theme.spacing.fieldHeight,
+            )
             .clip(androidx.compose.foundation.shape.CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     ) {

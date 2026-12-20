@@ -24,7 +24,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,7 +55,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Icons
 import com.template.uikit.theme.Theme
 
@@ -177,7 +181,15 @@ private fun DropzoneHeader(
     }
 }
 
-/** Specimen pill action: 32dp surface pill, line border, 16dp glyph. */
+/** Specimen pill action: 32dp surface pill, line border, 16dp glyph.
+ *  The drawn pill keeps its specimen geometry inside a clickable
+ *  wrapper that measures at least 48dp tall ([Theme.spacing.fieldHeight])
+ *  — the same wrap pattern as [CircleIconButton]. The wrapper itself
+ *  owns the click, so the ring around the pill is a direct pointer hit
+ *  for every pointer type; framework minimum-interactive modifiers can
+ *  leave that ring to touch-only near-hit behavior. The 48dp reservation
+ *  is real layout space,
+ *  not invisible. */
 @Composable
 private fun PillAction(
     label: String,
@@ -191,10 +203,8 @@ private fun PillAction(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .height(Theme.spacing.attachmentPillHeight)
+            .defaultMinSize(minHeight = Theme.spacing.fieldHeight)
             .clip(CircleShape)
-            .background(Theme.colors.surface, CircleShape)
-            .border(1.dp, Theme.colors.outline, CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     ) {
         Row(
@@ -205,13 +215,17 @@ private fun PillAction(
             ),
             modifier = Modifier
                 .fillMaxWidth()
+                .height(Theme.spacing.attachmentPillHeight)
+                .clip(CircleShape)
+                .background(Theme.colors.surface, CircleShape)
+                .border(Theme.spacing.hairline, Theme.colors.outline, CircleShape)
                 .padding(horizontal = Theme.spacing.md),
         ) {
             Icon(
                 icon = icon,
                 contentDescription = null,
                 tint = if (enabled) IconTint.ON_SURFACE else IconTint.ON_SURFACE_VARIANT,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(Theme.spacing.pillIcon),
             )
             Text(
                 text = label,
@@ -220,6 +234,30 @@ private fun PillAction(
                 maxLines = 1,
             )
         }
+    }
+}
+
+/**
+ * Double-tap guard for the attachment fields' activity-result launches.
+ * [tryAcquire] flips to in-flight and returns true only when no launch is
+ * already pending, so a rapid second tap can never stack a second
+ * picker/camera activity; [release] re-arms and is called on every result
+ * and error path. Launch callbacks all run on the main thread, so a plain
+ * flag suffices — the guard gates event handlers, it does not drive
+ * composition (no snapshot state needed).
+ */
+internal class LaunchInFlightGuard {
+    var inFlight: Boolean = false
+        private set
+
+    fun tryAcquire(): Boolean {
+        if (inFlight) return false
+        inFlight = true
+        return true
+    }
+
+    fun release() {
+        inFlight = false
     }
 }
 
@@ -251,14 +289,20 @@ fun ImageField(
     previewContentDescription: String? = null,
 ) {
     val attached = model != null
+    // One guard shared by both launchers: a take-photo launch in flight
+    // also blocks the choose-file pill (and vice versa) until the result
+    // or error callback releases it.
+    val launchGuard = remember { LaunchInFlightGuard() }
     val takePhotoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicturePreview(),
     ) { bitmap ->
+        launchGuard.release()
         if (bitmap != null) onImagePicked(bitmap)
     }
     val choosePhotoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
+        launchGuard.release()
         if (uri != null) onImagePicked(uri)
     }
 
@@ -334,8 +378,13 @@ fun ImageField(
                 icon = Icons.PhotoCamera,
                 enabled = enabled,
                 onClick = {
-                    runCatching { takePhotoLauncher.launch(null) }
-                        .onFailure { onLaunchError?.invoke() }
+                    if (launchGuard.tryAcquire()) {
+                        runCatching { takePhotoLauncher.launch(null) }
+                            .onFailure {
+                                launchGuard.release()
+                                onLaunchError?.invoke()
+                            }
+                    }
                 },
                 modifier = Modifier.weight(1f),
             )
@@ -344,13 +393,18 @@ fun ImageField(
                 icon = Icons.FolderOpen,
                 enabled = enabled,
                 onClick = {
-                    runCatching {
-                        choosePhotoLauncher.launch(
-                            PickVisualMediaRequest(
-                                ActivityResultContracts.PickVisualMedia.ImageOnly,
-                            ),
-                        )
-                    }.onFailure { onLaunchError?.invoke() }
+                    if (launchGuard.tryAcquire()) {
+                        runCatching {
+                            choosePhotoLauncher.launch(
+                                PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.ImageOnly,
+                                ),
+                            )
+                        }.onFailure {
+                            launchGuard.release()
+                            onLaunchError?.invoke()
+                        }
+                    }
                 },
                 modifier = Modifier.weight(1f),
             )
@@ -382,9 +436,11 @@ fun FileField(
 ) {
     val context = LocalContext.current
     val attached = !fileName.isNullOrBlank()
+    val launchGuard = remember { LaunchInFlightGuard() }
     val documentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
+        launchGuard.release()
         if (uri != null) {
             // Persist the read grant so the caller's stored reference
             // survives process death/reboot (best-effort: providers that
@@ -402,7 +458,7 @@ fun FileField(
     DropzoneShell(modifier = modifier, enabled = enabled) {
         DropzoneHeader(
             icon = Icons.Paperclip,
-            title = fileName ?: emptyTitle,
+            title = fileName?.takeIf { it.isNotBlank() } ?: emptyTitle,
             subtitle = if (attached) {
                 attachedSubtitle ?: emptySubtitle
             } else {
@@ -419,8 +475,13 @@ fun FileField(
                 icon = Icons.FolderOpen,
                 enabled = enabled,
                 onClick = {
-                    runCatching { documentLauncher.launch(mimeTypes) }
-                        .onFailure { onLaunchError?.invoke() }
+                    if (launchGuard.tryAcquire()) {
+                        runCatching { documentLauncher.launch(mimeTypes) }
+                            .onFailure {
+                                launchGuard.release()
+                                onLaunchError?.invoke()
+                            }
+                    }
                 },
                 modifier = Modifier.weight(1f),
             )
@@ -494,14 +555,34 @@ fun OtpField(
                     onFocusChange = { focused ->
                         focusedIndex = if (focused) index else if (focusedIndex == index) -1 else focusedIndex
                     },
-                    onDigit = { newText ->
+                    onDigit = { inserted ->
+                        // Selection-aware inserted digits computed by
+                        // OtpBox from the pre/post-edit text+selection:
+                        // typing, corrections at either cursor side, and
+                        // clipboard paste (insert-at-cursor) all land here
+                        // as exactly the digits the user just entered.
+                        val typed = inserted.filter { it.isDigit() }
                         val next = digits.toMutableList()
-                        val digit = newText.lastOrNull { it.isDigit() }
-                        next[index] = digit
-                        emit(next)
-                        val target = if (digit != null) index + 1 else index - 1
-                        if (digit != null && target in 0 until length) {
-                            focusRequesters[target].requestFocus()
+                        if (typed.length > 1) {
+                            // Paste / autofill of multiple digits: distribute
+                            // across the boxes from the current index instead
+                            // of keeping only the last digit in this box.
+                            var pos = index
+                            for (ch in typed) {
+                                if (pos >= length) break
+                                next[pos] = ch
+                                pos++
+                            }
+                            emit(next)
+                            focusRequesters[(pos.coerceAtMost(length - 1))].requestFocus()
+                        } else {
+                            val digit = typed.lastOrNull()
+                            next[index] = digit
+                            emit(next)
+                            val target = if (digit != null) index + 1 else index - 1
+                            if (digit != null && target in 0 until length) {
+                                focusRequesters[target].requestFocus()
+                            }
                         }
                     },
                     onBackspaceOnEmpty = {
@@ -532,10 +613,49 @@ private fun OtpBox(
     modifier: Modifier = Modifier,
 ) {
     val onChange = rememberUpdatedState(onDigit)
-    val textFieldState = rememberSyncedTextFieldState(
-        value = digit?.toString() ?: "",
-        onValueChange = { onChange.value(it) },
-    )
+    val currentDigit by rememberUpdatedState(digit)
+    // Selection-aware digit entry: instead of forwarding the whole new
+    // box text (which cannot distinguish append vs. cursor-side typing
+    // vs. paste-insert), track (text, selection) pairs and forward only
+    // the *inserted* digits, computed from the pre-edit selection:
+    // insertedLen = newLen - (prevLen - replacedLen), read back around
+    // the post-edit cursor. External digit changes (parent distribution)
+    // sync in through the guard below and are never forwarded as edits.
+    val textFieldState = rememberTextFieldState(initialText = digit?.toString() ?: "")
+    var syncingExternal by remember { mutableStateOf(false) }
+    LaunchedEffect(digit) {
+        val want = digit?.toString() ?: ""
+        if (textFieldState.text.toString() != want) {
+            syncingExternal = true
+            textFieldState.setTextAndPlaceCursorAtEnd(want)
+            withFrameNanos {}
+            syncingExternal = false
+        }
+    }
+    LaunchedEffect(textFieldState) {
+        var prevText: String? = null
+        var prevSelection = textFieldState.selection
+        snapshotFlow { textFieldState.text.toString() to textFieldState.selection }
+            .collect { (newText, newSelection) ->
+                val prev = prevText
+                val oldSelection = prevSelection
+                prevText = newText
+                prevSelection = newSelection
+                if (prev == null || newText == prev) return@collect
+                val want = currentDigit?.toString() ?: ""
+                if (syncingExternal || newText == want) return@collect
+                val replacedLen = (oldSelection.end - oldSelection.start).coerceAtLeast(0)
+                val insertedLen = newText.length - (prev.length - replacedLen)
+                val inserted = if (insertedLen > 0) {
+                    val end = newSelection.end.coerceIn(0, newText.length)
+                    val start = (end - insertedLen).coerceIn(0, newText.length)
+                    newText.substring(start, end)
+                } else {
+                    ""
+                }
+                onChange.value(inserted)
+            }
+    }
     FieldShell(
         modifier = modifier,
         active = focused,
@@ -643,7 +763,7 @@ fun ColorField(
                         .size(Theme.spacing.colorSwatch)
                         .clip(CircleShape)
                         .background(swatch ?: Color.Transparent)
-                        .border(1.dp, Theme.colors.outlineVariant, CircleShape),
+                        .border(Theme.spacing.hairline, Theme.colors.outlineVariant, CircleShape),
                 )
                 Box(
                     contentAlignment = Alignment.CenterStart,
@@ -693,15 +813,16 @@ fun ColorField(
 }
 
 /** Parses `#RRGGBB` / `#RGB` (with or without `#`) to an opaque color. */
-private fun parseHexColor(raw: String): Color? {
+internal fun parseHexColor(raw: String): Color? {
     val hex = raw.trim().removePrefix("#")
+    if (hex.length != 6 && hex.length != 3) return null
+    // toIntOrNull(16) accepts a leading '+'/'-' sign; reject anything that
+    // is not strictly a hex digit instead of silently rendering a color.
+    if (!hex.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) return null
     val rgb = when (hex.length) {
         6 -> hex.toIntOrNull(16) ?: return null
         3 -> {
-            val expanded = hex.map { ch ->
-                val v = ch.digitToIntOrNull(16) ?: return null
-                v * 17
-            }
+            val expanded = hex.map { ch -> ch.digitToInt(16) * 17 }
             (expanded[0] shl 16) or (expanded[1] shl 8) or expanded[2]
         }
         else -> return null
@@ -715,7 +836,10 @@ private fun parseHexColor(raw: String): Color? {
  * inside the shared field shell, followed by an inline text entry.
  * Submitting (IME next/done) offers the trimmed text via
  * [onTagsChange] unless blank or already present. Fully controlled:
- * the caller owns [tags] and [text].
+ * the caller owns [tags] and [text]. [removeTagContentDescription] is
+ * required (never null/empty): the per-chip remove glyph is an
+ * icon-only button, so an unlabeled one would be announced as an
+ * unlabeled control — callers localise it like every other ui-kit label.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -730,7 +854,7 @@ fun TagInput(
     supportingText: String? = null,
     isError: Boolean = false,
     enabled: Boolean = true,
-    removeTagContentDescription: String? = null,
+    removeTagContentDescription: String,
     testTag: String? = null,
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -826,7 +950,7 @@ private fun TagChip(
     label: String,
     onRemove: () -> Unit,
     enabled: Boolean,
-    removeContentDescription: String?,
+    removeContentDescription: String,
 ) {
     Surface(
         color = SurfaceColor.SURFACE,
@@ -843,16 +967,21 @@ private fun TagChip(
                 color = if (enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
                 maxLines = 1,
             )
+            // The clickable wrapper is the 48dp touch disc
+            // ([Theme.spacing.fieldHeight]); the 14dp glyph stays the only
+            // visual, centred exactly where the specimen's 28dp glyph box
+            // put it. The wrapper owns the click so the ring is a direct
+            // pointer hit for every pointer type (see [PillAction]).
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(Theme.spacing.stepperButton)
+                    .size(Theme.spacing.fieldHeight)
                     .clip(CircleShape)
                     .clickable(enabled = enabled, role = Role.Button, onClick = onRemove),
             ) {
                 Icon(
                     icon = Icons.Close,
-                    contentDescription = removeContentDescription ?: "",
+                    contentDescription = removeContentDescription,
                     tint = IconTint.ON_SURFACE_VARIANT,
                     modifier = Modifier.size(Theme.spacing.iconXs),
                 )
@@ -865,7 +994,9 @@ private fun TagChip(
  * Numeric stepper (Stitch Field Inputs): surface-2 tile with 28dp
  * circular surface +/- buttons (line border) around a tabular
  * label-medium value. Buttons disable at [minValue]/[maxValue].
- * Content descriptions are caller-localised (may be null).
+ * Content descriptions are required (never null/empty): the +/- buttons
+ * are icon-only, so callers localise both labels like every other
+ * ui-kit copy.
  */
 @Composable
 fun NumericStepper(
@@ -875,12 +1006,17 @@ fun NumericStepper(
     minValue: Int = Int.MIN_VALUE,
     maxValue: Int = Int.MAX_VALUE,
     enabled: Boolean = true,
-    decreaseContentDescription: String? = null,
-    increaseContentDescription: String? = null,
+    decreaseContentDescription: String,
+    increaseContentDescription: String,
     testTag: String? = null,
 ) {
     var chain: Modifier = modifier
     if (testTag != null) chain = chain.testTag(testTag)
+    // Display/emit against the clamped value: an out-of-range caller
+    // value must not step further out of range (100 with max 10 -> 99).
+    val lo = minOf(minValue, maxValue)
+    val hi = maxOf(minValue, maxValue)
+    val clamped = value.coerceIn(lo, hi)
     Surface(
         modifier = chain,
         color = SurfaceColor.SURFACE_VARIANT,
@@ -895,12 +1031,12 @@ fun NumericStepper(
         ) {
             StepperButton(
                 icon = Icons.Remove,
-                contentDescription = decreaseContentDescription ?: "",
-                enabled = enabled && value > minValue,
-                onClick = { onValueChange((value - 1).coerceAtLeast(minValue)) },
+                contentDescription = decreaseContentDescription,
+                enabled = enabled && clamped > lo,
+                onClick = { onValueChange((clamped - 1).coerceAtLeast(lo)) },
             )
             Text(
-                text = value.toString(),
+                text = clamped.toString(),
                 role = TextRole.LABEL_MEDIUM,
                 color = if (enabled) TextColor.ON_SURFACE else TextColor.ON_SURFACE_VARIANT,
                 tabularNums = true,
@@ -911,9 +1047,9 @@ fun NumericStepper(
             )
             StepperButton(
                 icon = Icons.Add,
-                contentDescription = increaseContentDescription ?: "",
-                enabled = enabled && value < maxValue,
-                onClick = { onValueChange((value + 1).coerceAtMost(maxValue)) },
+                contentDescription = increaseContentDescription,
+                enabled = enabled && clamped < hi,
+                onClick = { onValueChange((clamped + 1).coerceAtMost(hi)) },
             )
         }
     }
@@ -927,11 +1063,15 @@ private fun StepperButton(
     onClick: () -> Unit,
 ) {
     // Specimen: 28dp circular button with a 16dp glyph (the web target
-    // size, kept for visual parity with the Field Inputs screen).
+    // size, kept for visual parity with the Field Inputs screen). The
+    // clickable wrapper is the 48dp touch disc ([Theme.spacing.fieldHeight])
+    // and owns the click, so the ring around the 28dp visual is a direct
+    // pointer hit for every pointer type — the same wrap pattern as
+    // [CircleIconButton]. The 48dp reservation is real layout space.
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(Theme.spacing.stepperButton)
+            .size(Theme.spacing.fieldHeight)
             .clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     ) {
@@ -946,7 +1086,7 @@ private fun StepperButton(
                     icon = icon,
                     contentDescription = contentDescription,
                     tint = if (enabled) IconTint.ON_SURFACE else IconTint.ON_SURFACE_VARIANT,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(Theme.spacing.pillIcon),
                 )
             }
         }

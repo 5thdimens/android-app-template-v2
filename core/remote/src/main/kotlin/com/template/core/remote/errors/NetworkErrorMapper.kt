@@ -98,27 +98,47 @@ object NetworkErrorMapper {
         status == 408 || status == 429 || status in 500..599
 
     /**
-     * Reduces [raw] (full URL or bare path) to a log-safe endpoint: path
-     * only — scheme, host, userinfo, query and fragment are dropped so
-     * signed URLs and credentials can never reach logs/errors. Null/blank
-     * (or a path that reduces to nothing) yields null.
+     * Reduces [raw] (full URL or bare path) to a log-safe endpoint: raw
+     * (still percent-encoded) path only — scheme, host, userinfo, query and
+     * fragment are dropped so signed URLs and credentials can never reach
+     * logs/errors. The raw path (not the decoded one) is kept so encoded
+     * delimiters (`%3F`/`%23`/`%0A`) stay encoded and can never decode into
+     * query/fragment structure or log-forging newlines. Null/blank (or a
+     * path that reduces to nothing) yields null.
      */
     fun sanitizeEndpoint(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
-        val path = try {
-            java.net.URI(raw).path
+        val trimmed = raw.trim()
+        val candidate = try {
+            val uri = java.net.URI(trimmed)
+            // Raw path only: an absolute URL with no path has nothing
+            // log-safe to report; returning its authority would leak
+            // host/userinfo. rawPath (not path) keeps encoded delimiters
+            // encoded instead of decoding them into the output.
+            uri.rawPath?.takeIf { it.isNotEmpty() }
         } catch (_: Exception) {
-            null
+            // Unparseable as a URI: strip query/fragment, then keep only the
+            // path after the authority (or a leading-slash relative path).
+            val withoutQuery = trimmed.substringBefore('?').substringBefore('#')
+            val schemeEnd = withoutQuery.indexOf("://")
+            if (schemeEnd >= 0) {
+                val afterScheme = withoutQuery.substring(schemeEnd + 3)
+                val slash = afterScheme.indexOf('/')
+                if (slash >= 0) afterScheme.substring(slash) else null
+            } else if (withoutQuery.startsWith("/")) {
+                withoutQuery
+            } else {
+                null
+            }
         }
-        val candidate = if (!path.isNullOrEmpty()) {
-            path
-        } else {
-            // Unparseable as a URI: fall back to dropping scheme/authority
-            // and any query/fragment by hand.
-            raw.substringBefore('?').substringBefore('#')
-                .substringAfter("://", missingDelimiterValue = "")
-        }
-        return candidate.trim().takeIf { it.isNotBlank() }?.take(MAX_ENDPOINT_LENGTH)
+        return candidate
+            // Malformed/unparseable URLs can carry raw control characters
+            // (including CR/LF) through the fallback branch. Never emit them:
+            // a log-safe endpoint must not be able to forge lines.
+            ?.takeIf { value -> value.none(Char::isISOControl) }
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?.take(MAX_ENDPOINT_LENGTH)
     }
 
     private const val MAX_ENDPOINT_LENGTH = 128

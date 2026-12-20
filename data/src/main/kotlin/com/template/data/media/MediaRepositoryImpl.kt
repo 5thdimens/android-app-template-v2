@@ -156,7 +156,13 @@ class MediaRepositoryImpl(
     override suspend fun getById(id: String): AppResult<MediaItem> =
         withContext(dispatchers.io) {
             runCatchingAppErrorAsync(errorFactory = ::mediaErrorFrom) {
-                dao.getById(id)?.toDomain() ?: throw NoSuchElementException("Media item not found: $id")
+                val entity = dao.getById(id)
+                    ?: throw NoSuchElementException("Media item not found: $id")
+                // Corrupt row: quarantine exactly like the observe paths
+                // (mapNotNull/toDomainOrNull) — the item reads as typed
+                // ERR_MEDIA_NOT_FOUND, not as a DB failure.
+                entity.toDomainOrNull()
+                    ?: throw NoSuchElementException("Media item not found: $id")
             }
         }
 
@@ -221,7 +227,19 @@ class MediaRepositoryImpl(
             runCatchingAppErrorAsync(errorFactory = ::mediaErrorFrom) {
                 val entity = dao.getById(id)
                     ?: throw NoSuchElementException("Media item not found: $id")
-                dao.deleteById(id)
+                try {
+                    dao.deleteById(id)
+                } catch (t: CancellationException) {
+                    // Cancellation may have landed BEFORE Room ran the
+                    // transaction (suspended on the executor handoff), in
+                    // which case the row still exists and deleting its file
+                    // would leave a dangling row. Re-check under
+                    // NonCancellable: only clean up when the row is gone.
+                    if (!rowExistsAfterCancel(id)) {
+                        deleteFileAfterRowRemoval(entity.ref, "Delete")
+                    }
+                    throw t
+                }
                 // Cancellation landing here (e.g. the detail entry popped
                 // mid-delete) must not skip the file removal: the helper
                 // runs under NonCancellable and is best-effort/logged. Any
@@ -256,7 +274,16 @@ class MediaRepositoryImpl(
                         if (!overCount && !overBytes) break
                         if (entity.id == newestId || entity.id == sacredId) continue
 
-                        dao.deleteById(entity.id)
+                        try {
+                            dao.deleteById(entity.id)
+                        } catch (t: CancellationException) {
+                            // Same commit-then-cancel hazard as delete():
+                            // re-check the row before touching its file.
+                            if (!rowExistsAfterCancel(entity.id)) {
+                                deleteFileAfterRowRemoval(entity.ref, "Prune")
+                            }
+                            throw t
+                        }
                         deleteFileAfterRowRemoval(entity.ref, "Prune")
                         remainingCount--
                         remainingBytes -= entity.sizeBytes.coerceAtLeast(0)
@@ -418,7 +445,13 @@ class MediaRepositoryImpl(
                         val valid = entities.mapNotNull { entity ->
                             entity.toDomainOrNull()?.let { entity to it }
                         }
-                        val knownRefs = valid.map { it.second.ref }.toSet()
+                        // Refs from ALL rows count as known — including
+                        // corrupt ones: a corrupt row still owns its file,
+                        // and deleting that file as an "orphan" while the
+                        // row remains would destroy data and leave a
+                        // dangling row (the observe paths quarantine the
+                        // row from the library; they never delete it).
+                        val knownRefs = entities.map { it.ref }.toSet()
                         val listedRefs = listed.value.toSet()
                         for (ref in listed.value) {
                             if (ref in knownRefs) continue
@@ -452,6 +485,28 @@ class MediaRepositoryImpl(
                         for ((entity, item) in valid) {
                             if (entity.createdAtEpochMs >= graceCutoff) continue
                             if (item.ref in listedRefs) continue
+                            // Absence from the grace-filtered listing is not
+                            // proof of absence: a backward wall-clock jump
+                            // between promote (file mtime) and register (row
+                            // time) makes a live file look grace-fresh while
+                            // its row looks old. Confirm with an age-free
+                            // existence check before deleting the row.
+                            // Guarded like every neighboring sweep step: an
+                            // exists() failure (e.g. canonicalization IO)
+                            // retries next sweep instead of escaping.
+                            val exists = try {
+                                fileStore.exists(item.ref)
+                            } catch (t: CancellationException) {
+                                throw t
+                            } catch (t: Exception) {
+                                success = false
+                                logger?.warn(
+                                    TAG,
+                                    "Dangling-row existence check failed: ${t.javaClass.simpleName}",
+                                )
+                                continue
+                            }
+                            if (exists) continue
                             try {
                                 dao.deleteById(entity.id)
                                 logger?.warn(
@@ -474,6 +529,22 @@ class MediaRepositoryImpl(
         }
         return success
     }
+
+    /**
+     * Whether [id]'s row still exists after a cancelled delete. Defaults to
+     * true (conservative: keep the file) when the re-check itself fails —
+     * a leftover file is swept at startup, a dangling row is user-visible.
+     */
+    private suspend fun rowExistsAfterCancel(id: String): Boolean =
+        withContext(NonCancellable) {
+            try {
+                dao.getById(id) != null
+            } catch (t: CancellationException) {
+                true
+            } catch (t: Exception) {
+                true
+            }
+        }
 
     /**
      * Removes the private file behind an already-deleted row, under

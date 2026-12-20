@@ -17,6 +17,13 @@ import com.template.core.foundation.clipboard.ClipboardPort
  * URIs/intents are ever placed on the clipboard (nothing leaves the
  * device and no grants are created).
  *
+ * Reads are deliberately narrower than the platform's coercion:
+ * [getText]/[hasText] return only a clip item's direct text and never
+ * invoke [ClipData.Item.coerceToText], which resolves `content://` URIs
+ * through external providers and reads their streams on the caller
+ * thread. Clips placed by other apps that carry no direct text (URI- or
+ * intent-only) therefore read as "no text".
+ *
  * Read restrictions are the platform's, not ours: since Android 10,
  * [getText]/[hasText] return nothing while the app is unfocused. Writes
  * are always accepted from a foreground app.
@@ -37,23 +44,26 @@ class AndroidClipboardPort(context: Context) : ClipboardPort {
         }
     }
 
-    override fun getText(): String? = coercedText()
+    override fun getText(): String? = directText()
 
-    override fun hasText(): Boolean = coercedText() != null
+    override fun hasText(): Boolean = directText() != null
 
     /**
-     * The clipboard's coerced text, or null when there is no clip, the clip
-     * has no items, coercion yields nothing, or the coerced text is empty.
-     * An empty plain-text clip (copyText("") or the API 26–27 clear()
-     * fallback) therefore reads as "no text", exactly like a cleared
-     * clipboard on API 28+ — the device test for the empty copy caught
-     * hasText() reporting true for it.
+     * The first clip item's direct text, or null when there is no clip, the
+     * clip has no items, the item carries no direct text, or the text is
+     * empty. Only [ClipData.Item.getText] is read: unlike
+     * [ClipData.Item.coerceToText] this never resolves `content://`
+     * providers or opens external streams on the caller thread, so a
+     * URI/intent-only clip reads as "no text". An empty plain-text clip
+     * (copyText("") or the API 26–27 clear() fallback) therefore reads as
+     * "no text", exactly like a cleared clipboard on API 28+ — the device
+     * test for the empty copy caught hasText() reporting true for it.
      */
-    private fun coercedText(): String? {
+    private fun directText(): String? {
         val manager = clipboard ?: return null
         return try {
             val clip = manager.primaryClip?.takeIf { it.itemCount > 0 } ?: return null
-            clip.getItemAt(0).coerceToText(appContext)?.toString()?.takeIf { it.isNotEmpty() }
+            clip.getItemAt(0).text?.toString()?.takeIf { it.isNotEmpty() }
         } catch (t: Exception) {
             null
         }
@@ -66,7 +76,7 @@ class AndroidClipboardPort(context: Context) : ClipboardPort {
                 manager.clearPrimaryClip()
             } else {
                 // API 26-27: no clear API; an empty plain-text clip is the
-                // closest equivalent (reads coerce to empty text).
+                // closest equivalent (its direct text reads as empty).
                 manager.setPrimaryClip(ClipData.newPlainText("", ""))
             }
         } catch (t: Exception) {

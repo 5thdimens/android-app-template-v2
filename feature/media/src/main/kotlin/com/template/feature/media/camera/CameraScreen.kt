@@ -98,38 +98,11 @@ fun CameraScreen(
         permissionLaunchInFlight = true
         try {
             permissionLauncher.launch(AppPermission.CAMERA.androidName)
-        } catch (t: IllegalStateException) {
+        } catch (t: Exception) {
+            // Already-active launcher or a device without the permission
+            // activity: fail gracefully instead of crashing.
             permissionLaunchInFlight = false
             scope.launch { showGenericError() }
-        }
-    }
-
-    /**
-     * Rationale via the app-wide dialog queue (the permission launcher
-     * only exists in this composition, so the confirm lives here, not in
-     * the ViewModel). The scope is this screen's: leaving mid-dialog
-     * cancels the wait and removes the pending dialog from the queue.
-     */
-    // In-flight guard (mirrors permissionLaunchInFlight): a double-tap on
-    // the purpose screen must not queue a second, stale rationale dialog.
-    var rationaleInFlight by remember { mutableStateOf(false) }
-
-    fun showRationale() {
-        if (rationaleInFlight) return
-        val center = notifier ?: return
-        rationaleInFlight = true
-        scope.launch {
-            try {
-                val confirmed = center.confirmDialog(
-                    title = UiText.Res(R.string.camera_rationale_title),
-                    message = UiText.Res(R.string.camera_rationale_message),
-                    confirmLabel = UiText.Res(R.string.camera_continue),
-                    dismissLabel = UiText.Res(R.string.media_cancel),
-                )
-                if (confirmed) requestCameraPermission()
-            } finally {
-                rationaleInFlight = false
-            }
         }
     }
 
@@ -164,6 +137,21 @@ fun CameraScreen(
         if (capturedId != null) {
             viewModel.onCapturedNavigated()
             onCaptured(capturedId)
+        }
+    }
+
+    // One-shot permission-launch request from the ViewModel (set once the
+    // in-app rationale is confirmed there). The Activity Result contract
+    // only exists in this composition, so the screen performs the launch
+    // and acknowledges it; requestCameraPermission keeps the synchronous
+    // double-launch guard and the generic-error fallback. Because the
+    // request lives in VM state (not a composition scope), rotation
+    // re-composes into the pending request instead of dropping it.
+    val permissionLaunchRequested = state.permissionLaunchRequested
+    LaunchedEffect(permissionLaunchRequested) {
+        if (permissionLaunchRequested) {
+            requestCameraPermission()
+            viewModel.onPermissionLaunchHandled()
         }
     }
 
@@ -288,7 +276,7 @@ fun CameraScreen(
                             title = stringResource(R.string.camera_denied_title),
                             message = stringResource(R.string.camera_denied_message),
                             primaryLabel = stringResource(R.string.camera_try_again),
-                            onPrimary = { showRationale() },
+                            onPrimary = viewModel::onPermissionRequestClicked,
                         )
                     } else {
                         PermissionPurposeContent(
@@ -305,7 +293,7 @@ fun CameraScreen(
                         title = stringResource(R.string.camera_rationale_title),
                         message = stringResource(R.string.camera_rationale_message),
                         primaryLabel = stringResource(R.string.camera_continue),
-                        onPrimary = { showRationale() },
+                        onPrimary = viewModel::onPermissionRequestClicked,
                     )
                 }
             }

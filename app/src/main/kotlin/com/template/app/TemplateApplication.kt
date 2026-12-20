@@ -2,6 +2,11 @@ package com.template.app
 
 import android.app.Application
 import android.content.pm.ApplicationInfo
+import android.os.StrictMode
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
 import com.template.app.di.appModule
 import com.template.core.foundation.time.Clock
 import com.template.core.telemetry.ConsoleSink
@@ -10,6 +15,7 @@ import com.template.core.telemetry.RotatingFileSink
 import com.template.core.telemetry.TelemetryLogger
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
+import okio.Path.Companion.toOkioPath
 import java.io.File
 
 /**
@@ -32,6 +38,46 @@ class TemplateApplication : Application() {
 
         val debuggable =
             (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+        if (debuggable) {
+            // Debug-only main-thread regression net: disk/network on the
+            // main thread (the ANR class of bug) fails loudly in
+            // development instead of shipping unnoticed. Release untouched.
+            StrictMode.setThreadPolicy(
+                StrictMode.ThreadPolicy.Builder()
+                    .detectDiskReads()
+                    .detectDiskWrites()
+                    .detectNetwork()
+                    .penaltyLog()
+                    .build(),
+            )
+            StrictMode.setVmPolicy(
+                StrictMode.VmPolicy.Builder()
+                    .detectLeakedClosableObjects()
+                    .penaltyLog()
+                    .build(),
+            )
+        }
+
+        // One explicit Coil loader for the whole process: sized caches
+        // (thumbnail-heavy media grid) instead of the implicit singleton
+        // being built on the first-image composition path. Installed
+        // before any UI so no frame pays the construction.
+        SingletonImageLoader.setUnsafe(
+            ImageLoader.Builder(this)
+                .memoryCache {
+                    MemoryCache.Builder()
+                        .maxSizePercent(this@TemplateApplication, 0.25)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(File(cacheDir, "coil").toOkioPath())
+                        .maxSizePercent(0.02)
+                        .build()
+                }
+                .build(),
+        )
 
         val memorySink = InMemoryLogSink()
         val fileSink = RotatingFileSink(directory = File(filesDir, "logs"))

@@ -2,7 +2,9 @@ package com.template.uikit.component
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
@@ -19,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
@@ -149,28 +152,39 @@ fun FilterChip(
         // Breeze screen filter chip (stitch Surveys): a plain pill — ink
         // fill with inverse text when selected, surface-2 fill with a
         // line-2 hairline when not; label-medium at 16x9dp padding.
-        Surface(
-            // Disabled loses the selected ink-fill (and its text contrast
-            // treatment): a disabled selected chip must not read as a
-            // selected enabled one.
-            color = if (selected && enabled) SurfaceColor.ON_BACKGROUND else SurfaceColor.SURFACE_VARIANT,
-            shape = com.template.uikit.theme.ShapeToken.FULL,
-            bordered = !(selected && enabled),
+        // The visual pill is ~34dp tall, so the 48dp touch target wraps
+        // it (same pattern as PillAction): hit area meets a11y size
+        // without changing the specimen geometry.
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = modifier
+                .defaultMinSize(
+                    minWidth = Theme.spacing.fieldHeight,
+                    minHeight = Theme.spacing.fieldHeight,
+                )
                 .clip(RoundedCornerShape(50))
                 .clickable(enabled = enabled, role = Role.Checkbox, onClick = onClick)
                 .semantics { this.selected = selected },
         ) {
-            Text(
-                text = label,
-                role = TextRole.LABEL_MEDIUM,
-                color = when {
-                    selected && enabled -> TextColor.INVERSE_ON_SURFACE
-                    enabled -> TextColor.ON_SURFACE
-                    else -> TextColor.ON_SURFACE_VARIANT
-                },
-                modifier = Modifier.padding(horizontal = Theme.spacing.lg, vertical = Theme.spacing.chipVertical),
-            )
+            Surface(
+                // Disabled loses the selected ink-fill (and its text contrast
+                // treatment): a disabled selected chip must not read as a
+                // selected enabled one.
+                color = if (selected && enabled) SurfaceColor.ON_BACKGROUND else SurfaceColor.SURFACE_VARIANT,
+                shape = com.template.uikit.theme.ShapeToken.FULL,
+                bordered = !(selected && enabled),
+            ) {
+                Text(
+                    text = label,
+                    role = TextRole.LABEL_MEDIUM,
+                    color = when {
+                        selected && enabled -> TextColor.INVERSE_ON_SURFACE
+                        enabled -> TextColor.ON_SURFACE
+                        else -> TextColor.ON_SURFACE_VARIANT
+                    },
+                    modifier = Modifier.padding(horizontal = Theme.spacing.lg, vertical = Theme.spacing.chipVertical),
+                )
+            }
         }
     } else {
         MaterialFilterChip(

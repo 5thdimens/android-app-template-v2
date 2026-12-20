@@ -1,5 +1,6 @@
 package com.template.app
 
+import android.Manifest
 import android.content.Intent
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -14,6 +15,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -70,9 +73,31 @@ class MediaJourneyE2ETest {
         }
     }
 
+    @Before
+    fun grantCameraPermission() {
+        // AGP's connected install may uninstall/reinstall the app package
+        // (wiping a manual `pm grant`), so grant in-test instead of
+        // depending on harness preconditions surviving the install.
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        InstrumentationRegistry.getInstrumentation().uiAutomation
+            .grantRuntimePermission(context.packageName, Manifest.permission.CAMERA)
+        // The app process (and its NotificationCenter singleton queue)
+        // outlives individual test activities in a suite run: a previous
+        // test's still-showing snackbar would render over this screen's
+        // Capture button and swallow the tap. Drain the queue first.
+        runCatching {
+            org.koin.core.context.GlobalContext.get()
+                .get<com.template.core.notifications.NotificationCenter>()
+                .clear()
+        }
+    }
+
     @Test
     fun capture_detail_delete_journey() {
-        // 1. Empty library home (precondition: cleared app data).
+        // 1. Empty library home (precondition: cleared app data). The
+        // empty state arrives asynchronously from Room, so wait for it
+        // instead of asserting on the first frame.
+        waitForText("No photos yet")
         composeRule.onNodeWithText("Your photos").assertIsDisplayed()
         composeRule.onNodeWithText("No photos yet").assertIsDisplayed()
         composeRule.onNodeWithText("Take photo").assertIsDisplayed()
@@ -94,7 +119,10 @@ class MediaJourneyE2ETest {
         //    Sync on the detail title "Photo": "Camera" also matches the
         //    camera screen's own top-bar title and would race the capture.
         composeRule.onNodeWithText("Capture").performClick()
-        waitForText("Photo")
+        // Generous bound: on the software-rendered emulator the first
+        // CameraX provider init (validator retry) + bind + capture +
+        // JPEG validation can exceed the default 20s under suite load.
+        waitForText("Photo", timeoutMillis = 60_000)
         composeRule.onNodeWithText("Camera").assertIsDisplayed()
         composeRule.onNodeWithText("Delete").performScrollTo().assertIsDisplayed()
 

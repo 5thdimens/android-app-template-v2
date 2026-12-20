@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction as UiImeAction
@@ -125,6 +126,19 @@ internal fun rememberSyncedTextFieldState(
         }
     }
     return state
+}
+
+/**
+ * Clears this state through its own edit path, so the adapter's
+ * snapshotFlow collector forwards the clear to the parent AND resyncs
+ * if the parent rejects it. Calling the parent's onValueChange("")
+ * directly would bypass that machinery and leave a rejecting parent's
+ * field permanently diverged from its authoritative value.
+ */
+internal fun TextFieldState.clearInternalText() {
+    val len = text.length
+    if (len == 0) return
+    edit { replace(0, len, "") }
 }
 
 /**
@@ -476,7 +490,9 @@ fun TextField(
                             text = placeholder,
                             style = (textRole?.toTextStyle() ?: Theme.typography.bodyMedium)
                                 .copy(color = placeholderColor),
-                            maxLines = if (singleLine) 1 else maxLines,
+                            // Text validates maxLines > 0: clamp like the
+                            // field's own line limits below.
+                            maxLines = if (singleLine) 1 else maxLines.coerceAtLeast(1),
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -491,9 +507,13 @@ fun TextField(
                     val lineLimits = if (singleLine) {
                         TextFieldLineLimits.SingleLine
                     } else {
+                        // MultiLine requires 1 <= min <= max (throws IAE
+                        // otherwise): clamp caller line counts so a bad
+                        // min/max can never crash composition.
+                        val safeMin = minLines.coerceAtLeast(1)
                         TextFieldLineLimits.MultiLine(
-                            minHeightInLines = minLines,
-                            maxHeightInLines = maxLines,
+                            minHeightInLines = safeMin,
+                            maxHeightInLines = maxLines.coerceAtLeast(safeMin),
                         )
                     }
                     if (isPassword && !passwordVisible) {
@@ -535,7 +555,7 @@ fun TextField(
                     ClearFieldButton(
                         contentDescription = clearContentDescription,
                         enabled = enabled,
-                    ) { onValueChange("") }
+                    ) { textFieldState.clearInternalText() }
                 }
                 if (trailingIcon == null && isSuccess && !isError) {
                     // Validated-state check (Stitch specimen); a caller
@@ -588,7 +608,7 @@ fun TextField(
                             IconButton(
                                 onClick = trailingIconOnClick,
                                 icon = trailingIcon,
-                                contentDescription = trailingIconContentDescription ?: "",
+                                contentDescription = trailingIconContentDescription ?: stringResource(com.template.uikit.R.string.uikit_text_field_action),
                                 // The affordance belongs to the field: a
                                 // disabled field's clear/visibility toggle
                                 // must not stay clickable.
@@ -775,9 +795,11 @@ fun TextAreaField(
                         ),
                         onKeyboardAction = keyboardActionHandler,
                         cursorBrush = SolidColor(colors.primary),
+                        // Clamped (1 <= min <= max): MultiLine throws IAE
+                        // on invalid caller line counts.
                         lineLimits = TextFieldLineLimits.MultiLine(
-                            minHeightInLines = minLines,
-                            maxHeightInLines = maxLines,
+                            minHeightInLines = minLines.coerceAtLeast(1),
+                            maxHeightInLines = maxLines.coerceAtLeast(minLines.coerceAtLeast(1)),
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -856,6 +878,10 @@ fun OutlinedTextField(
     val status = Theme.statusColors
     val outlinedClearVisible = showClearButton && enabled && !readOnly &&
         value.isNotEmpty()
+    // Material validates 1 <= minLines <= maxLines internally and throws
+    // in composition otherwise: clamp caller counts like [TextField] does.
+    val safeMinLines = minLines.coerceAtLeast(1)
+    val safeMaxLines = maxLines.coerceAtLeast(safeMinLines)
     MaterialOutlinedTextField(
         value = value,
         onValueChange = onValueChange,
@@ -874,6 +900,9 @@ fun OutlinedTextField(
         } else {
             {
                 if (outlinedClearVisible) {
+                    // Value-based outlined API: no internal synced state,
+                    // so the parent callback is the only path (a rejecting
+                    // parent simply keeps its value — no divergence).
                     ClearFieldButton(
                         contentDescription = clearContentDescription,
                         enabled = enabled,
@@ -901,7 +930,7 @@ fun OutlinedTextField(
                         IconButton(
                             onClick = trailingIconOnClick,
                             icon = glyph,
-                            contentDescription = trailingIconContentDescription ?: "",
+                            contentDescription = trailingIconContentDescription ?: stringResource(com.template.uikit.R.string.uikit_text_field_action),
                             // Same rule as [TextField]: the trailing affordance
                             // belongs to the field and dies with it.
                             enabled = enabled,
@@ -924,8 +953,8 @@ fun OutlinedTextField(
             KeyboardActions.Default
         },
         singleLine = singleLine,
-        maxLines = maxLines,
-        minLines = minLines,
+        maxLines = safeMaxLines,
+        minLines = safeMinLines,
         shape = shape.resolve(),
         visualTransformation = if (isPassword && !passwordVisible) {
             PasswordVisualTransformation()

@@ -68,14 +68,19 @@ private class FakePermissionPort : PermissionPort {
     val state = MutableStateFlow<PermissionState>(PermissionState.NotDetermined)
     var checkThrowable: Throwable? = null
     var activeCollectors = 0
+
+    /** When set, [observe] returns a flow that keeps throwing it (persistent source failure). */
+    var observeThrowable: Throwable? = null
+
     override suspend fun check(permission: AppPermission): PermissionState {
         checkThrowable?.let { throw it }
         return state.value
     }
     override fun observe(permission: AppPermission): Flow<PermissionState> =
-        state
-            .onStart { activeCollectors++ }
-            .onCompletion { activeCollectors-- }
+        observeThrowable?.let { t -> flow { throw t } }
+            ?: state
+                .onStart { activeCollectors++ }
+                .onCompletion { activeCollectors-- }
     override suspend fun recordRequestOutcome(permission: AppPermission, granted: Boolean) {
         state.value = if (granted) PermissionState.Granted else PermissionState.Denied(canAskAgain = true)
     }
@@ -581,6 +586,121 @@ class MediaViewModelsTest {
         assertEquals(PermissionState.Granted, vm.state.first().permission)
         assertTrue(vm.state.first().permissionResolved)
         assertTrue(!vm.state.first().permissionFailed)
+    }
+
+    @Test
+    fun camera_permission_check_failure_after_resolution_restores_retry_state() = runTest {
+        val permission = FakePermissionPort().apply {
+            state.value = PermissionState.Granted
+        }
+        val vm = cameraViewModel(permission, FakeCameraPort(), FakeRepo())
+        advanceUntilIdle()
+        assertTrue(vm.state.first().permissionResolved)
+        assertTrue(!vm.state.first().permissionFailed)
+
+        // Post-resolution check failure (e.g. a resume re-check throws). The
+        // screen only offers retry in the unresolved branch, so the failure
+        // must drop the state back to retryable loading — otherwise the last
+        // known permission UI stays up with no recovery path.
+        permission.checkThrowable = IOException("prefs locked")
+        vm.onResume()
+        advanceUntilIdle()
+
+        assertTrue(vm.state.first().permissionFailed)
+        assertTrue(!vm.state.first().permissionResolved)
+    }
+
+    @Test
+    fun camera_permission_observe_failure_after_resolution_restores_retry_state() = runTest {
+        val permission = FakePermissionPort().apply {
+            state.value = PermissionState.Granted
+        }
+        val vm = cameraViewModel(permission, FakeCameraPort(), FakeRepo())
+        advanceUntilIdle()
+        assertTrue(vm.state.first().permissionResolved)
+
+        // The observe source dies after resolution; once the use case's
+        // retry budget is exhausted it surfaces a terminal Failure (then
+        // completes). Re-subscribing must land in retryable loading, not
+        // leave the resolved UI up with the failure hidden.
+        permission.observeThrowable = IOException("observer died")
+        vm.retryPermission()
+        advanceUntilIdle()
+
+        assertTrue(vm.state.first().permissionFailed)
+        assertTrue(!vm.state.first().permissionResolved)
+    }
+
+    @Test
+    fun camera_rationale_confirm_requests_permission_launch_once() = runTest {
+        val permission = FakePermissionPort()
+        val center = DefaultNotificationCenter()
+        val vm = cameraViewModel(permission, FakeCameraPort(), FakeRepo(), center)
+        advanceUntilIdle()
+
+        // Double-tap must not stack two rationale dialogs (synchronous guard).
+        vm.onPermissionRequestClicked()
+        vm.onPermissionRequestClicked()
+        advanceUntilIdle()
+        assertEquals(1, center.dialogs.value.size)
+        assertTrue(!vm.state.first().permissionLaunchRequested)
+
+        // Confirming the rationale asks the screen to launch the system dialog.
+        confirmHeadDialog(center)
+        advanceUntilIdle()
+        assertTrue(vm.state.first().permissionLaunchRequested)
+        assertTrue(center.dialogs.value.isEmpty())
+
+        // The screen acknowledges once it has launched (or failed gracefully).
+        vm.onPermissionLaunchHandled()
+        assertTrue(!vm.state.first().permissionLaunchRequested)
+    }
+
+    @Test
+    fun camera_rationale_dismiss_does_not_request_launch() = runTest {
+        val permission = FakePermissionPort()
+        val center = DefaultNotificationCenter()
+        val vm = cameraViewModel(permission, FakeCameraPort(), FakeRepo(), center)
+        advanceUntilIdle()
+
+        vm.onPermissionRequestClicked()
+        advanceUntilIdle()
+        val pending = center.dialogs.value.single()
+        center.completeDialog(pending.id, actionId = pending.dismissAction!!.id)
+        advanceUntilIdle()
+
+        assertTrue(!vm.state.first().permissionLaunchRequested)
+        assertTrue(center.dialogs.value.isEmpty())
+
+        // The in-flight guard resets after dismissal: a later tap queues a
+        // fresh rationale dialog.
+        vm.onPermissionRequestClicked()
+        advanceUntilIdle()
+        assertEquals(1, center.dialogs.value.size)
+    }
+
+    @Test
+    fun camera_vm_clear_cancels_pending_rationale_dialog() = runTest {
+        val permission = FakePermissionPort()
+        val center = DefaultNotificationCenter()
+        val vm = cameraViewModel(permission, FakeCameraPort(), FakeRepo(), center)
+        advanceUntilIdle()
+
+        vm.onPermissionRequestClicked()
+        advanceUntilIdle()
+        assertEquals(1, center.dialogs.value.size)
+
+        // Leaving the camera clears the entry-scoped VM: the confirm waiter
+        // is cancelled and the pending dialog leaves the app-wide queue.
+        // (Rotation does NOT clear the VM, so the dialog survives it — see
+        // the instrumented rotation test.)
+        val store = ViewModelStore()
+        store.put("camera", vm)
+        store.clear()
+        advanceUntilIdle()
+
+        assertTrue(center.dialogs.value.isEmpty())
+        assertTrue(!vm.state.first().permissionLaunchRequested)
     }
 
     @Test

@@ -301,13 +301,13 @@ class TimePickerState internal constructor(
     var hour: Int
         get() = delegate.hour
         set(value) {
-            delegate.hour = value
+            delegate.hour = value.coerceIn(0, 23)
         }
 
     var minute: Int
         get() = delegate.minute
         set(value) {
-            delegate.minute = value
+            delegate.minute = value.coerceIn(0, 59)
         }
 
     var is24Hour: Boolean
@@ -324,9 +324,12 @@ fun rememberTimePickerState(
     initialMinute: Int = 0,
     is24Hour: Boolean = true,
 ): TimePickerState {
+    // Material throws IAE outside [0..23]/[0..59]: clamp caller values
+    // (TimeField already clamps its own seeds; the public wrapper must
+    // not trust its callers either).
     val delegate = MaterialRememberTimePickerState(
-        initialHour = initialHour,
-        initialMinute = initialMinute,
+        initialHour = initialHour.coerceIn(0, 23),
+        initialMinute = initialMinute.coerceIn(0, 59),
         is24Hour = is24Hour,
     )
     return remember(delegate) { TimePickerState(delegate) }
@@ -479,7 +482,7 @@ fun DateField(
                         )
                     }
                 }
-                if (valueMillis != null && showClearButton) {
+                if (valueMillis != null && showClearButton && enabled) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -620,7 +623,11 @@ fun TimeField(
                         .weight(1f)
                         .padding(vertical = Theme.spacing.md),
                 ) {
-                    val text = if (hour != null && minute != null) {
+                    // Out-of-range caller values must never crash composition:
+                    // render the placeholder instead and clamp the picker seed.
+                    val validTime = hour != null && minute != null &&
+                        hour in 0..23 && minute in 0..59
+                    val text = if (validTime && hour != null && minute != null) {
                         if (use24Hour) {
                             String.format(java.util.Locale.US, "%02d:%02d", hour, minute)
                         } else {
@@ -640,7 +647,7 @@ fun TimeField(
                     )
                     }
                 }
-                if (hour != null && minute != null && showClearButton) {
+                if (hour != null && minute != null && showClearButton && enabled) {
                     ClearFieldButton(
                         contentDescription = clearLabel,
                         enabled = enabled,
@@ -659,8 +666,8 @@ fun TimeField(
     }
     if (showPicker && enabled) {
         val timeState = rememberTimePickerState(
-            initialHour = hour ?: 12,
-            initialMinute = minute ?: 0,
+            initialHour = (hour ?: 12).coerceIn(0, 23),
+            initialMinute = (minute ?: 0).coerceIn(0, 59),
             is24Hour = use24Hour,
         )
         TimePickerDialog(

@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -12,7 +15,69 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          # 21: Robolectric's SDK 37 android-all runtime requires Java 21
+          # (pass 28); AGP 9.5 itself runs on 17+.
+          java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
+      # Robolectric downloads android-all jars to ~/.m2 at test time
+      # (outside Gradle's cache); without this every run re-downloads.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: robolectric-
+      - name: Stage release keystore (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          echo "${{ secrets.TEMPLATE_KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
+          if [ ! -s "$RUNNER_TEMP/release.jks" ]; then
+            echo "::error::TEMPLATE_KEYSTORE_B64 is empty or missing - refusing to verify/build an unsigned release"
+            exit 1
+          fi
+          # GitHub step env: is scoped to ONE step, so export everything the
+          # later assemble step needs into GITHUB_ENV (subsequent steps).
+          {
+            echo "TEMPLATE_KEYSTORE=$RUNNER_TEMP/release.jks"
+            echo "TEMPLATE_KEYSTORE_PASSWORD=${{ secrets.TEMPLATE_KEYSTORE_PASSWORD }}"
+            echo "TEMPLATE_KEY_ALIAS=${{ secrets.TEMPLATE_KEY_ALIAS }}"
+            echo "TEMPLATE_KEY_PASSWORD=${{ secrets.TEMPLATE_KEY_PASSWORD }}"
+            echo "TEMPLATE_API_BASE_URL=${{ secrets.TEMPLATE_API_BASE_URL }}"
+          } >> "$GITHUB_ENV"
+      - name: Verify release signing + API URL (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        run: ./gradlew :app:verifyReleaseSigning --console=plain
       - name: DAG + lint + JVM tests + debug/release assemble (R8 included)
         run: ./gradlew verifyModuleDag verifyUiKitOnly verifyDesignTokens lintDebug testDebugUnitTest :domain:test :core:foundation:test assembleDebug assembleRelease --console=plain
+
+  connected:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Connected tests on API 36 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          # Only Tier C suites remain instrumented (pass 28 Robolectric
+          # migration): ui-kit pixel/visual-parity suites + app journeys.
+          script: ./gradlew :ui-kit:connectedDebugAndroidTest :app:connectedDebugAndroidTest --console=plain
+      - name: Upload connected test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: connected-test-reports
+          path: '**/build/reports/androidTests/'
+          if-no-files-found: ignore

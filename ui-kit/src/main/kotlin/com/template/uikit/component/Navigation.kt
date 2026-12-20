@@ -65,13 +65,14 @@ data class NavItem(
 )
 
 @Composable
-private fun NavIcon(item: NavItem) {
+private fun NavIcon(item: NavItem, selected: Boolean = false) {
+    val glyph = if (selected) item.selectedIcon ?: item.icon else item.icon
     if (item.badgeText != null || item.badgeDot) {
         BadgedBox(badgeText = item.badgeText) {
-            Icon(icon = item.icon, contentDescription = null)
+            Icon(icon = glyph, contentDescription = null)
         }
     } else {
-        Icon(icon = item.icon, contentDescription = null)
+        Icon(icon = glyph, contentDescription = null)
     }
 }
 
@@ -139,6 +140,10 @@ fun NavigationBar(
                                 )
                                 .padding(horizontal = spacing.lg, vertical = spacing.xs),
                         ) {
+                            // Icon descriptions stay null (the NavIcon
+                            // pattern): the visible label Text below already
+                            // names the tab, and selectable merges descendants
+                            // — a label-bearing icon would be announced twice.
                             if (item.badgeText != null || item.badgeDot) {
                                 BadgedBox(badgeText = item.badgeText) {
                                     Icon(
@@ -147,7 +152,7 @@ fun NavigationBar(
                                         } else {
                                             item.icon
                                         },
-                                        contentDescription = item.label,
+                                        contentDescription = null,
                                         tint = when {
                                             !itemEnabled -> IconTint.ON_SURFACE_VARIANT
                                             selected -> IconTint.ON_PRIMARY_CONTAINER
@@ -163,7 +168,7 @@ fun NavigationBar(
                                     } else {
                                         item.icon
                                     },
-                                    contentDescription = item.label,
+                                    contentDescription = null,
                                     tint = when {
                                         !itemEnabled -> IconTint.ON_SURFACE_VARIANT
                                         selected -> IconTint.ON_PRIMARY_CONTAINER
@@ -209,7 +214,7 @@ fun NavigationRail(
                 selected = index == selectedIndex,
                 onClick = { onSelect(index) },
                 enabled = item.enabled,
-                icon = { NavIcon(item) },
+                icon = { NavIcon(item, selected = index == selectedIndex) },
                 label = { Text(text = item.label, role = null) },
                 colors = NavigationRailItemDefaults.colors(
                     selectedIconColor = colors.onPrimaryContainer,

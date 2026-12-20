@@ -1,11 +1,15 @@
 package com.template.app
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -115,7 +119,8 @@ class MainActivity : ComponentActivity(), KoinComponent {
             val view = LocalView.current
             SideEffect {
                 if (!view.isInEditMode) {
-                    val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
+                    val activity = view.context.findActivity() ?: return@SideEffect
+                    val window = activity.window
                     val controller = WindowCompat.getInsetsController(window, view)
                     controller.isAppearanceLightStatusBars = !darkTheme
                     controller.isAppearanceLightNavigationBars = !darkTheme
@@ -174,7 +179,9 @@ class MainActivity : ComponentActivity(), KoinComponent {
                         rememberSaveableStateHolderNavEntryDecorator(),
                         rememberViewModelStoreNavEntryDecorator(),
                     ),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding(),
                     onBack = {
                         // Never pop the root entry: an empty Nav3 back stack
                         // renders nothing instead of exiting the app.
@@ -260,8 +267,21 @@ class MainActivity : ComponentActivity(), KoinComponent {
                             CameraScreen(
                                 viewModel = koinViewModel(),
                                 onCaptured = { mediaId ->
-                                    popIfTop { it is CameraRoute }
-                                    backStack.add(MediaDetailRoute(mediaId))
+                                    // Guarded like every other navigation:
+                                    // only pop when Camera is top, and only
+                                    // push detail when that pop happened and
+                                    // detail is not already on top (a stale
+                                    // effect after rotation/restore must not
+                                    // duplicate or mis-parent the entry).
+                                    if (backStack.lastOrNull() is CameraRoute) {
+                                        backStack.removeLastOrNull()
+                                        // Full-route equality (like push()):
+                                        // a detail for a DIFFERENT id underneath
+                                        // must not swallow this capture.
+                                        if (backStack.lastOrNull() != MediaDetailRoute(mediaId)) {
+                                            backStack.add(MediaDetailRoute(mediaId))
+                                        }
+                                    }
                                 },
                                 onBack = {
                                     popIfTop { it is CameraRoute }
@@ -284,6 +304,12 @@ class MainActivity : ComponentActivity(), KoinComponent {
             }
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Preview(showBackground = true)

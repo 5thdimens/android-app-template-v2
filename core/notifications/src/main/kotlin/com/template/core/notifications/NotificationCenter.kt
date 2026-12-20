@@ -314,14 +314,22 @@ class DefaultNotificationCenter(
         dismissible: Boolean,
         onDismiss: (() -> Unit)?,
     ): String? {
-        val pending = PendingDialog(
-            title = title,
-            message = message,
-            actions = actions,
-            severity = severity,
-            dismissible = dismissible,
-            onDismiss = onDismiss,
-        )
+        // Model validation (e.g. duplicate action ids) must not escape
+        // into the caller's coroutine: suspend APIs always complete, so
+        // an invalid dialog is logged and dropped with the default result.
+        val pending = try {
+            PendingDialog(
+                title = title,
+                message = message,
+                actions = actions,
+                severity = severity,
+                dismissible = dismissible,
+                onDismiss = onDismiss,
+            )
+        } catch (t: IllegalArgumentException) {
+            logger.error(TAG, "Dialog dropped (invalid actions): ${t.javaClass.simpleName}", t)
+            return null
+        }
         if (!enqueueDialog(pending)) return null
         return try {
             pending.result.await()
@@ -339,14 +347,19 @@ class DefaultNotificationCenter(
         dismissible: Boolean,
         onDismiss: (() -> Unit)?,
     ): String {
-        val pending = PendingDialog(
-            title = title,
-            message = message,
-            actions = actions,
-            severity = severity,
-            dismissible = dismissible,
-            onDismiss = onDismiss,
-        )
+        val pending = try {
+            PendingDialog(
+                title = title,
+                message = message,
+                actions = actions,
+                severity = severity,
+                dismissible = dismissible,
+                onDismiss = onDismiss,
+            )
+        } catch (t: IllegalArgumentException) {
+            logger.error(TAG, "Dialog dropped (invalid actions): ${t.javaClass.simpleName}", t)
+            return ""
+        }
         enqueueDialog(pending)
         return pending.id
     }
@@ -369,12 +382,30 @@ class DefaultNotificationCenter(
             onClick = onConfirm,
         )
         val dismissAction = dismissLabel?.let { label ->
-            PendingDialogAction(label = label, role = DialogActionRole.DISMISS, onClick = onDismiss)
+            // onDismiss is delivered through PendingDialog.onDismiss when the
+            // DISMISS action is completed; keeping onClick null avoids firing
+            // the same callback twice in completeDialog().
+            PendingDialogAction(label = label, role = DialogActionRole.DISMISS)
+        }
+        // Extra actions are documented as neutral buttons. Normalize any
+        // non-neutral role so an extra cannot hijack PendingDialog's
+        // confirm/dismiss getters (which select by role, not by position).
+        val normalizedExtras = extraActions.map { extra ->
+            if (extra.role == DialogActionRole.NEUTRAL) {
+                extra
+            } else {
+                PendingDialogAction(
+                    id = extra.id,
+                    label = extra.label,
+                    role = DialogActionRole.NEUTRAL,
+                    onClick = extra.onClick,
+                )
+            }
         }
         val tapped = showDialog(
             title = title,
             message = message,
-            actions = listOfNotNull(dismissAction) + extraActions + confirmAction,
+            actions = listOfNotNull(dismissAction) + normalizedExtras + confirmAction,
             severity = severity,
             dismissible = dismissible,
             onDismiss = onDismiss,
@@ -457,7 +488,10 @@ class DefaultNotificationCenter(
         val action = actionId?.let { tapped -> pending.actions.firstOrNull { it.id == tapped } }
         if (action != null) {
             runCallback(id, "dialog action") { action.onClick?.invoke() }
-        } else {
+        }
+        // A DISMISS-role button is also a dismissal: both its own onClick (if
+        // supplied) and the dialog-level onDismiss fire once.
+        if (action == null || action.role == DialogActionRole.DISMISS) {
             runCallback(id, "dialog onDismiss") { pending.onDismiss?.invoke() }
         }
         pending.result.complete(action?.id)

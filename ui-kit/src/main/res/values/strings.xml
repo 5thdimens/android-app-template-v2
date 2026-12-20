@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="uikit_back">Back</string>
+    <string name="uikit_dismiss">Dismiss</string>
+    <string name="uikit_text_field_action">Text field action</string>
+</resources>

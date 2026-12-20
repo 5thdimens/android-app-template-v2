@@ -15,13 +15,18 @@ android {
 
     defaultConfig {
         minSdk = 26
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+    // Robolectric port (pass 28): host-side tests need merged resources.
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
     }
 }
 
@@ -31,11 +36,16 @@ kotlin {
     }
 }
 
+// Robolectric port (pass 28): sandbox heap for instrumented android-all.
+tasks.withType<Test>().configureEach {
+    maxHeapSize = "1536m"
+}
+
 dependencies {
     implementation(project(":core:foundation"))
     implementation(libs.androidx.core.ktx)
     testImplementation(libs.junit4)
-    androidTestImplementation(libs.androidx.junit)
-    androidTestImplementation(libs.androidx.test.runner)
-    androidTestImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

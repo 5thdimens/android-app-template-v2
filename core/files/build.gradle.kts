@@ -15,7 +15,6 @@ android {
 
     defaultConfig {
         minSdk = 26
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
     }
 
@@ -23,6 +22,13 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+    // Robolectric spike (pass 28): host-side file-store tests need merged
+    // resources; sandbox heap raised for the instrumented android-all.
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
     }
 }
 
@@ -32,6 +38,11 @@ kotlin {
     }
 }
 
+// Robolectric spike (pass 28): sandbox heap for instrumented android-all.
+tasks.withType<Test>().configureEach {
+    maxHeapSize = "1536m"
+}
+
 dependencies {
     implementation(project(":core:foundation"))
     implementation(project(":domain"))
@@ -39,7 +50,7 @@ dependencies {
     implementation(libs.androidx.exifinterface)
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit4)
-    androidTestImplementation(libs.androidx.junit)
-    androidTestImplementation(libs.androidx.test.runner)
-    androidTestImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

@@ -43,22 +43,17 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.template.uikit.theme.Theme
 
-/** Full-screen loading state shared by features (UDF: Loading). */
+/** Full-screen loading state shared by features (UDF: Loading).
+ *  When [message] is set, the visible message `Text` is the single
+ *  accessibility publisher of the label — the container deliberately
+ *  adds no `contentDescription` of its own, which previously duplicated
+ *  the message for TalkBack (container node + child text node). */
 @Composable
 fun LoadingState(modifier: Modifier = Modifier, message: String? = null) {
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(Theme.spacing.lg)
-            // Announce loading to accessibility services when the caller
-            // provides a localised message (ui-kit hardcodes no copy).
-            .then(
-                if (message != null) {
-                    Modifier.semantics { contentDescription = message }
-                } else {
-                    Modifier
-                },
-            ),
+            .padding(Theme.spacing.lg),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

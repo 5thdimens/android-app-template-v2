@@ -18,8 +18,9 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Single entry point for connectivity state (mirrors
  * `ObserveMediaLibraryUseCase`): transient port failures retry with
- * backoff (per-collection budget, reset on every emission — the
- * `CameraPreferencesDataSource` pattern) before degrading to one final
+ * backoff (per-collection budget, reset only when the emitted state
+ * actually *changes* — a port that re-emits the same seed snapshot
+ * before each failure must not reset the budget and loop forever) before degrading to one final
  * [NetworkState.OFFLINE] emission instead of escaping into the collector;
  * cancellation always propagates. The port itself is documented
  * never-throws for *snapshots*, but its stream can close exceptionally
@@ -31,9 +32,19 @@ class ObserveNetworkUseCase(
 ) {
     operator fun invoke(): Flow<NetworkState> = flow {
         val retryAttempts = AtomicLong(0)
+        // Captured outside the retry so it survives resubscriptions: only a
+        // *changed* state proves the port recovered and resets the budget.
+        // (Resetting on every emission let a port that seeds OFFLINE then
+        // throws on registration loop forever: seed -> reset -> throw.)
+        var lastEmitted: NetworkState? = null
         emitAll(
             networkPort.state
-                .onEach { retryAttempts.set(0) }
+                .onEach { state ->
+                    if (state != lastEmitted) {
+                        lastEmitted = state
+                        retryAttempts.set(0)
+                    }
+                }
                 .retryWhen { cause, _ ->
                     if (cause is CancellationException || cause is Error) throw cause
                     val attempt = retryAttempts.get()

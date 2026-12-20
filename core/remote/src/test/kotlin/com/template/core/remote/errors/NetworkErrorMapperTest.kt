@@ -108,11 +108,93 @@ class NetworkErrorMapperTest {
     }
 
     @Test
+    fun sanitizeEndpoint_emptyPathUrl_neverLeaksHostOrUserinfo() {
+        assertNull(NetworkErrorMapper.sanitizeEndpoint("https://user:pw@api.example.com"))
+        assertNull(NetworkErrorMapper.sanitizeEndpoint("https://user:pw@api.example.com?x=1"))
+        assertNull(NetworkErrorMapper.sanitizeEndpoint("https://user:pw@api.example.com#frag"))
+        assertEquals(
+            "/path",
+            NetworkErrorMapper.sanitizeEndpoint("https://user:pw@api.example.com/path?x=1"),
+        )
+        // URI-invalid fallback (space in path) still strips authority.
+        assertEquals(
+            "/api path",
+            NetworkErrorMapper.sanitizeEndpoint("https://user:pw@api.example.com/api path?x=1"),
+        )
+    }
+
+    @Test
     fun sanitizeEndpoint_blankIsNullAndLongPathsTruncate() {
         assertNull(NetworkErrorMapper.sanitizeEndpoint(null))
         assertNull(NetworkErrorMapper.sanitizeEndpoint("  "))
         val long = "/" + "a".repeat(300)
         assertEquals(128, NetworkErrorMapper.sanitizeEndpoint(long)!!.length)
+    }
+
+    @Test
+    fun sanitizeEndpoint_rejectsRawControlCharacters_neverAllowsLogForging() {
+        assertNull(NetworkErrorMapper.sanitizeEndpoint("/files/ok\nforged line"))
+        assertNull(NetworkErrorMapper.sanitizeEndpoint("/files/ok\rforged"))
+        assertNull(NetworkErrorMapper.sanitizeEndpoint("https://user:pw@host/a\tb?x=1"))
+        // Encoded newlines stay encoded (existing contract) and are safe.
+        assertEquals(
+            "/files/%0Aok",
+            NetworkErrorMapper.sanitizeEndpoint("https://host/files/%0Aok"),
+        )
+    }
+
+    @Test
+    fun sanitizeEndpoint_encodedDelimitersStayEncodedNeverDecodeIntoStructure() {
+        // Encoded '?' must not decode into a query delimiter (secret forging).
+        assertEquals(
+            "/files/%3Fsig%3DSECRET",
+            NetworkErrorMapper.sanitizeEndpoint("https://api.example.com/files/%3Fsig%3DSECRET"),
+        )
+        // Encoded '#' must not decode into a fragment delimiter.
+        assertEquals(
+            "/a%23b",
+            NetworkErrorMapper.sanitizeEndpoint("https://api.example.com/a%23b"),
+        )
+        // Encoded newline must not decode into a log-forging line break.
+        val newline = NetworkErrorMapper.sanitizeEndpoint("https://api.example.com/a%0Ab%0AC-forged:x")
+        assertEquals("/a%0Ab%0AC-forged:x", newline)
+        assertFalse(newline!!.contains('\n'))
+        assertFalse(newline.contains('\r'))
+        // A real query/fragment is still stripped while encoded path
+        // delimiters survive untouched.
+        assertEquals(
+            "/files/%3Fsig%3Dx",
+            NetworkErrorMapper.sanitizeEndpoint("https://api.example.com/files/%3Fsig%3Dx?real=1#frag"),
+        )
+        // No decoded delimiter may appear in the result.
+        val mixed = NetworkErrorMapper.sanitizeEndpoint("https://api.example.com/a%3Fb%23c%0Ad")
+        assertEquals("/a%3Fb%23c%0Ad", mixed)
+        assertFalse(mixed!!.contains('?'))
+        assertFalse(mixed.contains('#'))
+        assertFalse(mixed.contains('\n'))
+    }
+
+    @Test
+    fun httpError_derivedEndpointKeepsEncodedDelimitersEncoded() {
+        // Endpoint derived from the failing request's own (encoded) path must
+        // not decode %3F/%0A into query structure or newlines either.
+        val raw = okhttp3.Response.Builder()
+            .request(okhttp3.Request.Builder().url("https://api.example.com/a%3Fb%0Ac").build())
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(500)
+            .message("server error")
+            .body("down".toResponseBody("text/plain".toMediaType()))
+            .build()
+
+        val error = NetworkErrorMapper.fromHttpException(
+            HttpException(
+                Response.error<Any>("down".toResponseBody("text/plain".toMediaType()), raw),
+            ),
+        )
+
+        assertEquals("/a%3Fb%0Ac", error.endpoint)
+        assertFalse(error.endpoint!!.contains('?'))
+        assertFalse(error.endpoint!!.contains('\n'))
     }
 
     @Test

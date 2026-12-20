@@ -139,8 +139,13 @@ suspend fun Response<ResponseBody>.saveToTemp(
             NetworkErrorMapper.fromThrowable(IOException("Empty response body"), endpoint),
         )
     val total = body.contentLength().takeIf { it > 0 }
-    val counting = CountingInputStream(body.byteStream()) { received ->
-        onProgress(received, total)
+    val counting = try {
+        CountingInputStream(body.byteStream()) { received ->
+            onProgress(received, total)
+        }
+    } catch (t: Exception) {
+        body.close()
+        return Result.Failure(NetworkErrorMapper.fromThrowable(t, endpoint))
     }
     // saveStreamToTemp deletes its partial temp on throw (incl. cancel);
     // the `use` only closes the network stream afterwards.

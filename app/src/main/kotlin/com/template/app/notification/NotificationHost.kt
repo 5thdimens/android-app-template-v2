@@ -173,8 +173,13 @@ fun NotificationHost(
         // tap completes the pending item with that action's id; a
         // back-press/scrim dismiss resolves to the dismiss action's id
         // when one exists, else null (unless the dialog is non-dismissible).
-        val confirmAction = dialog.confirmAction ?: dialog.actions.first()
-        val dismissAction = dialog.dismissAction
+        // A dialog whose only action is DISMISS renders a single button in
+        // the confirm slot rather than duplicating the dismiss action.
+        val confirmAction = dialog.confirmAction
+            ?: dialog.actions.firstOrNull { it.role != DialogActionRole.DISMISS }
+            ?: dialog.actions.first()
+        val dismissAction = dialog.dismissAction?.takeIf { it !== confirmAction }
+        val extraActions = dialog.actions.filter { it !== confirmAction && it !== dismissAction }
         ConfirmDialog(
             title = dialog.title.resolve(context),
             message = dialog.message.resolve(context),
@@ -189,7 +194,7 @@ fun NotificationHost(
             dismissOnClickOutside = dialog.dismissible,
             dismissLabel = dismissAction?.label?.resolve(context),
             variant = dialog.effectiveVariant(),
-            extraActions = dialog.extraActions.map { extra ->
+            extraActions = extraActions.map { extra ->
                 DialogButtonAction(
                     label = extra.label.resolve(context),
                     onClick = { center.completeDialog(dialog.id, actionId = extra.id) },

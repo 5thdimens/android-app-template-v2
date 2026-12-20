@@ -226,7 +226,7 @@ fun CarouselDots(
             horizontalArrangement = Arrangement.spacedBy(spacing.gapXs),
             modifier = Modifier.padding(horizontal = spacing.sm, vertical = spacing.xs),
         ) {
-            repeat(pageCount) { index ->
+            repeat(pageCount.coerceAtLeast(0)) { index ->
                 Box(
                     modifier = Modifier
                         .size(spacing.gapXs)

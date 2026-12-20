@@ -3,6 +3,7 @@ package com.template.domain.media.port
 import com.template.domain.media.model.StoredBlob
 import com.template.domain.media.model.StoredFile
 import com.template.core.foundation.result.AppResult
+import com.template.core.foundation.result.Result
 import java.io.InputStream
 import java.time.Instant
 
@@ -14,7 +15,13 @@ import java.time.Instant
  * MediaStore gallery, never a user-browsable location. Files are reachable
  * only by this app.
  *
- * [ref] tokens returned here are opaque to callers.
+ * [ref] tokens returned here are opaque to domain/feature callers — never
+ * parse, construct, or assume a URI scheme for them. Implementations MUST
+ * nevertheless return refs that are **writable absolute paths** inside
+ * private storage: sibling infrastructure implementations (notably
+ * `:core:camera`) resolve a temp ref as a `java.io.File` path to write the
+ * capture into, so a non-path ref (e.g. a `private://` URI) would break
+ * them. Domain code still never interprets refs as paths.
  */
 interface FileStorePort {
 
@@ -47,6 +54,8 @@ interface FileStorePort {
      * Creates an empty private temp file for an in-progress camera capture.
      * On success the capture is moved into the media area with [promoteTempFile];
      * on failure/cancel it is removed with [delete] (or swept by [cleanupTempFiles]).
+     * The returned ref MUST be a writable absolute path: the camera
+     * implementation writes the capture into it through `java.io.File`.
      */
     suspend fun createTempFile(): AppResult<String>
 
@@ -106,6 +115,17 @@ interface FileStorePort {
      * file removal).
      */
     suspend fun listMediaRefs(): AppResult<List<String>>
+
+    /**
+     * True iff a regular file currently exists behind [ref] (any age —
+     * unlike [listMediaRefs], no grace filter). Used by dangling-row
+     * reconciliation, where mtime-based listing alone can misjudge under
+     * wall-clock jumps. Default derives from [listMediaRefs] (correct
+     * for in-memory fakes whose listings are unfiltered); the real file
+     * store overrides with an actual filesystem check.
+     */
+    suspend fun exists(ref: String): Boolean =
+        (listMediaRefs() as? Result.Success)?.value?.contains(ref) == true
 
     companion object {
         /** Hard ceiling for a single imported/captured image (25 MiB). */

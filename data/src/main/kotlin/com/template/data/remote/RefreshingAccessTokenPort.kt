@@ -1,0 +1,77 @@
+package com.template.data.remote
+
+import com.template.core.foundation.log.Logger
+import com.template.domain.remote.port.AccessTokenPort
+import com.template.domain.remote.port.SessionTokenStore
+import kotlinx.coroutines.CancellationException
+import java.net.HttpURLConnection
+
+/**
+ * [AccessTokenPort] implementing the template's generate-on-401 auth model:
+ *
+ * - [accessToken] is a pure local read ([SessionTokenStore]) — it never
+ *   generates a token and never touches the network, so the interceptor
+ *   applying the bearer header on every request costs one cached read.
+ * - [refreshAccessToken] is the only generation path, and the HTTP
+ *   authenticator invokes it solely after a 401 (single-flight). It
+ *   exchanges the stored refresh token via [TemplateAuthApi] (bound to a
+ *   no-authenticator client in `:app`), **persists the generated access
+ *   token locally**, and only then returns it — the replay, and every
+ *   request after it, applies the stored token.
+ *
+ * A 401 from the refresh endpoint means the refresh token itself is
+ * rejected: stored tokens are cleared (signed-out state) and null is
+ * returned so the original 401 surfaces. Other failures (5xx, transport)
+ * keep the stored tokens untouched and also return null. A persistence
+ * failure returns null rather than handing out a token that was not
+ * stored locally. Token values are never logged.
+ */
+class RefreshingAccessTokenPort(
+    private val store: SessionTokenStore,
+    private val authApi: () -> TemplateAuthApi,
+    private val logger: Logger? = null,
+) : AccessTokenPort {
+
+    override suspend fun accessToken(): String? =
+        store.readAccessToken()?.takeIf { it.isNotBlank() }
+
+    override suspend fun refreshAccessToken(): String? {
+        val presentedRefresh = store.readRefreshToken()?.takeIf { it.isNotBlank() }
+            ?: return null
+        val response = try {
+            authApi().refresh(RefreshTokenRequestDto(refreshToken = presentedRefresh))
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Exception) {
+            logger?.warn(TAG, "Token refresh failed (${t.javaClass.simpleName})")
+            return null
+        }
+        if (!response.isSuccessful) {
+            if (response.code() == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                // Refresh token rejected: drop the local session so later
+                // requests go out anonymously instead of replaying a dead
+                // credential. A future sign-in writes fresh tokens.
+                store.clearTokens()
+            } else {
+                logger?.warn(TAG, "Token refresh rejected (HTTP ${response.code()})")
+            }
+            response.errorBody()?.close()
+            return null
+        }
+        val generated = response.body()?.accessToken?.takeIf { it.isNotBlank() } ?: return null
+        val rotatedRefresh = response.body()?.refreshToken?.takeIf { it.isNotBlank() }
+        val persisted = store.saveTokens(
+            accessToken = generated,
+            refreshToken = rotatedRefresh ?: presentedRefresh,
+        )
+        if (!persisted) {
+            logger?.warn(TAG, "Generated token could not be persisted locally")
+            return null
+        }
+        return generated
+    }
+
+    private companion object {
+        const val TAG = "AccessToken"
+    }
+}

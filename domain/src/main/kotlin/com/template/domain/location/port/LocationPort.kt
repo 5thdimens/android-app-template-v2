@@ -35,7 +35,10 @@ interface LocationPort {
     /**
      * One-shot fix bounded by [LocationRequest.timeoutMs]. Resolves to the
      * first acceptable fix from the providers [LocationRequest.priority]
-     * selects; a timeout is a retryable failure, not a hang.
+     * selects; a timeout is a retryable failure, not a hang. When no
+     * candidate provider reports enabled, fails fast with the typed
+     * provider-off error rather than racing disabled providers into a
+     * timeout.
      */
     suspend fun current(request: LocationRequest = LocationRequest.BALANCED): AppResult<LocationFix>
 
@@ -44,6 +47,10 @@ interface LocationPort {
      * interval/distance, cancelling the collection stops them immediately.
      * Pre-flight failures (no permission / provider off) emit one
      * [AppResult.Failure] and complete, so collectors never park forever.
+     * The same terminal contract applies mid-stream: if every candidate
+     * provider is lost, the stream emits one provider-off [AppResult.Failure]
+     * and completes — no listener remains registered at that point, so
+     * waiting for a provider to come back would park collectors forever.
      */
     fun updates(request: LocationRequest = LocationRequest.BALANCED): Flow<AppResult<LocationFix>>
 

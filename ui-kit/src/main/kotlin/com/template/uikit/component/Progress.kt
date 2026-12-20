@@ -15,6 +15,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import com.template.uikit.theme.Theme
 
+private fun Float?.sanitizedProgress(): Float? =
+    if (this == null || isNaN()) null else coerceIn(0f, 1f)
+
 /**
  * Circular progress, pinned to the design-system spinner (primary on
  * primary-container track, the pair `LoadingOverlay` has always used)
@@ -29,9 +32,12 @@ fun CircularProgressIndicator(
     modifier: Modifier = Modifier,
     progress: Float? = null,
 ) {
-    if (progress != null) {
+    // Out-of-range/NaN caller progress degrades instead of reaching
+    // Material's draw math raw (NaN -> indeterminate, else clamped).
+    val p = progress.sanitizedProgress()
+    if (p != null) {
         MaterialCircularProgressIndicator(
-            progress = { progress },
+            progress = { p },
             modifier = modifier,
             color = Theme.colors.primary,
             trackColor = Theme.colors.primaryContainer,
@@ -51,9 +57,12 @@ fun LinearProgressIndicator(
     modifier: Modifier = Modifier,
     progress: Float? = null,
 ) {
-    if (progress != null) {
+    // Out-of-range/NaN caller progress degrades instead of reaching
+    // Material's draw math raw (NaN -> indeterminate, else clamped).
+    val p = progress.sanitizedProgress()
+    if (p != null) {
         MaterialLinearProgressIndicator(
-            progress = { progress },
+            progress = { p },
             modifier = modifier,
             color = Theme.colors.primary,
             trackColor = Theme.colors.primaryContainer,
@@ -74,9 +83,12 @@ fun WavyCircularProgressIndicator(
     modifier: Modifier = Modifier,
     progress: Float? = null,
 ) {
-    if (progress != null) {
+    // Out-of-range/NaN caller progress degrades instead of reaching
+    // Material's draw math raw (NaN -> indeterminate, else clamped).
+    val p = progress.sanitizedProgress()
+    if (p != null) {
         MaterialCircularWavyProgressIndicator(
-            progress = { progress },
+            progress = { p },
             modifier = modifier,
             color = Theme.colors.primary,
             trackColor = Theme.colors.primaryContainer,
@@ -97,9 +109,12 @@ fun WavyLinearProgressIndicator(
     modifier: Modifier = Modifier,
     progress: Float? = null,
 ) {
-    if (progress != null) {
+    // Out-of-range/NaN caller progress degrades instead of reaching
+    // Material's draw math raw (NaN -> indeterminate, else clamped).
+    val p = progress.sanitizedProgress()
+    if (p != null) {
         MaterialLinearWavyProgressIndicator(
-            progress = { progress },
+            progress = { p },
             modifier = modifier,
             color = Theme.colors.primary,
             trackColor = Theme.colors.primaryContainer,

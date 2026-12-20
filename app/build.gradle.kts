@@ -27,8 +27,33 @@ fun apiBaseUrl(): String {
     val raw = System.getenv("TEMPLATE_API_BASE_URL")
         ?: project.findProperty("apiBaseUrl")?.toString()
         ?: "https://example.invalid/api/"
-    return raw.trim().takeIf { it.isNotBlank() } ?: "https://example.invalid/api/"
+    val trimmed = raw.trim().takeIf { it.isNotBlank() } ?: "https://example.invalid/api/"
+    // RemoteConfig requires a trailing slash (Retrofit base-url contract).
+    return if (trimmed.endsWith("/")) trimmed else "$trimmed/"
 }
+
+/** Quotes an arbitrary value as a Java string literal for BuildConfig. */
+fun buildConfigString(value: String): String = buildString {
+    append('"')
+    value.forEach { char ->
+        when (char) {
+            '\\' -> append("\\\\")
+            '"' -> append("\\\"")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            '\b' -> append("\\b")
+            else -> if (char < ' ') {
+                append("\\u")
+                append(char.code.toString(16).padStart(4, '0'))
+            } else {
+                append(char)
+            }
+        }
+    }
+    append('"')
+}
+
 android {
     namespace = "com.template.app"
     compileSdk = 37
@@ -37,11 +62,13 @@ android {
     defaultConfig {
         applicationId = "com.template.app"
         minSdk = 26
-        targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        targetSdk = 37
+        // CI-derived versioning: GITHUB_RUN_NUMBER increments per workflow
+        // run so store uploads never collide; local builds default to 1.
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionName = System.getenv("TEMPLATE_VERSION_NAME") ?: "1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("String", "API_BASE_URL", "\"${apiBaseUrl()}\"")
+        buildConfigField("String", "API_BASE_URL", buildConfigString(apiBaseUrl()))
     }
 
     signingConfigs {
@@ -58,7 +85,18 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            // Without COMPLETE credentials the release build stays unsigned
+            // (local smoke builds) instead of failing validateSigningRelease
+            // mid-packaging on blank passwords. The release pipeline gates
+            // on verifyReleaseSigning below, which requires all four.
+            val releaseSigning = signingConfigs.getByName("release")
+            if (releaseSigning.storeFile?.isFile == true &&
+                !releaseSigning.storePassword.isNullOrBlank() &&
+                !releaseSigning.keyAlias.isNullOrBlank() &&
+                !releaseSigning.keyPassword.isNullOrBlank()
+            ) {
+                signingConfig = releaseSigning
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -71,9 +109,59 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    // Robolectric port (pass 28): host-side tests need merged resources.
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
+    }
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+}
+
+val releaseSigningConfig = android.signingConfigs.getByName("release")
+val missingReleaseSigning = buildList {
+    if (releaseSigningConfig.storeFile?.isFile != true) {
+        add("readable storeFile / TEMPLATE_KEYSTORE")
+    }
+    if (releaseSigningConfig.storePassword.isNullOrBlank()) {
+        add("storePassword / TEMPLATE_KEYSTORE_PASSWORD")
+    }
+    if (releaseSigningConfig.keyAlias.isNullOrBlank()) add("keyAlias / TEMPLATE_KEY_ALIAS")
+    if (releaseSigningConfig.keyPassword.isNullOrBlank()) {
+        add("keyPassword / TEMPLATE_KEY_PASSWORD")
+    }
+}
+
+tasks.register("verifyReleaseSigning") {
+    group = "verification"
+    description = "Fails when release signing credentials or the release API URL are incomplete."
+    notCompatibleWithConfigurationCache("Reads env/signing configuration captured from the build script at execution time.")
+    doLast {
+        check(missingReleaseSigning.isEmpty()) {
+            "Release signing is not configured: ${missingReleaseSigning.joinToString()}. " +
+                "Provide the TEMPLATE_* environment variables or a gitignored key.properties."
+        }
+        // A release build must never ship against the offline placeholder:
+        // every remote call would fail at runtime on a non-resolving host.
+        val url = apiBaseUrl()
+        val urlLower = url.lowercase()
+        check(urlLower.startsWith("https://") && !urlLower.contains(".invalid")) {
+            "Release API URL is not a real https endpoint: $url. " +
+                "Set TEMPLATE_API_BASE_URL (or -PapiBaseUrl=...) for release builds."
+        }
+    }
+}
+
+// When release credentials are configured (CI tag jobs, local key.properties),
+// assembleRelease must pass the gate above — a signed build against the
+// placeholder URL can never slip through. Credential-less local smoke builds
+// stay unsigned and ungated (CI's verify job covers the pipeline path).
+if (signingValue("storeFile", "TEMPLATE_KEYSTORE") != null) {
+    tasks.matching { it.name == "assembleRelease" }.configureEach {
+        dependsOn("verifyReleaseSigning")
     }
 }
 
@@ -81,6 +169,11 @@ kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
+}
+
+// Robolectric port (pass 28): sandbox heap for instrumented android-all.
+tasks.withType<Test>().configureEach {
+    maxHeapSize = "1536m"
 }
 
 dependencies {
@@ -125,6 +218,10 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
     implementation(libs.androidx.compose.ui.tooling.preview)
     testImplementation(libs.junit4)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.junit)
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

@@ -9,6 +9,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import java.time.Instant
+import java.util.concurrent.Executors
 
 class PiiScrubberTest {
 
@@ -23,6 +24,47 @@ class PiiScrubberTest {
         assertFalse(out.contains("abc.def-123"))
         assertFalse(out.contains("eyJhbGci"))
         assertTrue(out.contains("***"))
+    }
+
+    @Test
+    fun masksAllAuthorizationSchemes_notOnlyBearer() {
+        // Regression: Basic credentials (and Digest/Negotiate values) were
+        // left behind because the old regex only consumed the scheme word.
+        val basic = PiiScrubber.scrub("Authorization: Basic dXNlcjpwYXNzd29yZA==")
+        assertFalse(basic.contains("dXNlcjpwYXNzd29yZA=="))
+        assertTrue(basic.contains("***"))
+
+        val proxy = PiiScrubber.scrub("Proxy-Authorization: Digest username=\"elena\", response=\"deadbeef\"")
+        assertFalse(proxy.contains("deadbeef"))
+        assertFalse(proxy.contains("elena"))
+        assertTrue(proxy.contains("***"))
+
+        val standalone = PiiScrubber.scrub("retry with Bearer abc.def-123 failed")
+        assertFalse(standalone.contains("abc.def-123"))
+        assertTrue(standalone.contains("***"))
+    }
+
+    @Test
+    fun masksCompoundAndJsonCredentialShapes() {
+        // Compound keys: no word boundary before `token` in access_token.
+        val access = PiiScrubber.scrub("access_token=abc123secret")
+        assertFalse(access.contains("abc123secret"))
+        assertTrue(access.contains("***"))
+        val refresh = PiiScrubber.scrub("refresh-token: xyz987secret")
+        assertFalse(refresh.contains("xyz987secret"))
+        // JSON shapes: quote between key and separator.
+        val json = PiiScrubber.scrub("""{"password":"hunter2json"}""")
+        assertFalse(json.contains("hunter2json"))
+        val jsonSpaced = PiiScrubber.scrub("""{"token": "tokjson123"}""")
+        assertFalse(jsonSpaced.contains("tokjson123"))
+        // Session/cookie pairs.
+        val session = PiiScrubber.scrub("session=sessvalue42 ok")
+        assertFalse(session.contains("sessvalue42"))
+        val cookie = PiiScrubber.scrub("Cookie: sessionid=cookieval9; theme=dark")
+        assertFalse(cookie.contains("cookieval9"))
+        // Ordinary diagnostics survive: keys merely containing a
+        // credential word as a prefix are not pairs.
+        assertEquals("tokenCount: 5 ok", PiiScrubber.scrub("tokenCount: 5 ok"))
     }
 
     @Test
@@ -50,6 +92,86 @@ class PiiScrubberTest {
     @Test
     fun leavesOrdinaryTextAlone() {
         assertEquals("capture failed after 3 attempts", PiiScrubber.scrub("capture failed after 3 attempts"))
+    }
+
+    @Test
+    fun masksGeoCoordinatePairs() {
+        assertEquals(
+            "location *** recorded",
+            PiiScrubber.scrub("location 37.7749, -122.4194 recorded"),
+        )
+        assertEquals(
+            "fix at *** acquired",
+            PiiScrubber.scrub("fix at -33.8688, 151.2093 acquired"),
+        )
+        // GeoJSON lon/lat order and labeled forms are pairs too.
+        assertEquals("geo *** ok", PiiScrubber.scrub("geo -122.4194, 37.7749 ok"))
+        assertEquals("lat=*** ok", PiiScrubber.scrub("lat=37.7749, lon=-122.4194 ok"))
+    }
+
+    @Test
+    fun preservesNonGeoNumberPairs() {
+        // Fewer than 4 fractional digits or a wide integer part is not a
+        // coordinate pair; ordinary diagnostics must survive.
+        assertEquals("ratio 1.5, 2.5 stays", PiiScrubber.scrub("ratio 1.5, 2.5 stays"))
+        assertEquals(
+            "value 1234.5678, 90.1234 stays",
+            PiiScrubber.scrub("value 1234.5678, 90.1234 stays"),
+        )
+        assertEquals("pair 12, 34 stays", PiiScrubber.scrub("pair 12, 34 stays"))
+    }
+
+    @Test
+    fun masksPhoneShapedNumbers() {
+        assertEquals("call *** now", PiiScrubber.scrub("call 555-123-4567 now"))
+        assertEquals("call *** now", PiiScrubber.scrub("call (555) 123-4567 now"))
+        assertEquals("call *** now", PiiScrubber.scrub("call 555.123.4567 now"))
+        assertEquals("call *** now", PiiScrubber.scrub("call 555 123 4567 now"))
+        // 11-digit forms with a leading country code.
+        assertEquals("call *** now", PiiScrubber.scrub("call +1 555 123 4567 now"))
+        assertEquals("call *** now", PiiScrubber.scrub("call 1-555-123-4567 now"))
+    }
+
+    @Test
+    fun preservesDiagnosticNumbers() {
+        // Shape-based masking must not eat ordinary diagnostics.
+        assertEquals("saved 2026-12-09 ok", PiiScrubber.scrub("saved 2026-12-09 ok"))
+        assertEquals("at 2026-12-09 10:30:00 utc", PiiScrubber.scrub("at 2026-12-09 10:30:00 utc"))
+        assertEquals("epoch 1700000000 ok", PiiScrubber.scrub("epoch 1700000000 ok"))
+        assertEquals("host 192.168.1.100 ok", PiiScrubber.scrub("host 192.168.1.100 ok"))
+        assertEquals("version 10.20.30 ok", PiiScrubber.scrub("version 10.20.30 ok"))
+        assertEquals("code 555-12 ok", PiiScrubber.scrub("code 555-12 ok"))
+    }
+
+    @Test
+    fun longDigitRunsAreMaskedWhole_notPartiallyByPhoneShapes() {
+        // A 12+ digit run containing a phone-shaped substring must be
+        // masked whole: LONG_DIGITS runs before PHONE.
+        assertEquals("id *** end", PiiScrubber.scrub("id 999-555-123-4567 end"))
+        assertEquals("card *** end", PiiScrubber.scrub("card 4111-1111-1111-1111 end"))
+    }
+
+    @Test
+    fun preservesUrlAndProsePathSegments_butMasksRealPrivatePaths() {
+        // Regression: the old ABS_PATH pattern ate URL path segments and
+        // prose/route mentions ("/data/fields", "/var/log").
+        val url = "fetch https://example.com/data/export?id=1 failed"
+        assertEquals(url, PiiScrubber.scrub(url))
+        assertEquals(
+            "navigated to /data/fields screen",
+            PiiScrubber.scrub("navigated to /data/fields screen"),
+        )
+        assertEquals("see /var/log for details", PiiScrubber.scrub("see /var/log for details"))
+        // Real multi-segment private paths are still masked.
+        assertEquals(
+            "copied <path> done",
+            PiiScrubber.scrub("copied /storage/emulated/0/DCIM/x.jpg done"),
+        )
+        assertEquals(
+            "path=<path> ok",
+            PiiScrubber.scrub("path=/data/user/0/com.template.app/files/x.jpg ok"),
+        )
+        assertEquals("found <path> ok", PiiScrubber.scrub("found /sdcard/DCIM/x.jpg ok"))
     }
 
     @Test
@@ -211,6 +333,109 @@ class RotatingFileSinkTest {
             sink.shutdown()
         } finally {
             base.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rotationFailure_doesNotLetActiveFileGrowUnbounded() {
+        val base = Files.createTempDirectory("telemetry-rotate-fail").toFile()
+        val dir = File(base, "logs")
+        // A non-empty directory at the destination path makes delete/rename
+        // fail during rotation; the sink must still stay bounded and quiet.
+        val blocked = File(dir, "telemetry.1.log").apply { mkdirs() }
+        File(blocked, "keep").writeText("x")
+        try {
+            val sink = RotatingFileSink(directory = dir, maxBytesPerFile = 120L, maxFiles = 2)
+            repeat(30) { sink.emit(LogEntry(1L, LogLevel.ERROR, "T", "entry-$it-padding-padding")) }
+            assertTrue(sink.flush())
+            val active = File(dir, "telemetry.log")
+            assertTrue("active log missing", active.isFile)
+            assertTrue(
+                "active log exceeded cap after failed rotation: ${active.length()}",
+                active.length() <= 200L,
+            )
+            sink.shutdown()
+        } finally {
+            base.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun maxFilesOne_blockedDelete_truncatesInsteadOfGrowingUnbounded() {
+        val base = Files.createTempDirectory("telemetry-rotate-one").toFile()
+        val dir = File(base, "logs").apply { mkdirs() }
+        val active = File(dir, "telemetry.log").apply {
+            writeText("seed ".repeat(30))
+        }
+        // Make the directory non-writable so delete() fails while the
+        // existing active file can still be opened/truncated.
+        val changed = dir.setWritable(false)
+        try {
+            val sink = RotatingFileSink(directory = dir, maxBytesPerFile = 120L, maxFiles = 1)
+            repeat(20) { sink.emit(LogEntry(1L, LogLevel.ERROR, "T", "entry-$it-padding-padding")) }
+            assertTrue(sink.flush())
+            assertTrue(
+                "active log exceeded cap with maxFiles=1: ${active.length()} (chmod=$changed)",
+                active.length() <= 120L,
+            )
+            sink.shutdown()
+        } finally {
+            dir.setWritable(true)
+            base.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun oversizedSingleEntry_isTruncatedToFileCap() {
+        val dir = Files.createTempDirectory("telemetry-oversize").toFile()
+        try {
+            val sink = RotatingFileSink(directory = dir, maxBytesPerFile = 120L, maxFiles = 1)
+            sink.emit(LogEntry(1L, LogLevel.ERROR, "T", "x".repeat(5_000)))
+            assertTrue(sink.flush())
+            val active = File(dir, "telemetry.log")
+            assertTrue(active.isFile)
+            assertTrue("single oversized entry bypassed cap: ${active.length()}", active.length() <= 120L)
+            sink.shutdown()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun flushAfterShutdown_drainsOrderlyShutdownQueue() {
+        val dir = Files.createTempDirectory("telemetry-test").toFile()
+        try {
+            val sink = RotatingFileSink(dir)
+            // No flush before shutdown: the writes are still queued when
+            // the orderly shutdown begins, and flush must wait for them
+            // instead of returning true undrained.
+            repeat(2_000) { sink.emit(LogEntry(it.toLong(), LogLevel.INFO, "T", "entry-$it")) }
+            sink.shutdown()
+            assertTrue("flush must confirm the drained queue", sink.flush())
+            val content = File(dir, "telemetry.log").readText()
+            assertTrue("last queued entry must be persisted after flush", content.contains("entry-1999"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun flush_whenExecutorRejects_returnsFalse() {
+        val dir = Files.createTempDirectory("telemetry-test").toFile()
+        try {
+            // Injected executor already shut down: the flush marker is
+            // rejected while `closed` is still false (the shutdown race).
+            val rejecting = Executors.newSingleThreadExecutor().apply { shutdown() }
+            val sink = RotatingFileSink(
+                directory = dir,
+                maxBytesPerFile = RotatingFileSink.DEFAULT_MAX_BYTES_PER_FILE,
+                maxFiles = RotatingFileSink.DEFAULT_MAX_FILES,
+                executor = rejecting,
+            )
+            assertFalse("rejected flush must not report success", sink.flush())
+            sink.shutdown()
+        } finally {
+            dir.deleteRecursively()
         }
     }
 

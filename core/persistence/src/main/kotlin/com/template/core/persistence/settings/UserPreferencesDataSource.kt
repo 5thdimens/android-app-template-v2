@@ -3,6 +3,7 @@ package com.template.core.persistence.settings
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -25,11 +26,12 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.flow.retryWhen
-import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.withTimeoutOrNull
 
 // Self-healing like the camera prefs store: a corrupted file is replaced
 // with empty preferences and the store keeps emitting/accepting writes.
+// The read loop below remains the safety net for other (non-corruption)
+// read failures.
 private val Context.userPreferencesDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "user_prefs",
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
@@ -40,52 +42,79 @@ private val Context.userPreferencesDataStore: DataStore<Preferences> by preferen
  * storage). Read failures degrade to [UserPreferences] defaults instead of
  * throwing into collectors; unknown persisted enum names fall back to
  * [ThemeMode.SYSTEM].
+ *
+ * The primary constructor takes the store directly so JVM unit tests can
+ * inject a fake; the [Context] secondary constructor is the app entry point.
  */
 class UserPreferencesDataSource(
-    context: Context,
+    private val dataStore: DataStore<Preferences>,
     private val logger: Logger? = null,
 ) : UserPreferencesPort {
 
-    private val dataStore: DataStore<Preferences> =
-        context.applicationContext.userPreferencesDataStore
+    constructor(context: Context, logger: Logger? = null) : this(
+        context.applicationContext.userPreferencesDataStore,
+        logger,
+    )
 
-    // Same resilience shape as CameraPreferencesDataSource: transient read
-    // failures retry with backoff (budget per collection, reset on each
-    // successful emission) before degrading to defaults. A bare catch would
-    // emit defaults once and COMPLETE, freezing collectors (the settings
-    // screen, the shell theme) until recreated. Corruption itself is
-    // handled upstream by ReplaceFileCorruptionHandler.
+    // Same resilience shape as CameraPreferencesDataSource: read failures
+    // never complete this flow — transient errors retry with capped
+    // backoff, and after MAX_CONSECUTIVE_FAILURES consecutive failures the
+    // collector is shown defaults (terminal degradation) while the loop
+    // keeps re-subscribing, so a recovering store flows real values again
+    // on the SAME collection (the settings screen, the shell theme). The
+    // previous retryWhen+catch shape emitted defaults once and COMPLETED
+    // after its retry budget, freezing collectors until recreated.
+    // Corruption itself is handled upstream by ReplaceFileCorruptionHandler.
+    //
+    // Transparency: only UPSTREAM store failures drive the retry loop. The
+    // catch operator is applied to dataStore.data itself and converts them
+    // to the private [StoreReadFailure] marker; by the catch operator's
+    // exception-transparency contract, exceptions thrown by downstream
+    // operators or collectors pass through it unchanged, so the loop catches
+    // ONLY the marker — downstream exceptions, caller CancellationException
+    // and Error all propagate instead of being misread as store failures.
     override val preferences: Flow<UserPreferences> = flow {
-        val retryAttempts = AtomicLong(0)
-        emitAll(
-            dataStore.data
-                .onEach { retryAttempts.set(0) }
-                .retryWhen { cause, _ ->
-                    if (cause is CancellationException || cause is Error) throw cause
-                    val attempt = retryAttempts.get()
-                    if (attempt >= MAX_READ_RETRIES) {
-                        false
-                    } else {
-                        retryAttempts.incrementAndGet()
-                        logger?.warn(
-                            "UserPreferences",
-                            "Retrying user prefs read (attempt ${attempt + 1}) " +
-                                "after ${cause.javaClass.simpleName}",
-                        )
-                        delay(READ_RETRY_BASE_DELAY_MS * (1L shl attempt.toInt()) + attempt * 13)
-                        true
-                    }
-                }
-                .catch { cause ->
-                    if (cause is CancellationException || cause is Error) throw cause
-                    logger?.error(
-                        "UserPreferences",
-                        "Reading user prefs failed; degrading to defaults",
-                        cause,
-                    )
+        var consecutiveFailures = 0
+        var degraded = false
+        while (true) {
+            try {
+                emitAll(
+                    dataStore.data
+                        .onEach {
+                            consecutiveFailures = 0
+                            degraded = false
+                        }
+                        .catch { t ->
+                            if (t is CancellationException || t is Error) throw t
+                            throw StoreReadFailure(t)
+                        },
+                )
+                // A hot store flow completing without error is unexpected:
+                // re-subscribe rather than completing the collection (after
+                // a small delay, so a misbehaving store cannot busy-spin).
+                delay(READ_RETRY_BASE_DELAY_MS)
+            } catch (t: StoreReadFailure) {
+                // Only upstream store failures land here; everything else
+                // propagates uncaught (see the transparency note above).
+                val cause = t.cause ?: t
+                // Capped so the backoff shift below stays bounded; the
+                // degraded flag (not the counter) guards re-emission.
+                consecutiveFailures = (consecutiveFailures + 1).coerceAtMost(MAX_BACKOFF_SHIFT + 2)
+                logger?.warn(
+                    TAG,
+                    "User prefs read failed (consecutive=$consecutiveFailures): " +
+                        cause.javaClass.simpleName,
+                )
+                if (consecutiveFailures > MAX_CONSECUTIVE_FAILURES && !degraded) {
+                    // Terminal degradation: emit defaults ONCE so collectors
+                    // see a defined state; the retries below continue.
+                    degraded = true
+                    logger?.error(TAG, "User prefs read kept failing; degrading to defaults", cause)
                     emit(emptyPreferences())
-                },
-        )
+                }
+                delay(readBackoffMs(consecutiveFailures))
+            }
+        }
     }.map { prefs ->
         UserPreferences(
             themeMode = prefs[THEME_MODE_KEY].toThemeMode(),
@@ -105,7 +134,7 @@ class UserPreferencesDataSource(
                 )
             },
         ) {
-            dataStore.edit { prefs -> prefs[THEME_MODE_KEY] = mode.name }
+            editBounded { prefs -> prefs[THEME_MODE_KEY] = mode.name }
         }
 
     override suspend fun setThemeId(themeId: ThemeId): AppResult<Unit> =
@@ -119,7 +148,7 @@ class UserPreferencesDataSource(
                 )
             },
         ) {
-            dataStore.edit { prefs -> prefs[THEME_ID_KEY] = themeId.name }
+            editBounded { prefs -> prefs[THEME_ID_KEY] = themeId.name }
         }
 
     override suspend fun setOnboardingCompleted(completed: Boolean): AppResult<Unit> =
@@ -133,8 +162,28 @@ class UserPreferencesDataSource(
                 )
             },
         ) {
-            dataStore.edit { prefs -> prefs[ONBOARDING_KEY] = completed }
+            editBounded { prefs -> prefs[ONBOARDING_KEY] = completed }
         }
+
+    /**
+     * Bounded [DataStore.edit]: a wedged write (locked file, deadlocked
+     * actor) must not suspend the caller forever. A timeout throws
+     * [PrefsWriteTimeoutException] — an ORDINARY exception, so it maps to
+     * the typed failure instead of escaping as caller cancellation (a raw
+     * TimeoutCancellationException would be rethrown by
+     * runCatchingAppErrorAsync). Caller cancellation still propagates:
+     * withTimeoutOrNull only converts its OWN timeout to null.
+     */
+    private suspend fun editBounded(transform: suspend (MutablePreferences) -> Unit) {
+        val written = withTimeoutOrNull(WRITE_TIMEOUT_MS) { dataStore.edit(transform) }
+        if (written == null) throw PrefsWriteTimeoutException(WRITE_TIMEOUT_MS)
+    }
+
+    /** Exponential backoff with a cap, so a dead store is retried at a bounded rate forever. */
+    private fun readBackoffMs(consecutiveFailures: Int): Long {
+        val shift = (consecutiveFailures - 1).coerceIn(0, MAX_BACKOFF_SHIFT)
+        return minOf(READ_RETRY_BASE_DELAY_MS * (1L shl shift), MAX_READ_RETRY_DELAY_MS)
+    }
 
     private fun String?.toThemeMode(): ThemeMode =
         ThemeMode.entries.firstOrNull { it.name == this } ?: ThemeMode.SYSTEM
@@ -143,10 +192,31 @@ class UserPreferencesDataSource(
         ThemeId.entries.firstOrNull { it.name == this } ?: ThemeId.BREEZE
 
     private companion object {
+        const val TAG = "UserPreferences"
+
         val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
         val THEME_ID_KEY = stringPreferencesKey("theme_id")
         val ONBOARDING_KEY = booleanPreferencesKey("onboarding_completed")
-        const val MAX_READ_RETRIES = 3L
+
+        /** Consecutive read failures before collectors are shown defaults (retries continue). */
+        const val MAX_CONSECUTIVE_FAILURES = 3
         const val READ_RETRY_BASE_DELAY_MS = 100L
+        const val MAX_READ_RETRY_DELAY_MS = 5_000L
+        const val MAX_BACKOFF_SHIFT = 6
+
+        /** Bound for a single DataStore write. */
+        const val WRITE_TIMEOUT_MS = 10_000L
     }
 }
+
+/** Ordinary (non-cancellation) signal that a bounded DataStore write timed out. */
+private class PrefsWriteTimeoutException(timeoutMs: Long) :
+    IllegalStateException("DataStore write timed out after ${timeoutMs}ms")
+
+/**
+ * Private marker wrapping an UPSTREAM [DataStore.data] read failure, so the
+ * keep-alive loop catches exactly those and never a downstream collector or
+ * operator exception (which cannot be wrapped — see the catch operator's
+ * exception transparency). Private: downstream code cannot forge one.
+ */
+private class StoreReadFailure(cause: Throwable) : Exception(cause)

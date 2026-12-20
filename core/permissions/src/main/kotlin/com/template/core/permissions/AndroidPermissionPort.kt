@@ -189,11 +189,26 @@ class AndroidPermissionPort(
         // so perform that read on IO. Afterwards query()'s getBoolean on
         // Main hits loaded memory. The warm-up alone races a fast check.
         withContext(dispatchers.io) { prefs.getBoolean(WARM_KEY, false) }
-        return withContext(dispatchers.main) {
-            val state = query(permission)
-            flowFor(permission).value = state
-            state
+        checkOpen()
+        val state = withContext(dispatchers.main) {
+            checkOpen()
+            val result = query(permission)
+            flowFor(permission).value = result
+            result
         }
+        // A grant observed outside the system dialog (e.g. granted in
+        // Settings) must also clear "requested": otherwise a later revoke in
+        // Settings maps to permanent denial instead of NotDetermined/askable.
+        if (state is PermissionState.Granted) {
+            withContext(dispatchers.io) {
+                if (closed.get()) return@withContext
+                if (prefs.getBoolean(requestedKey(permission), false)) {
+                    prefs.edit(commit = true) { remove(requestedKey(permission)) }
+                }
+            }
+        }
+        checkOpen()
+        return state
     }
 
     private fun query(permission: AppPermission): PermissionState {
@@ -264,9 +279,10 @@ class AndroidPermissionPort(
         if (created && !closed.get()) {
             // Seed asynchronously with the authoritative state so an
             // observe() collector that never calls check() first does not
-            // sit on the NotDetermined seed forever (checkLocked is
-            // mutex-serialized and main-confines the query itself).
-            warmupScope.launch { runCatching { checkLocked(permission) } }
+            // sit on the NotDetermined seed forever. Route through check()
+            // so the seed query is serialized on refreshMutex like every
+            // other refresh.
+            warmupScope.launch { runCatching { check(permission) } }
         }
         return flow
     }

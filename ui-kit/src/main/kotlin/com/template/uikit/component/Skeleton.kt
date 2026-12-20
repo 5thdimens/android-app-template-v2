@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -80,13 +81,24 @@ fun SkeletonBox(
                 label = "SkeletonShimmerSweep",
             )
             // Gradient window one box-width wide, swept edge-to-edge.
-            val startX = -widthPx + 2f * widthPx * sweep
-            val brush = Brush.linearGradient(
-                colors = listOf(base, highlight, base),
-                start = androidx.compose.ui.geometry.Offset(startX, 0f),
-                end = androidx.compose.ui.geometry.Offset(startX + widthPx, 0f),
+            // The sweep is read inside drawBehind (draw phase only):
+            // reading it in composition recomposed every SkeletonBox on
+            // every frame (80+ boxes in a skeleton list); draw-phase
+            // reads invalidate only this box's draw.
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .drawBehind {
+                        val startX = -widthPx + 2f * widthPx * sweep
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(base, highlight, base),
+                                start = androidx.compose.ui.geometry.Offset(startX, 0f),
+                                end = androidx.compose.ui.geometry.Offset(startX + widthPx, 0f),
+                            ),
+                        )
+                    },
             )
-            Box(modifier = Modifier.matchParentSize().background(brush))
         } else {
             Box(modifier = Modifier.matchParentSize().background(base))
         }
@@ -148,7 +160,7 @@ fun SkeletonList(
     shimmerEnabled: Boolean = true,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        repeat(itemCount) { index ->
+        repeat(itemCount.coerceAtLeast(0)) { index ->
             SkeletonListItem(shimmerEnabled = shimmerEnabled)
             if (showDividers && index < itemCount - 1) {
                 Divider(modifier = Modifier.padding(horizontal = Theme.spacing.md))

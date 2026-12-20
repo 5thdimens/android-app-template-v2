@@ -95,6 +95,9 @@ class PendingDialog(
 ) {
     init {
         require(actions.isNotEmpty()) { "Dialog needs at least one action" }
+        require(actions.map { it.id }.distinct().size == actions.size) {
+            "Dialog action ids must be unique"
+        }
     }
 
     internal val result = CompletableDeferred<String?>()

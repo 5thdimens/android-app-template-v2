@@ -25,9 +25,11 @@ interface ClipboardPort {
     fun copyText(text: String, label: String? = null): Boolean
 
     /**
-     * The clipboard's plain text, coerced (`Uri`/html clips coerce to
-     * their text form), or null when empty/unreadable (see class docs).
-     * An empty-text clip counts as empty: null here, false in [hasText].
+     * The clipboard's plain-text item, or null when empty/unreadable
+     * (see class docs). Deliberately direct-text only: `Uri`/html-only
+     * clips read as empty (no `coerceToText`, so no external content
+     * provider is resolved behind the caller's back). An empty-text
+     * clip counts as empty: null here, false in [hasText].
      */
     fun getText(): String?
 

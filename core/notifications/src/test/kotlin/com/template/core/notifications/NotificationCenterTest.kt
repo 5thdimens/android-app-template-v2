@@ -132,6 +132,96 @@ class NotificationCenterTest {
     }
 
     @Test
+    fun confirmDialog_extraActionWithConfirmRoleCannotHijackPrimaryAction() = runTest {
+        val center = center()
+        var primaryClicks = 0
+        var extraClicks = 0
+        val deferred = async {
+            center.confirmDialog(
+                title = UiText.Raw("t"),
+                message = UiText.Raw("m"),
+                confirmLabel = UiText.Raw("Save"),
+                onConfirm = { primaryClicks++ },
+                extraActions = listOf(
+                    PendingDialogAction(
+                        id = "extra",
+                        label = UiText.Raw("Extra"),
+                        role = DialogActionRole.DESTRUCTIVE,
+                        onClick = { extraClicks++ },
+                    ),
+                ),
+            )
+        }
+        runCurrent()
+        val pending = center.dialogs.value.single()
+        // The real confirm action must remain the dialog's primary action
+        // and the extra must be normalized to a neutral action.
+        assertEquals("Save", pending.confirmAction?.label?.let { (it as UiText.Raw).value })
+        val extra = pending.actions.single { it.id == "extra" }
+        assertEquals(DialogActionRole.NEUTRAL, extra.role)
+
+        center.completeDialog(pending.id, actionId = extra.id)
+        assertFalse("extra action must not be reported as confirm", deferred.await())
+        assertEquals(0, primaryClicks)
+        assertEquals(1, extraClicks)
+    }
+
+    @Test
+    fun duplicateDialogActionIds_areRejected() {
+        try {
+            PendingDialog(
+                title = UiText.Raw("t"),
+                message = UiText.Raw("m"),
+                actions = listOf(
+                    PendingDialogAction(id = "same", label = UiText.Raw("A")),
+                    PendingDialogAction(id = "same", label = UiText.Raw("B")),
+                ),
+            )
+            throw AssertionError("duplicate action ids must be rejected")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message!!.contains("unique"))
+        }
+    }
+
+    @Test
+    fun duplicateIdsThroughCenterApi_dropInsteadOfThrowing() = runTest {
+        // Suspend APIs always complete: invalid actions supplied through
+        // the CENTER (not the model) must degrade to the default result,
+        // never throw into the caller's coroutine.
+        val center = center()
+        val confirmed = center.confirmDialog(
+            title = UiText.Raw("t"),
+            message = UiText.Raw("m"),
+            confirmLabel = UiText.Raw("OK"),
+            extraActions = listOf(
+                PendingDialogAction(id = "dup", label = UiText.Raw("A")),
+                PendingDialogAction(id = "dup", label = UiText.Raw("B")),
+            ),
+        )
+        assertFalse(confirmed)
+        assertTrue(center.dialogs.value.isEmpty())
+        val shown = center.showDialog(
+            title = UiText.Raw("t"),
+            message = UiText.Raw("m"),
+            actions = listOf(
+                PendingDialogAction(id = "dup", label = UiText.Raw("A")),
+                PendingDialogAction(id = "dup", label = UiText.Raw("B")),
+            ),
+        )
+        assertEquals(null, shown)
+        val fired = center.dialog(
+            title = UiText.Raw("t"),
+            message = UiText.Raw("m"),
+            actions = listOf(
+                PendingDialogAction(id = "dup", label = UiText.Raw("A")),
+                PendingDialogAction(id = "dup", label = UiText.Raw("B")),
+            ),
+        )
+        assertEquals("", fired)
+        assertTrue(center.dialogs.value.isEmpty())
+    }
+
+    @Test
     fun confirmDialogReturnsTrueOnConfirmAndFiresCallbackOnce() = runTest {
         val center = center()
         var confirms = 0
@@ -200,6 +290,64 @@ class NotificationCenterTest {
         center.completeDialog(pending.id, actionId = "retry")
         assertEquals("retry", deferred.await())
         assertTrue(retried)
+    }
+
+    @Test
+    fun dismissActionFiresBothItsOnClickAndDialogOnDismiss() = runTest {
+        val center = center()
+        var dismissals = 0
+        var actionClicks = 0
+        val deferred = async {
+            center.showDialog(
+                title = UiText.Raw("t"),
+                message = UiText.Raw("m"),
+                actions = listOf(
+                    PendingDialogAction(
+                        id = "cancel",
+                        label = UiText.Raw("Cancel"),
+                        role = DialogActionRole.DISMISS,
+                        onClick = { actionClicks++ },
+                    ),
+                    PendingDialogAction(
+                        id = "ok",
+                        label = UiText.Raw("OK"),
+                        role = DialogActionRole.CONFIRM,
+                    ),
+                ),
+                onDismiss = { dismissals++ },
+            )
+        }
+        runCurrent()
+        val pending = center.dialogs.value.single()
+        center.completeDialog(pending.id, actionId = "cancel")
+        assertEquals("cancel", deferred.await())
+        assertEquals(1, actionClicks)
+        assertEquals(1, dismissals)
+    }
+
+    @Test
+    fun dismissOnlyDialogWithoutActionCallbackStillFiresDialogOnDismiss() = runTest {
+        val center = center()
+        var dismissals = 0
+        val deferred = async {
+            center.showDialog(
+                title = UiText.Raw("t"),
+                message = UiText.Raw("m"),
+                actions = listOf(
+                    PendingDialogAction(
+                        id = "close",
+                        label = UiText.Raw("Close"),
+                        role = DialogActionRole.DISMISS,
+                    ),
+                ),
+                onDismiss = { dismissals++ },
+            )
+        }
+        runCurrent()
+        val pending = center.dialogs.value.single()
+        center.completeDialog(pending.id, actionId = "close")
+        assertEquals("close", deferred.await())
+        assertEquals(1, dismissals)
     }
 
     @Test

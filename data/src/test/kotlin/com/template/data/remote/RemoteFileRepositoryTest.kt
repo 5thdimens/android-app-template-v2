@@ -7,6 +7,7 @@ import com.template.core.remote.RemoteConfig
 import com.template.core.remote.http.RetrofitFactory
 import com.template.core.remote.http.api
 import com.template.core.remote.http.bodyOrThrow
+import com.template.core.remote.http.withRedirectsDisabled
 import com.template.domain.media.model.StoredBlob
 import com.template.domain.media.model.StoredFile
 import com.template.domain.media.port.FileStorePort
@@ -17,14 +18,25 @@ import com.template.domain.remote.port.NoOpAccessTokenPort
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.RequestBody
+import okhttp3.ResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
+import okio.BufferedSource
+import okio.Source
+import okio.Timeout
+import okio.buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import retrofit2.Response
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.time.Instant
@@ -95,24 +107,90 @@ private val ONLINE = NetworkState(
     transport = NetworkTransport.WIFI,
 )
 
+/**
+ * Error body that records how many bytes were pulled through [source] and
+ * whether it was closed, so the cap tests measure the real read bound
+ * instead of trusting it. [declaredLength] simulates the Content-Length
+ * header (-1 = chunked/unknown length).
+ */
+private class TrackingErrorBody(
+    private val content: ByteArray,
+    private val declaredLength: Long,
+) : ResponseBody() {
+    var closed: Boolean = false
+        private set
+    var bytesRead: Long = 0
+        private set
+
+    override fun contentType(): MediaType = "application/json".toMediaType()
+
+    override fun contentLength(): Long = declaredLength
+
+    // ResponseBody.close() re-invokes source(), so the same instance must be
+    // returned every time (like real bodies) for close to reach the stream.
+    private val countingSource: BufferedSource by lazy {
+        val raw = object : Source {
+            private var offset = 0
+
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                if (offset >= content.size) return -1L
+                val count = minOf(byteCount, (content.size - offset).toLong())
+                sink.write(content, offset, count.toInt())
+                offset += count.toInt()
+                bytesRead += count
+                return count
+            }
+
+            override fun timeout(): Timeout = Timeout.NONE
+
+            override fun close() {
+                closed = true
+            }
+        }
+        raw.buffer()
+    }
+
+    override fun source(): BufferedSource = countingSource
+}
+
+/** [TemplateApi]/[TemplateUploadApi] fake returning a prebuilt upload response (no Retrofit). */
+private class FakeApi(
+    private val uploadResponse: Response<FileDto>,
+) : TemplateApi, TemplateUploadApi {
+    override suspend fun health(): Response<HealthDto> = throw UnsupportedOperationException()
+
+    override suspend fun uploadFile(
+        file: MultipartBody.Part,
+        fields: Map<String, RequestBody>,
+    ): Response<FileDto> = uploadResponse
+
+    override suspend fun downloadFile(url: String): Response<ResponseBody> =
+        throw UnsupportedOperationException()
+}
+
 class RemoteFileRepositoryTest {
 
     private lateinit var server: MockWebServer
     private lateinit var store: FakeFileStore
     private lateinit var repository: RemoteFileRepository
     private lateinit var api: TemplateApi
+    private lateinit var uploadApi: TemplateUploadApi
 
     @Before
     fun setUp() {
         server = MockWebServer().apply { start() }
         store = FakeFileStore()
-        val retrofit = RetrofitFactory.create(
-            config = RemoteConfig(baseUrl = server.url("/").toString()),
+        val config = RemoteConfig(baseUrl = server.url("/").toString())
+        val client = RetrofitFactory.createOkHttpClient(
+            config = config,
             networkPort = FakeNetworkPort(ONLINE),
             tokenPort = NoOpAccessTokenPort,
         )
-        api = retrofit.api()
-        repository = RemoteFileRepository(api = api, fileStore = store)
+        // Same wiring as :app — downloads/health follow redirects, uploads
+        // run on the no-redirect view of the shared client.
+        api = RetrofitFactory.create(config = config, client = client).api()
+        uploadApi = RetrofitFactory.create(config = config, client = client.withRedirectsDisabled()).api()
+        repository = RemoteFileRepository(api = api, uploadApi = uploadApi, fileStore = store)
     }
 
     @After
@@ -214,6 +292,22 @@ class RemoteFileRepositoryTest {
     }
 
     @Test
+    fun upload_invalidSuccessDto_isMalformedResponseNotInvalidRequest() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"id":"","sizeBytes":5}"""),
+        )
+
+        val result = repository.upload(ref = "/files/report.bin", mimeType = "text/plain", sizeBytes = 5)
+
+        val error = (result as Result.Failure).error as AppError.Network
+        assertEquals("ERR_NETWORK_SERIALIZATION", error.code)
+        assertFalse(error.isRetryable)
+    }
+
+    @Test
     fun download_successStreamsToTempWithProgress() = runBlocking {
         server.enqueue(
             MockResponse()
@@ -276,5 +370,149 @@ class RemoteFileRepositoryTest {
             ((result as Result.Failure).error as AppError.Network).code,
         )
         assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun upload_errorBodyWithCodeBeyondCap_ignoresServerCode() = runBlocking {
+        // Content-Length lands over the 8192 cap: the server code past the
+        // cap must be ignored, not parsed out of the full body.
+        val padding = "x".repeat(9_000)
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(400)
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"message":"$padding","code":"TOO_LATE"}"""),
+        )
+
+        val result = repository.upload(ref = "/files/report.bin", mimeType = "text/plain", sizeBytes = 5)
+
+        val error = (result as Result.Failure).error as AppError.Network
+        assertEquals("ERR_HTTP_400", error.code)
+        assertFalse(error.metadata.containsKey("server_code"))
+    }
+
+    @Test
+    fun upload_chunkedErrorBodyWithCodeBeyondCap_ignoresServerCode() = runBlocking {
+        // Unknown (chunked) length: the bounded read must stop at the cap, so
+        // a code living past it is never parsed.
+        val padding = "x".repeat(9_000)
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(400)
+                .setHeader("Content-Type", "application/json")
+                .setChunkedBody("""{"message":"$padding","code":"TOO_LATE"}""", 1024),
+        )
+
+        val result = repository.upload(ref = "/files/report.bin", mimeType = "text/plain", sizeBytes = 5)
+
+        val error = (result as Result.Failure).error as AppError.Network
+        assertEquals("ERR_HTTP_400", error.code)
+        assertFalse(error.metadata.containsKey("server_code"))
+    }
+
+    @Test
+    fun download_largeErrorBody_stillMapsTypedFailure() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(500).setBody("x".repeat(64 * 1024)))
+
+        val result = repository.download(url = server.url("/files/big").toString())
+
+        val error = (result as Result.Failure).error as AppError.Network
+        assertEquals("ERR_HTTP_500", error.code)
+        assertTrue(error.isRetryable)
+        assertFalse(error.metadata.containsKey("server_code"))
+    }
+
+    @Test
+    fun upload_unknownLengthErrorBody_readsAtMostCapAndClosesBody() = runBlocking {
+        val padding = "x".repeat(9_000)
+        val body = TrackingErrorBody(
+            """{"message":"$padding","code":"TOO_LATE"}""".toByteArray(),
+            declaredLength = -1L,
+        )
+        val fake = FakeApi(Response.error(400, body))
+        val repo = RemoteFileRepository(api = fake, uploadApi = fake, fileStore = store)
+
+        val result = repo.upload(ref = "/files/report.bin", mimeType = "text/plain", sizeBytes = 5)
+
+        val error = (result as Result.Failure).error as AppError.Network
+        assertEquals("ERR_HTTP_400", error.code)
+        assertFalse(error.metadata.containsKey("server_code"))
+        assertTrue("error body must always be closed", body.closed)
+        assertTrue("reads must be capped at 8192 bytes, was ${body.bytesRead}", body.bytesRead <= 8192L)
+    }
+
+    @Test
+    fun upload_unknownLengthSmallErrorBody_stillParsesServerCode() = runBlocking {
+        val body = TrackingErrorBody(
+            """{"code":"FILE_NOT_FOUND"}""".toByteArray(),
+            declaredLength = -1L,
+        )
+        val fake = FakeApi(Response.error(404, body))
+        val repo = RemoteFileRepository(api = fake, uploadApi = fake, fileStore = store)
+
+        val result = repo.upload(ref = "/files/report.bin", mimeType = "text/plain", sizeBytes = 5)
+
+        val error = (result as Result.Failure).error as AppError.Network
+        assertEquals("ERR_HTTP_404", error.code)
+        assertEquals("FILE_NOT_FOUND", error.metadata["server_code"])
+        assertTrue(body.closed)
+        assertTrue(body.bytesRead <= 8192L)
+    }
+
+    @Test
+    fun upload_declaredLengthBeyondCap_neverReadsBodyButClosesIt() = runBlocking {
+        val body = TrackingErrorBody(
+            """{"code":"TOO_LATE"}""".toByteArray(),
+            declaredLength = 100_000L,
+        )
+        val fake = FakeApi(Response.error(400, body))
+        val repo = RemoteFileRepository(api = fake, uploadApi = fake, fileStore = store)
+
+        val result = repo.upload(ref = "/files/report.bin", mimeType = "text/plain", sizeBytes = 5)
+
+        val error = (result as Result.Failure).error as AppError.Network
+        assertEquals("ERR_HTTP_400", error.code)
+        assertFalse(error.metadata.containsKey("server_code"))
+        assertEquals("declared-over-cap body must not be read at all", 0L, body.bytesRead)
+        assertTrue(body.closed)
+    }
+
+    @Test
+    fun upload_redirect3xx_surfacesTypedFailureWithoutFollowing() = runBlocking {
+        // Production wiring: uploads use the no-redirect client, so every
+        // 3xx surfaces as a typed failure after exactly one request —
+        // 301/302/303 must not convert the POST into a GET follow-up, and
+        // 307/308 must not replay the consumed stream.
+        for (code in listOf(301, 302, 303, 307, 308)) {
+            server.enqueue(
+                MockResponse().setResponseCode(code)
+                    .addHeader("Location", server.url("/followed").toString()),
+            )
+            val before = server.requestCount
+
+            val result = repository.upload(ref = "/files/report.bin", mimeType = "text/plain", sizeBytes = 5)
+
+            val error = (result as Result.Failure).error as AppError.Network
+            assertEquals("ERR_HTTP_$code", error.code)
+            assertEquals(code, error.httpStatus)
+            assertEquals("redirect $code must not be followed", before + 1, server.requestCount)
+        }
+    }
+
+    @Test
+    fun download_redirect_isFollowed() = runBlocking {
+        // Ordinary GET/download calls keep the redirect-following client.
+        server.enqueue(
+            MockResponse().setResponseCode(302)
+                .addHeader("Location", server.url("/files/f1").toString()),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("downloaded"))
+
+        val result = repository.download(url = server.url("/old").toString())
+
+        val blob = (result as Result.Success).value
+        assertEquals(10L, blob.sizeBytes)
+        assertEquals("downloaded", store.savedBytes?.decodeToString())
+        assertEquals("ordinary download redirects still work", 2, server.requestCount)
     }
 }

@@ -7,6 +7,7 @@ import com.template.core.foundation.error.AppError
 import com.template.core.foundation.result.Result
 import com.template.core.notifications.NotificationCenter
 import com.template.core.notifications.NotificationSeverity
+import com.template.core.notifications.UiText
 import com.template.domain.camera.model.CameraConfig
 import com.template.domain.camera.model.CameraState
 import com.template.domain.camera.port.CameraPort
@@ -15,6 +16,7 @@ import com.template.domain.camera.usecase.CapturePhotoUseCase
 import com.template.domain.camera.usecase.UpdateCameraConfigUseCase
 import com.template.domain.permission.model.PermissionState
 import com.template.domain.permission.usecase.EnsureCameraPermissionUseCase
+import com.template.feature.media.R
 import com.template.feature.media.common.toMediaUiText
 import com.template.feature.media.common.toUiText
 import com.template.feature.media.common.userFacingKeyOrGeneric
@@ -57,6 +59,13 @@ data class CameraUiState(
      * not-yet-Capturing shot.
      */
     val isCaptureInFlight: Boolean = false,
+    /**
+     * One-shot request for the screen to launch the system permission dialog
+     * (the Activity Result contract only exists in composition). Set after
+     * the in-app rationale is confirmed; the screen clears it via
+     * [CameraViewModel.onPermissionLaunchHandled] once it has launched.
+     */
+    val permissionLaunchRequested: Boolean = false,
 ) {
     val isGranted: Boolean get() = permission is PermissionState.Granted
     val isCapturing: Boolean get() = camera is CameraState.Capturing
@@ -105,6 +114,9 @@ class CameraViewModel(
 
     /** Synchronous in-flight guard: [CameraUiState.isCapturing] lags behind the port state flow. */
     private var captureInFlight = false
+
+    /** Synchronous in-flight guard for the rationale confirm (mirrors MediaDetailViewModel's deleteInFlight). */
+    private var rationaleInFlight = false
 
     /**
      * Conflated config-apply pipeline: rapid taps enqueue into a single
@@ -188,11 +200,13 @@ class CameraViewModel(
     }
 
     /**
-     * Collects persisted config with restart-on-failure/completion: the
-     * DataStore-backed flow degrades to defaults and *completes* on terminal
-     * read errors, which would otherwise permanently freeze prefs updates
-     * (and the UI config derived from them) until the screen is recreated.
-     * Resubscribing after a backoff replays the current persisted value.
+     * Collects persisted config with restart-on-failure/completion. The real
+     * persistence port retries read failures in place and never completes;
+     * this loop is defense against a contract-VIOLATING port whose flow
+     * nonetheless throws or completes — a bare collection would then
+     * permanently freeze prefs updates (and the UI config derived from them)
+     * until the screen is recreated. Resubscribing after a backoff replays
+     * the current persisted value.
      */
     private suspend fun collectPrefsLoop() {
         // Cancellation exits via the catch-rethrow (collect/delay throw
@@ -221,6 +235,19 @@ class CameraViewModel(
                             lastAppliedConfig = config
                             lastRequestedConfig = config
                             _state.update { it.copy(config = config, prefsLoaded = true) }
+                            // Seed the controller's desired slot from the
+                            // persisted config BEFORE the preview attaches, so
+                            // the first bind uses the saved lens/flash instead
+                            // of the controller's default. With no preview
+                            // attached this only records the desired config.
+                            try {
+                                cameraPort.updateConfig(config)
+                            } catch (t: CancellationException) {
+                                throw t
+                            } catch (_: Exception) {
+                                // Best-effort seed; the preview's config effect
+                                // re-applies it on attach/resume.
+                            }
                         } else {
                             _state.update { it.copy(prefsLoaded = true) }
                         }
@@ -351,6 +378,48 @@ class CameraViewModel(
         }
     }
 
+    /**
+     * Purpose-screen primary action (Continue / Try again): confirms via the
+     * app-wide dialog queue, then asks the screen to launch the system
+     * permission dialog through [CameraUiState.permissionLaunchRequested].
+     *
+     * The confirm runs in [viewModelScope] (mirroring
+     * MediaDetailViewModel.onDeleteClicked), not a screen composition scope:
+     * rotation re-composes into the still-pending dialog instead of
+     * cancelling the waiter and removing the rationale, while actually
+     * leaving the camera (VM cleared) still cancels the wait and drops the
+     * dialog. The synchronous guard covers the whole confirm, so a double-tap
+     * can never stack two rationale dialogs.
+     */
+    fun onPermissionRequestClicked() {
+        if (rationaleInFlight) return
+        rationaleInFlight = true
+        viewModelScope.launch {
+            try {
+                val confirmed = notifier.confirmDialog(
+                    title = UiText.Res(R.string.camera_rationale_title),
+                    message = UiText.Res(R.string.camera_rationale_message),
+                    confirmLabel = UiText.Res(R.string.camera_continue),
+                    dismissLabel = UiText.Res(R.string.media_cancel),
+                )
+                if (confirmed) {
+                    _state.update { it.copy(permissionLaunchRequested = true) }
+                }
+            } finally {
+                rationaleInFlight = false
+            }
+        }
+    }
+
+    /**
+     * Clears the one-shot launch request once the screen has handled it
+     * (launched the contract, or failed gracefully), mirroring
+     * [onCapturedNavigated].
+     */
+    fun onPermissionLaunchHandled() {
+        _state.update { it.copy(permissionLaunchRequested = false) }
+    }
+
     /** Records the system dialog outcome reported by the screen's launcher. */
     fun onPermissionDialogResult(granted: Boolean) {
         viewModelScope.launch {
@@ -455,9 +524,19 @@ class CameraViewModel(
      * Caller holds [permissionMutex]. Marks the retryable failure state
      * and surfaces the error through the app-wide snackbar queue (every
      * call shows — identical consecutive failures are real attempts).
+     *
+     * [CameraUiState.permissionResolved] is cleared as well: the screen only
+     * offers retry in the unresolved branch, so a post-resolution check/
+     * observe failure must drop back to retryable loading instead of leaving
+     * the last known permission UI up with no recovery path.
+     * [permissionCheckCompleted] resets with it — otherwise the observe
+     * collector would treat the next seeded NotDetermined emission as
+     * resolved (via the stale completed-check latch), clear the failure and
+     * flash the purpose screen before any fresh authoritative check.
      */
     private fun failPermission(errorKey: String) {
-        _state.update { it.copy(permissionFailed = true) }
+        permissionCheckCompleted = false
+        _state.update { it.copy(permissionResolved = false, permissionFailed = true) }
         notifier.snackbar(errorKey.toMediaUiText(), severity = NotificationSeverity.ERROR)
     }
 

@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -48,6 +50,10 @@ import com.template.uikit.theme.Icons
 import com.template.uikit.theme.ShapeToken
 import com.template.uikit.theme.Theme
 import com.template.uikit.theme.resolve
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 /**
  * Breeze inline search pill (the stitch Surveys/Guidelines filter field):
@@ -147,15 +153,21 @@ fun SearchField(
                     modifier = fieldModifier,
                 )
             }
-            if (!shownQueryEmpty && showClearButton) {
+            if (!shownQueryEmpty && showClearButton && !readOnly) {
                 // clickable owns the merged button semantics; the icon's
                 // content description is the accessible name (an extra
                 // semantics{role} block here read the control twice).
+                // Hidden while readOnly (like sibling fields); visible but
+                // disabled while the field is disabled (pass-14 contract);
+                // routed through the internal state so a rejecting parent
+                // resyncs instead of diverging.
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(spacing.fieldHeight)
-                        .clickable(enabled = enabled, role = Role.Button) { onQueryChange("") },
+                        .clickable(enabled = enabled, role = Role.Button) {
+                            queryState.clearInternalText()
+                        },
                 ) {
                     Icon(
                         icon = Icons.Close,
@@ -168,6 +180,10 @@ fun SearchField(
         }
     }
 }
+
+/** Grace window for an async parent to adopt an expansion change before
+ * the sync helper treats it as rejected and forces the bar back. */
+private const val ADOPTION_GRACE_MS = 150L
 
 /**
  * Shared two-way sync between the external `active` contract and the
@@ -187,7 +203,9 @@ internal fun rememberSyncedSearchBarState(
         initialValue = if (active) SearchBarValue.Expanded else SearchBarValue.Collapsed,
     )
     val currentActive by rememberUpdatedState(active)
+    val currentEnabled by rememberUpdatedState(enabled)
     val currentOnActiveChange by rememberUpdatedState(onActiveChange)
+    val focusManager = LocalFocusManager.current
     LaunchedEffect(active, enabled, searchBarState) {
         val expanded = searchBarState.targetValue == SearchBarValue.Expanded
         if (!enabled) {
@@ -201,7 +219,41 @@ internal fun rememberSyncedSearchBarState(
     LaunchedEffect(searchBarState) {
         snapshotFlow { searchBarState.currentValue }.collect { value ->
             val isExpanded = value == SearchBarValue.Expanded
-            if (isExpanded != currentActive) currentOnActiveChange(isExpanded)
+            // A disabled bar must never (re-)expand, even if the parent
+            // keeps `active=true` or ignores the collapse report.
+            if (isExpanded != currentActive || !currentEnabled) {
+                if (isExpanded != currentActive) currentOnActiveChange(isExpanded)
+                // A parent that ignores/rejects this change leaves
+                // `active` unchanged, so the sync effect above never
+                // re-runs and the bar would stay expanded against an
+                // `active=false` parent. Give the parent a grace window
+                // to adopt (recomposition updates currentActive), then
+                // force the bar to the authoritative state — decided from
+                // the CURRENT bar value, not the captured one.
+                withFrameNanos {}
+                withFrameNanos {}
+                delay(ADOPTION_GRACE_MS)
+                val nowExpanded = searchBarState.currentValue == SearchBarValue.Expanded
+                val shouldExpand = currentActive && currentEnabled
+                if (nowExpanded != shouldExpand) {
+                    try {
+                        if (shouldExpand) {
+                            searchBarState.animateToExpanded()
+                        } else {
+                            // Clear focus first: collapsing returns focus to
+                            // the collapsed input, whose focus-driven
+                            // expansion would otherwise undo the collapse.
+                            focusManager.clearFocus(force = true)
+                            searchBarState.animateToCollapsed()
+                        }
+                    } catch (t: CancellationException) {
+                        // A sibling animation (the sync effect above) won
+                        // the race and cancelled ours — not this collector's
+                        // cancellation unless its job is actually inactive.
+                        if (!currentCoroutineContext().isActive) throw t
+                    }
+                }
+            }
         }
     }
     return searchBarState

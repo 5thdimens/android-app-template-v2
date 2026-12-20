@@ -140,6 +140,31 @@ class NetworkLocationTest {
     }
 
     @Test
+    fun observeNetwork_persistentFailureAfterSeed_degradesInsteadOfLooping() = runTest {
+        // Port re-emits its OFFLINE seed before EVERY failed registration.
+        // The seed must not reset the retry budget per resubscribe, or
+        // collection loops forever (~100ms cycle + log churn). Expect:
+        // initial + 3 retries = 4 collections, then terminal OFFLINE.
+        var collections = 0
+        val port = object : NetworkPort {
+            override val state: Flow<NetworkState>
+                get() = flow {
+                    collections++
+                    emit(NetworkState.OFFLINE)
+                    throw SecurityException("register failed")
+                }
+
+            override suspend fun current(): NetworkState = NetworkState.OFFLINE
+
+            override fun openNetworkSettings() = Unit
+        }
+        val emissions = ObserveNetworkUseCase(port)().toList()
+        assertEquals(4, collections)
+        assertTrue(emissions.isNotEmpty() && emissions.all { it == NetworkState.OFFLINE })
+        assertEquals(NetworkState.OFFLINE, emissions.last())
+    }
+
+    @Test
     fun observeNetwork_openSettingsDelegates() {
         val port = FakeNetworkPort()
         ObserveNetworkUseCase(port).openNetworkSettings()

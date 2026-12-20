@@ -3,7 +3,9 @@ package com.template.core.telemetry
 import java.io.File
 import java.util.ArrayDeque
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -100,24 +102,33 @@ class BreadcrumbBuffer(
  * private `filesDir/logs` dir) capped at [maxFiles] and [maxBytesPerFile].
  * Rotation happens on the writer thread: when the active file would exceed
  * the cap, generations shift down and the oldest is dropped.
+ *
+ * The internal primary constructor accepts the writer [ExecutorService]
+ * so JVM tests can inject a rejecting executor; production code uses the
+ * public constructor, which creates the daemon writer thread.
  */
-class RotatingFileSink(
+class RotatingFileSink internal constructor(
     private val directory: File,
-    private val maxBytesPerFile: Long = DEFAULT_MAX_BYTES_PER_FILE,
-    private val maxFiles: Int = DEFAULT_MAX_FILES,
+    private val maxBytesPerFile: Long,
+    private val maxFiles: Int,
+    private val executor: ExecutorService,
 ) : LogSink {
+
+    constructor(
+        directory: File,
+        maxBytesPerFile: Long = DEFAULT_MAX_BYTES_PER_FILE,
+        maxFiles: Int = DEFAULT_MAX_FILES,
+    ) : this(directory, maxBytesPerFile, maxFiles, newWriterExecutor())
 
     init {
         require(maxFiles >= 1) { "maxFiles must be >= 1" }
         require(maxBytesPerFile > 0L) { "maxBytesPerFile must be > 0" }
     }
 
-    private val executor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "telemetry-file-sink").apply { isDaemon = true }
-    }
     private val currentBytes = AtomicLong(-1L)
 
-    // Set when the executor rejects (post-shutdown): emit() then drops silently.
+    // Set by shutdown(): emit() then drops silently and flush() drains via
+    // executor termination instead of queueing a marker.
     @Volatile
     private var closed = false
 
@@ -130,15 +141,35 @@ class RotatingFileSink(
         }
     }
 
-    /** Blocks until every queued entry has been written (tests, crash flush). */
+    /**
+     * Blocks until every entry queued before this call has been written
+     * (tests, crash flush); returns true iff the queue drained within
+     * [timeoutMillis].
+     *
+     * After [shutdown] no marker can be queued, but an orderly shutdown
+     * still drains accepted work on the writer thread — flush then waits
+     * on [ExecutorService.awaitTermination] instead of reporting blind
+     * success. A rejected submission (shutdown racing the call) and
+     * interruption both map to false: flush never reports success it
+     * cannot confirm.
+     */
     fun flush(timeoutMillis: Long = 5_000L): Boolean {
-        if (closed) return true
+        if (closed) {
+            return try {
+                executor.awaitTermination(timeoutMillis, TimeUnit.MILLISECONDS)
+            } catch (t: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            }
+        }
         val latch = CountDownLatch(1)
         return try {
             executor.execute { latch.countDown() }
             latch.await(timeoutMillis, TimeUnit.MILLISECONDS)
-        } catch (t: RuntimeException) {
-            true
+        } catch (t: RejectedExecutionException) {
+            // shutdown() raced the submit: the marker was never accepted,
+            // so the flush cannot be confirmed — never map rejection to true.
+            false
         } catch (t: InterruptedException) {
             Thread.currentThread().interrupt()
             false
@@ -153,8 +184,12 @@ class RotatingFileSink(
     }
 
     fun shutdown() {
-        closed = true
+        // Shut the executor down first: once `closed` is visible, flush()
+        // takes the termination path, which is only sound on an
+        // already-shutdown executor (awaitTermination on a running one
+        // would block until the timeout and report false).
         executor.shutdown()
+        closed = true
     }
 
     private fun generationFile(generation: Int): File =
@@ -164,46 +199,118 @@ class RotatingFileSink(
     private fun write(entry: LogEntry) {
         try {
             if (!directory.exists()) directory.mkdirs()
-            val line = format(entry)
+            val line = formatBounded(entry)
             val bytes = line.toByteArray(Charsets.UTF_8).size.toLong()
             if (currentBytes.get() < 0L) {
                 currentBytes.set(generationFile(0).takeIf { it.isFile }?.length() ?: 0L)
             }
             if (currentBytes.get() > 0L && currentBytes.get() + bytes > maxBytesPerFile) {
-                rotate()
+                if (!rotate()) {
+                    // Rotation could not make room (e.g. the active file
+                    // cannot be deleted or truncated). Drop this entry rather
+                    // than append past the configured cap forever.
+                    return
+                }
             }
             generationFile(0).appendText(line, Charsets.UTF_8)
             currentBytes.addAndGet(bytes)
         } catch (t: Exception) {
             // Disk-full/IO failures (IOException is NOT a RuntimeException)
-            // must not escape — logging must never crash the caller.
+            // must not escape — logging must never crash the caller. Resync
+            // the counter to the on-disk length so a partial append cannot
+            // silently reset the rotation accounting.
+            runCatching {
+                currentBytes.set(generationFile(0).takeIf { it.isFile }?.length() ?: 0L)
+            }
         }
     }
 
-    private fun rotate() {
-        if (maxFiles <= 1) {
-            generationFile(0).delete()
-            currentBytes.set(0L)
-            return
+    /**
+     * Ensures the active file is empty/absent before the next entry is
+     * written. Returns false only when the active file could neither be
+     * removed nor truncated, in which case [write] drops the entry to keep
+     * the size cap enforced.
+     */
+    private fun rotate(): Boolean {
+        val active = generationFile(0)
+        if (maxFiles > 1) {
+            for (generation in maxFiles - 1 downTo 1) {
+                val from = generationFile(generation - 1)
+                val to = generationFile(generation)
+                if (from.isFile) {
+                    // If the destination cannot be replaced (e.g. a filesystem
+                    // error or an unexpected directory), drop the source instead
+                    // of leaving it in place while resetting the byte counter —
+                    // that would let the active log grow without bound.
+                    if (to.exists() && !to.delete()) {
+                        from.delete()
+                        continue
+                    }
+                    if (!from.renameTo(to)) {
+                        from.delete()
+                    }
+                }
+            }
         }
-        for (generation in maxFiles - 1 downTo 1) {
-            val from = generationFile(generation - 1)
-            val to = generationFile(generation)
-            if (from.isFile) {
-                if (to.exists()) to.delete()
-                from.renameTo(to)
+        // The active file may still exist when delete/rename failed (e.g.
+        // maxFiles == 1, or a read-only directory blocking delete while the
+        // file itself is still truncatable). Truncate it so the cap holds.
+        if (active.exists()) {
+            val truncated = try {
+                java.io.FileOutputStream(active, false).use { }
+                true
+            } catch (t: Exception) {
+                false
+            }
+            if (!truncated) {
+                currentBytes.set(active.takeIf { it.isFile }?.length() ?: 0L)
+                return false
             }
         }
         currentBytes.set(0L)
+        return true
     }
 
-    private fun format(entry: LogEntry): String {
+    /**
+     * Formats one bounded log line. A single huge message (e.g. a dump from
+     * a caller) must not create a file larger than [maxBytesPerFile], so
+     * the line is truncated by UTF-8 code points to fit the cap.
+     */
+    private fun formatBounded(entry: LogEntry): String {
         val suffix = entry.throwableType?.let { " ($it)" } ?: ""
-        return "${entry.epochMillis} ${entry.level.name}/${entry.tag} ${entry.message}$suffix\n"
+        val full = "${entry.epochMillis} ${entry.level.name}/${entry.tag} ${entry.message}$suffix\n"
+        if (full.toByteArray(Charsets.UTF_8).size.toLong() <= maxBytesPerFile) return full
+        val budget = maxBytesPerFile.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        if (budget <= 0) return ""
+        // Reserve one byte for the newline: a truncated line without it
+        // would merge the next entry onto the same physical line.
+        return truncateUtf8(full, budget - 1) + "\n"
+    }
+
+    private fun truncateUtf8(text: String, maxBytes: Int): String {
+        if (maxBytes <= 0) return ""
+        val out = StringBuilder()
+        var used = 0
+        var index = 0
+        while (index < text.length) {
+            val codePoint = text.codePointAt(index)
+            val chars = Character.charCount(codePoint)
+            val bytes = String(Character.toChars(codePoint)).toByteArray(Charsets.UTF_8).size
+            if (used + bytes > maxBytes) break
+            out.appendCodePoint(codePoint)
+            used += bytes
+            index += chars
+        }
+        return out.toString()
     }
 
     companion object {
         const val DEFAULT_MAX_BYTES_PER_FILE = 256L * 1024L
         const val DEFAULT_MAX_FILES = 3
+
+        private fun newWriterExecutor(): ExecutorService =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "telemetry-file-sink").apply { isDaemon = true }
+            }
     }
 }

@@ -117,15 +117,15 @@ class AppFileStore(
         }
         runCatchingAppErrorAsync(errorFactory = ::filesError) {
             val temp = File(tmpDir, "import_${UUID.randomUUID()}.tmp")
-            var total = 0L
+            var promoted: File? = null
             try {
+                var total = 0L
                 // A blocking read() does not observe coroutine cancellation:
                 // run the copy inside a cancellable continuation whose hook
                 // closes the source, unblocking a wedged read promptly; the
-                // loop also re-checks activity between reads. The partial
-                // temp file is removed on every failure path below. The
-                // close runs on its own daemon thread: it can block, and
-                // the cancelling thread must not wait for it.
+                // loop also re-checks activity between reads. The close runs
+                // on its own daemon thread: it can block, and the cancelling
+                // thread must not wait for it.
                 suspendCancellableCoroutine<Unit> { continuation ->
                     continuation.invokeOnCancellation {
                         Thread { runCatching { input.close() } }
@@ -152,53 +152,33 @@ class AppFileStore(
                         if (continuation.isActive) continuation.resumeWithException(t)
                     }
                 }
-            } catch (t: Throwable) {
-                temp.delete()
-                throw t
-            }
 
-            // Blocking validation does not observe cancellation between
-            // steps: re-check before promoting (a cancel here discards the
-            // temp via the caller's sweep) and again right after (below).
-            currentCoroutineContext().ensureActive()
-            val info = readImageInfo(temp)
-                ?: run {
-                    temp.delete()
-                    throw NotAnImageException()
-                }
-            val promoted = try {
-                promote(temp, info.mimeType, destDir())
+                // Blocking validation does not observe cancellation between
+                // steps: re-check before promoting and again after.
+                currentCoroutineContext().ensureActive()
+                val info = readImageInfo(temp) ?: throw NotAnImageException()
+                currentCoroutineContext().ensureActive()
+                promoted = promote(temp, info.mimeType, destDir())
+                // Cancelled during/after promotion: callers only know the
+                // temp ref, so the promoted destination must be removed here.
+                currentCoroutineContext().ensureActive()
+                val stored = StoredFile(
+                    ref = promoted.absolutePath,
+                    mimeType = info.mimeType,
+                    sizeBytes = promoted.length(),
+                    widthPx = info.widthPx,
+                    heightPx = info.heightPx,
+                )
+                // Final activity check immediately before returning the value.
+                currentCoroutineContext().ensureActive()
+                stored
             } catch (t: Throwable) {
-                temp.delete()
+                // Ownership is explicit: delete whichever file exists. A
+                // cancellation landing between the copy and validation must
+                // not leave the temp file behind until the stale sweep.
+                if (promoted != null) promoted.delete() else temp.delete()
                 throw t
             }
-            // Cancelled during decode/promote: execution reached completion
-            // anyway, but the result is discarded — remove the promoted dest
-            // (callers only know the temp ref, which no longer exists).
-            try {
-                currentCoroutineContext().ensureActive()
-            } catch (t: CancellationException) {
-                promoted.delete()
-                throw t
-            }
-            val stored = StoredFile(
-                ref = promoted.absolutePath,
-                mimeType = info.mimeType,
-                sizeBytes = promoted.length(),
-                widthPx = info.widthPx,
-                heightPx = info.heightPx,
-            )
-            // Final activity check immediately before returning the value:
-            // a caller-side timeout/cancel landing during the constructions
-            // above must still delete the promoted dest instead of
-            // orphaning it (callers only know the temp ref).
-            try {
-                currentCoroutineContext().ensureActive()
-            } catch (t: CancellationException) {
-                promoted.delete()
-                throw t
-            }
-            stored
         }
     }
 
@@ -287,8 +267,8 @@ class AppFileStore(
             // the store's.
             val temp = File(tmpDir, "blob_${UUID.randomUUID()}.tmp")
             val digest = MessageDigest.getInstance("SHA-256")
-            var total = 0L
             try {
+                var total = 0L
                 suspendCancellableCoroutine<Unit> { continuation ->
                     continuation.invokeOnCancellation {
                         Thread { runCatching { input.close() } }
@@ -316,21 +296,22 @@ class AppFileStore(
                         if (continuation.isActive) continuation.resumeWithException(t)
                     }
                 }
+                currentCoroutineContext().ensureActive()
+                if (total <= 0L) {
+                    throw IllegalStateException("Empty blob stream")
+                }
+                StoredBlob(
+                    ref = temp.absolutePath,
+                    mimeType = "application/octet-stream",
+                    sizeBytes = total,
+                    sha256 = digest.digest().toHex(),
+                )
             } catch (t: Throwable) {
+                // Covers cancellation at the post-copy activity check and
+                // any other failure: the partial temp must never survive.
                 temp.delete()
                 throw t
             }
-            currentCoroutineContext().ensureActive()
-            if (total <= 0L) {
-                temp.delete()
-                throw IllegalStateException("Empty blob stream")
-            }
-            StoredBlob(
-                ref = temp.absolutePath,
-                mimeType = "application/octet-stream",
-                sizeBytes = total,
-                sha256 = digest.digest().toHex(),
-            )
         }
     }
 
@@ -358,23 +339,22 @@ class AppFileStore(
             val promoted = promoteBlob(temp, normalizedMime)
             try {
                 currentCoroutineContext().ensureActive()
-            } catch (t: CancellationException) {
-                promoted.delete()
-                throw t
-            }
-            val stored = StoredBlob(
-                ref = promoted.absolutePath,
-                mimeType = normalizedMime,
-                sizeBytes = promoted.length(),
-                sha256 = sha256Hex(promoted),
-            )
-            try {
+                val stored = StoredBlob(
+                    ref = promoted.absolutePath,
+                    mimeType = normalizedMime,
+                    sizeBytes = promoted.length(),
+                    sha256 = sha256Hex(promoted),
+                )
                 currentCoroutineContext().ensureActive()
-            } catch (t: CancellationException) {
+                stored
+            } catch (t: Throwable) {
+                // Any failure/cancellation after the move (including an I/O
+                // error while hashing) must remove the promoted blob: it has
+                // no metadata row and blob_* files are exempt from the media
+                // orphan sweep.
                 promoted.delete()
                 throw t
             }
-            stored
         }
     }
 
@@ -423,8 +403,24 @@ class AppFileStore(
                     ?: throw IllegalStateException("Cannot list media directory")
                 files
                     .filter { it.isFile && it.lastModified() < cutoff }
+                    // Promoted blobs (blob_*) share the media directory per
+                    // the port contract but are not media-library files: no
+                    // media row ever references them, so the repository's
+                    // orphan sweep would delete them as "orphans". Exempt by
+                    // the same prefix promoteBlob writes (BLOB_NAME_PREFIX).
+                    .filterNot { it.name.startsWith(BLOB_NAME_PREFIX) }
                     .map { it.absolutePath }
             }
+        }
+
+    override suspend fun exists(ref: String): Boolean =
+        withContext(dispatchers.io) {
+            // Age-independent existence (no grace filter), canonical-path
+            // confined to the media area: dangling-row reconciliation must
+            // not delete a row whose file merely *looks* fresh under a
+            // jumped wall clock.
+            val target = privateFile(ref, mediaDir) ?: return@withContext false
+            target.isFile
         }
 
     override suspend fun cleanupTempFiles(olderThan: Instant): AppResult<Unit> =
@@ -503,7 +499,7 @@ class AppFileStore(
         val subtype = normalizedMimeType.substringAfter('/', "")
         val extension = subtype.filter { it.isLetterOrDigit() }.take(10)
             .ifEmpty { "bin" }
-        val dest = File(mediaDir, "blob_${clock.now().toEpochMilli()}_${UUID.randomUUID()}.$extension")
+        val dest = File(mediaDir, "${BLOB_NAME_PREFIX}${clock.now().toEpochMilli()}_${UUID.randomUUID()}.$extension")
         if (!source.renameTo(dest)) {
             try {
                 source.copyTo(dest, overwrite = true)
@@ -615,9 +611,10 @@ class AppFileStore(
         // JPEG structural completeness: a JPEG truncated near the end of
         // its scan still returns a partial bitmap from decodeFile (verified
         // on SM-A015F: 90%-truncated JPEG accepted pre-fix), which would
-        // register a half-written image. A complete JPEG always ends with
-        // the EOI marker FF D9 (zero padding after it is tolerated).
-        if (bounds.outMimeType == "image/jpeg" && !hasJpegEoi(file)) return null
+        // register a half-written image — the sampled decode below cannot
+        // catch that, so the scan structure is validated separately: a
+        // complete JPEG's main scan terminates with the EOI marker FF D9.
+        if (bounds.outMimeType == "image/jpeg" && !hasCompleteJpegScan(file)) return null
 
         // Decodability check at a bounded sample size (never full-res).
         var sampleSize = 1
@@ -659,29 +656,119 @@ class AppFileStore(
     }
 
     /**
-     * True when [file]'s tail ends with the JPEG EOI marker (`FF D9`),
-     * allowing trailing zero padding. Entropy-coded data cannot contain an
-     * unescaped `FF D9`, so presence at the very end is a sound
-     * completeness signal for the main image (EXIF thumbnails end earlier).
+     * Structural JPEG completeness check: true when the file's main image
+     * scan terminates with the EOI marker (`FF D9`).
+     *
+     * The marker segments are walked from SOI, skipping segment payloads
+     * (APPn/COM/DQT/DHT/…) via their length fields; at each SOS the
+     * entropy-coded data is scanned for the next *real* marker (stuffed
+     * `FF 00` bytes, `FF D0..D7` restart markers and `FF` fill bytes are
+     * data, not structure), and the walk continues until EOI:
+     *
+     *  - Post-EOI trailers of ANY content and size are accepted: bytes
+     *    after the main EOI are never inspected. The previous tail check
+     *    rejected valid JPEGs carrying non-zero or >8 KiB trailers.
+     *  - A truncated write is rejected: EOF before the EOI means the scan
+     *    never terminated (90%-truncation rejection is preserved).
+     *  - An EXIF thumbnail is a complete JPEG embedded inside the APP1
+     *    segment, so its EOI lies BEFORE the main SOS and is skipped by
+     *    the segment walk. A pure backward/tail scan for `FF D9` cannot
+     *    distinguish a thumbnail EOI from the main EOI and would
+     *    false-accept a truncated file that still contains its thumbnail —
+     *    which is why the validation is structure-aware instead.
+     *
+     * Progressive (multi-scan) JPEGs are handled: each scan hands the walk
+     * back at its terminating marker until EOI is reached.
      */
-    private fun hasJpegEoi(file: File): Boolean = try {
-        val length = file.length()
-        if (length < 2L) {
-            false
-        } else {
-            val tailSize = minOf(length, JPEG_EOI_TAIL_BYTES).toInt()
-            val tail = ByteArray(tailSize)
-            RandomAccessFile(file, "r").use { raf ->
-                raf.seek(length - tailSize)
-                raf.readFully(tail)
+    private fun hasCompleteJpegScan(file: File): Boolean = try {
+        RandomAccessFile(file, "r").use { raf ->
+            val length = raf.length()
+            if (length < 4L) return@use false
+            raf.seek(0)
+            // SOI (FF D8) — no image without it.
+            if (raf.readUnsignedByte() != 0xFF || raf.readUnsignedByte() != 0xD8) return@use false
+
+            var pos = 2L // offset of the next marker's 0xFF prefix
+            val chunk = ByteArray(JPEG_SCAN_CHUNK_BYTES)
+            while (pos < length) {
+                // Marker header: 0xFF prefix, tolerated 0xFF fill bytes, then the code.
+                raf.seek(pos)
+                if (raf.readUnsignedByte() != 0xFF) return@use false
+                var codeOffset = pos + 1
+                var code = raf.readUnsignedByte()
+                while (code == 0xFF) {
+                    codeOffset++
+                    if (codeOffset >= length) return@use false
+                    code = raf.readUnsignedByte()
+                }
+                when (code) {
+                    0xD9 -> return@use true // EOI — the main image is complete
+                    0xD8, 0x01, in 0xD0..0xD7 -> pos = codeOffset + 1 // standalone markers, no length
+                    0x00 -> return@use false // stuffed byte outside scan data: malformed
+                    0xDA -> {
+                        // SOS: length-bearing header, then entropy-coded data.
+                        if (codeOffset + 2 >= length) return@use false
+                        raf.seek(codeOffset + 1)
+                        val headerLength = raf.readUnsignedShort()
+                        if (headerLength < 2) return@use false
+                        pos = scanEntropyData(raf, codeOffset + 1 + headerLength, length, chunk)
+                            ?: return@use false // EOF: the scan never terminated (truncated)
+                    }
+                    else -> {
+                        // Length-bearing segment (APPn, COM, DQT, DHT, SOF…):
+                        // skip the payload — an EXIF thumbnail's own EOI lives
+                        // inside APP1 and must never read as the main EOI.
+                        if (codeOffset + 2 >= length) return@use false
+                        raf.seek(codeOffset + 1)
+                        val segmentLength = raf.readUnsignedShort()
+                        if (segmentLength < 2) return@use false
+                        pos = codeOffset + 1 + segmentLength
+                    }
+                }
             }
-            var end = tail.size
-            while (end > 0 && tail[end - 1] == 0.toByte()) end--
-            end >= 2 && tail[end - 2] == 0xFF.toByte() && tail[end - 1] == 0xD9.toByte()
+            false // EOF before EOI
         }
     } catch (t: Exception) {
-        // Unreadable tail: treat as incomplete (caller rejects the image).
+        // Unreadable/malformed structure: treat as incomplete (caller rejects).
         false
+    }
+
+    /**
+     * Scans entropy-coded data from [from] for the next REAL marker,
+     * returning the offset of its 0xFF prefix, or null on EOF. Per the
+     * JPEG spec a 0xFF in scan data is followed by `00` (stuffed data
+     * byte) or a marker code; restart markers (`FF D0..D7`) are standalone
+     * and scan data resumes after them, so only any other code terminates
+     * the scan.
+     */
+    private fun scanEntropyData(
+        raf: RandomAccessFile,
+        from: Long,
+        length: Long,
+        chunk: ByteArray,
+    ): Long? {
+        var pos = from
+        var prevFF = false
+        while (pos < length) {
+            raf.seek(pos)
+            val read = raf.read(chunk, 0, minOf(chunk.size.toLong(), length - pos).toInt())
+            if (read <= 0) return null
+            for (i in 0 until read) {
+                val b = chunk[i].toInt() and 0xFF
+                if (prevFF) {
+                    when (b) {
+                        0x00 -> prevFF = false // stuffed data byte
+                        in 0xD0..0xD7 -> prevFF = false // restart marker (standalone)
+                        0xFF -> Unit // fill byte: the marker prefix is still pending
+                        else -> return pos + i - 1 // real marker starts at the preceding 0xFF
+                    }
+                } else if (b == 0xFF) {
+                    prevFF = true
+                }
+            }
+            pos += read
+        }
+        return null
     }
 
     private class TooLargeException(maxBytes: Long) :
@@ -744,8 +831,15 @@ class AppFileStore(
         /** Files younger than this are never reported as sweepable orphans. */
         const val ORPHAN_GRACE_MS = 60_000L
 
-        /** Tail window scanned for the JPEG EOI marker (see hasJpegEoi). */
-        const val JPEG_EOI_TAIL_BYTES = 8_192L
+        /**
+         * File-name prefix for promoted generic blobs (see promoteBlob).
+         * Also the exemption marker for listMediaRefs: blobs share the media
+         * directory but must never be listed as media orphans.
+         */
+        const val BLOB_NAME_PREFIX = "blob_"
+
+        /** Read chunk for the entropy-data scan in hasCompleteJpegScan. */
+        const val JPEG_SCAN_CHUNK_BYTES = 64 * 1024
 
     }
 }

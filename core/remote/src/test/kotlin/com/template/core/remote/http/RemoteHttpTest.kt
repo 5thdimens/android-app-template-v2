@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.ResponseBody
@@ -39,6 +40,11 @@ import org.junit.Before
 import org.junit.Test
 import retrofit2.Response
 import retrofit2.http.GET
+import retrofit2.http.Header
+import retrofit2.http.Multipart
+import retrofit2.http.POST
+import retrofit2.http.Part
+import retrofit2.http.Url
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
@@ -49,6 +55,19 @@ private interface TextApi {
 
     @GET("health")
     suspend fun healthRaw(): Response<ResponseBody>
+
+    /** Absolute-URL call (the `@Url` shape `TemplateApi.downloadFile` uses). */
+    @GET
+    suspend fun textAt(@Url url: String): Response<ResponseBody>
+
+    @GET("text")
+    suspend fun textWithAuth(@Header("Authorization") authorization: String): Response<ResponseBody>
+}
+
+private interface UploadApi {
+    @Multipart
+    @POST("files")
+    suspend fun upload(@Part file: MultipartBody.Part): Response<ResponseBody>
 }
 
 private class FakeNetworkPort(var currentState: NetworkState) : NetworkPort {
@@ -218,6 +237,32 @@ class RemoteHttpTest {
     }
 
     @Test
+    fun concurrent401s_refreshFailure_isCoalescedSingleFlight() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(401).setBody("unauthorized")
+        }
+        val tokens = FakeTokenPort(token = "old", refreshedToken = null, refreshDelayMs = 150)
+        val testApi = api(tokens = tokens)
+
+        val results = coroutineScope {
+            (1..5).map {
+                async(Dispatchers.IO) {
+                    remoteCall(endpoint = "text") { testApi.text().bodyOrThrow() }
+                }
+            }.awaitAll()
+        }
+
+        assertTrue(results.all { it is Result.Failure })
+        assertEquals(
+            "concurrent 401s must coalesce a failed refresh attempt",
+            1,
+            tokens.refreshCalls.get(),
+        )
+        assertEquals(5, server.requestCount)
+    }
+
+    @Test
     fun authenticator_refusesOneShotBodies() {
         val tokens = FakeTokenPort(token = "old", refreshedToken = "new")
         val request = Request.Builder()
@@ -239,10 +284,444 @@ class RemoteHttpTest {
             .body(bodyOf("no"))
             .build()
 
-        val replay = TokenAuthenticator(tokens).authenticate(null, response)
+        val replay = TokenAuthenticator(tokens, config().trustedOrigin).authenticate(null, response)
 
         assertNull(replay)
         assertEquals(0, tokens.refreshCalls.get())
+    }
+
+    @Test
+    fun authenticator_refusesMultipartWrappedOneShotBody() {
+        // OkHttp's MultipartBody does not propagate isOneShot from its parts
+        // (verified against okhttp-4.12.0) — the authenticator must look
+        // inside the multipart body itself.
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addPart(
+                MultipartBody.Part.createFormData(
+                    "file",
+                    "report.bin",
+                    countingRequestBody(
+                        input = ByteArrayInputStream(byteArrayOf(1, 2, 3)),
+                        mediaType = "text/plain",
+                        contentLength = 3,
+                    ),
+                ),
+            )
+            .build()
+        assertFalse("OkHttp itself reports multipart as replayable", multipart.isOneShot())
+        val tokens = FakeTokenPort(token = "old", refreshedToken = "new")
+        val request = Request.Builder()
+            .url(server.url("/files"))
+            .post(multipart)
+            .header("Authorization", "Bearer old")
+            .build()
+        val response = okhttp3.Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(401)
+            .message("Unauthorized")
+            .body(bodyOf("no"))
+            .build()
+
+        val replay = TokenAuthenticator(tokens, config().trustedOrigin).authenticate(null, response)
+
+        assertNull(replay)
+        assertEquals(0, tokens.refreshCalls.get())
+    }
+
+    @Test
+    fun multipartOneShotUpload_401SurfacesWithoutReplayOrRefresh() = runBlocking {
+        // End-to-end through Retrofit: the @Multipart call wraps the one-shot
+        // part in a real MultipartBody, which is what the authenticator sees.
+        server.enqueue(MockResponse().setResponseCode(401).setBody("nope"))
+        val tokens = FakeTokenPort(token = "old", refreshedToken = "new")
+        val uploadApi = RetrofitFactory.create(
+            config = config(),
+            networkPort = FakeNetworkPort(ONLINE),
+            tokenPort = tokens,
+        ).api<UploadApi>()
+
+        val result = remoteCall(endpoint = "files") {
+            uploadApi.upload(
+                MultipartBody.Part.createFormData(
+                    "file",
+                    "report.bin",
+                    countingRequestBody(
+                        input = ByteArrayInputStream("hello".toByteArray()),
+                        mediaType = "text/plain",
+                        contentLength = 5,
+                    ),
+                ),
+            ).bodyOrThrow()
+        }
+
+        val error = (result as Result.Failure).error as AppError.Network
+        assertEquals("ERR_HTTP_401", error.code)
+        assertEquals("one-shot upload must never be replayed", 1, server.requestCount)
+        assertEquals(0, tokens.refreshCalls.get())
+    }
+
+    @Test
+    fun multipartOneShotUpload_redirectIsNotReplayed() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.path == "/files") {
+                    MockResponse().setResponseCode(307)
+                        .addHeader("Location", server.url("/redirected").toString())
+                } else {
+                    MockResponse().setResponseCode(200).setBody("replayed")
+                }
+        }
+        val client = RetrofitFactory.createOkHttpClient(
+            config = config(),
+            networkPort = FakeNetworkPort(ONLINE),
+            tokenPort = FakeTokenPort(null),
+        )
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addPart(
+                MultipartBody.Part.createFormData(
+                    "file",
+                    "report.bin",
+                    countingRequestBody(
+                        input = ByteArrayInputStream("hello".toByteArray()),
+                        mediaType = "text/plain",
+                        contentLength = 5,
+                    ),
+                ),
+            )
+            .build()
+        val request = Request.Builder().url(server.url("/files")).post(multipart).build()
+
+        client.newCall(request).execute().use { response ->
+            assertEquals("one-shot redirect must surface instead of replaying", 307, response.code)
+        }
+        assertEquals("redirect target must never receive the consumed stream", 1, server.requestCount)
+    }
+
+    @Test
+    fun uploadClient_redirect3xx_surfacesTypedFailureWithoutFollowing() = runBlocking {
+        // Uploads run on the no-redirect client: every 3xx surfaces as a
+        // typed failure after exactly one request. 301/302/303 would
+        // otherwise convert the POST to a GET follow-up without consulting
+        // body one-shot; 307/308 are only stopped by the one-shot wrapper.
+        val client = RetrofitFactory.createOkHttpClient(
+            config = config(),
+            networkPort = FakeNetworkPort(ONLINE),
+            tokenPort = FakeTokenPort(null),
+        )
+        val uploadApi = RetrofitFactory.create(
+            config = config(),
+            client = client.withRedirectsDisabled(),
+        ).api<UploadApi>()
+
+        for (code in listOf(301, 302, 303, 307, 308)) {
+            server.enqueue(
+                MockResponse().setResponseCode(code)
+                    .addHeader("Location", server.url("/followed").toString()),
+            )
+            val before = server.requestCount
+
+            val result = remoteCall(endpoint = "files") {
+                uploadApi.upload(
+                    MultipartBody.Part.createFormData(
+                        "file",
+                        "report.bin",
+                        countingRequestBody(
+                            input = ByteArrayInputStream("hello".toByteArray()),
+                            mediaType = "text/plain",
+                            contentLength = 5,
+                        ),
+                    ),
+                ).bodyOrThrow()
+            }
+
+            val error = (result as Result.Failure).error as AppError.Network
+            assertEquals("ERR_HTTP_$code", error.code)
+            assertEquals(code, error.httpStatus)
+            assertEquals("redirect $code must not be followed", before + 1, server.requestCount)
+        }
+    }
+
+    @Test
+    fun defaultClient_getRedirect_isFollowed() = runBlocking {
+        // Ordinary GET/download calls keep the redirect-following client.
+        server.enqueue(
+            MockResponse().setResponseCode(302)
+                .addHeader("Location", server.url("/text").toString()),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
+
+        val result = remoteCall {
+            api().textAt(server.url("/old").toString()).bodyOrThrow()
+        }
+
+        assertTrue(result is Result.Success)
+        assertEquals("ok", (result as Result.Success).value.string())
+        assertEquals("ordinary GET redirects still work", 2, server.requestCount)
+    }
+
+    @Test
+    fun defaultClient_post302_followsAsGet_oneShotWrapperAloneDoesNotPrevent() = runBlocking {
+        // Characterization test documenting why uploads need the no-redirect
+        // client: on the default (redirect-following) client a 302 converts
+        // the POST to a bodyless GET follow-up that never consults body
+        // one-shot — the OneShotBodyInterceptor wrapper cannot prevent it.
+        server.enqueue(
+            MockResponse().setResponseCode(302)
+                .addHeader("Location", server.url("/followed").toString()),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("followed"))
+        val uploadApi = RetrofitFactory.create(
+            config = config(),
+            networkPort = FakeNetworkPort(ONLINE),
+            tokenPort = FakeTokenPort(null),
+        ).api<UploadApi>()
+
+        val result = remoteCall(endpoint = "files") {
+            uploadApi.upload(
+                MultipartBody.Part.createFormData(
+                    "file",
+                    "report.bin",
+                    countingRequestBody(
+                        input = ByteArrayInputStream("hello".toByteArray()),
+                        mediaType = "text/plain",
+                        contentLength = 5,
+                    ),
+                ),
+            ).bodyOrThrow()
+        }
+
+        assertTrue("302 POST is followed as GET on the default client", result is Result.Success)
+        assertEquals(2, server.requestCount)
+        server.takeRequest() // the original POST
+        val followUp = server.takeRequest()
+        assertEquals("GET", followUp.method)
+        assertEquals("/followed", followUp.path)
+    }
+
+    @Test
+    fun authenticator_surfaces401_forNonBearerExplicitHeader() {
+        // Explicit credentials always win: a Basic header must never be
+        // replaced by a refreshed Bearer token.
+        val tokens = FakeTokenPort(token = "old", refreshedToken = "new")
+        val request = Request.Builder()
+            .url(server.url("/text"))
+            .header("Authorization", "Basic dXNlcjpwdy==")
+            .build()
+        val response = okhttp3.Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(401)
+            .message("Unauthorized")
+            .body(bodyOf("no"))
+            .build()
+
+        val replay = TokenAuthenticator(tokens, config().trustedOrigin).authenticate(null, response)
+
+        assertNull(replay)
+        assertEquals(0, tokens.refreshCalls.get())
+    }
+
+    @Test
+    fun authenticator_surfaces401_forBlankBearerHeader() {
+        // OkHttp trims header values, so a blank "Bearer " arrives as
+        // "Bearer" — still explicit credentials, never a refresh trigger.
+        val tokens = FakeTokenPort(token = "old", refreshedToken = "new")
+        val request = Request.Builder()
+            .url(server.url("/text"))
+            .header("Authorization", "Bearer ")
+            .build()
+        assertEquals("Bearer", request.header("Authorization"))
+        val response = okhttp3.Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(401)
+            .message("Unauthorized")
+            .body(bodyOf("no"))
+            .build()
+
+        val replay = TokenAuthenticator(tokens, config().trustedOrigin).authenticate(null, response)
+
+        assertNull(replay)
+        assertEquals(0, tokens.refreshCalls.get())
+    }
+
+    @Test
+    fun basicAuth_401_endToEnd_surfacesWithoutRefreshOrReplay() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401).setBody("nope"))
+        val tokens = FakeTokenPort(token = "old", refreshedToken = "new")
+
+        val result = remoteCall(endpoint = "text") {
+            api(tokens = tokens)
+                .textWithAuth("Basic dXNlcjpwdy==")
+                .bodyOrThrow()
+        }
+
+        val error = (result as Result.Failure).error as AppError.Network
+        assertEquals("ERR_HTTP_401", error.code)
+        assertEquals(0, tokens.refreshCalls.get())
+        assertEquals("explicit credentials are never replayed", 1, server.requestCount)
+        assertEquals("Basic dXNlcjpwdy==", server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test
+    fun foreignAbsoluteUrl_getsNoTokenAndCausesNoRefresh() = runBlocking {
+        val foreign = MockWebServer().apply { start() }
+        try {
+            foreign.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
+            foreign.enqueue(MockResponse().setResponseCode(401).setBody("nope"))
+            val tokens = FakeTokenPort(token = "secret-token", refreshedToken = "new-token")
+            val testApi = api(tokens = tokens)
+
+            // Foreign host: the bearer token is not attached at all.
+            val anon = remoteCall {
+                testApi.textAt(foreign.url("/text").toString()).bodyOrThrow()
+            }
+            assertTrue(anon is Result.Success)
+            assertNull(foreign.takeRequest().getHeader("Authorization"))
+
+            // A foreign 401 never triggers a refresh or a token-bearing replay.
+            val denied = remoteCall {
+                testApi.textAt(foreign.url("/text").toString()).bodyOrThrow()
+            }
+            val error = (denied as Result.Failure).error as AppError.Network
+            assertEquals("ERR_HTTP_401", error.code)
+            assertEquals(0, tokens.refreshCalls.get())
+            assertNull(foreign.takeRequest().getHeader("Authorization"))
+            assertEquals(2, foreign.requestCount)
+        } finally {
+            foreign.shutdown()
+        }
+    }
+
+    @Test
+    fun sameOriginAbsoluteUrl_stillAttachesTokenAndRefreshes() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.getHeader("Authorization") == "Bearer new") {
+                    MockResponse().setResponseCode(200).setBody("ok")
+                } else {
+                    MockResponse().setResponseCode(401).setBody("unauthorized")
+                }
+        }
+        val tokens = FakeTokenPort(token = "old", refreshedToken = "new")
+
+        // Absolute @Url pointing at the trusted origin itself must behave
+        // exactly like a relative call.
+        val result = remoteCall {
+            api(tokens = tokens).textAt(server.url("/text").toString()).bodyOrThrow()
+        }
+
+        assertTrue(result is Result.Success)
+        assertEquals(1, tokens.refreshCalls.get())
+        assertEquals("Bearer old", server.takeRequest().getHeader("Authorization"))
+        assertEquals("Bearer new", server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test
+    fun explicitAuthorizationHeader_isPreservedOverTokenPort() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
+
+        val result = remoteCall {
+            api(tokens = FakeTokenPort("port-token"))
+                .textWithAuth("Bearer explicit-token")
+                .bodyOrThrow()
+        }
+
+        assertTrue(result is Result.Success)
+        assertEquals("Bearer explicit-token", server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test
+    fun redirect_then401_refreshesOnceAndSucceeds() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.path == "/old") {
+                    MockResponse().setResponseCode(302)
+                        .addHeader("Location", server.url("/text").toString())
+                } else if (request.getHeader("Authorization") == "Bearer new") {
+                    MockResponse().setResponseCode(200).setBody("ok")
+                } else {
+                    MockResponse().setResponseCode(401).setBody("unauthorized")
+                }
+        }
+        val tokens = FakeTokenPort(token = "old", refreshedToken = "new")
+
+        // 302 -> 401: the redirect is not an auth replay, so the first 401
+        // after it still gets exactly one refresh attempt.
+        val result = remoteCall(endpoint = "old") {
+            api(tokens = tokens).textAt(server.url("/old").toString()).bodyOrThrow()
+        }
+
+        assertTrue(result is Result.Success)
+        assertEquals("ok", (result as Result.Success).value.string())
+        assertEquals(1, tokens.refreshCalls.get())
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun repeated401_afterRefresh_surfacesWithoutLooping() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(401).setBody("unauthorized")
+        }
+        val tokens = FakeTokenPort(token = "old", refreshedToken = "new")
+
+        val result = remoteCall(endpoint = "text") {
+            api(tokens = tokens).text().bodyOrThrow()
+        }
+
+        val error = (result as Result.Failure).error as AppError.Network
+        assertEquals("ERR_HTTP_401", error.code)
+        assertEquals("exactly one refresh for the whole chain", 1, tokens.refreshCalls.get())
+        assertEquals("original call + one replay, then stop", 2, server.requestCount)
+    }
+
+    @Test
+    fun crossOriginRedirect_401NeverRefreshesNorLeaksToken() = runBlocking {
+        val foreign = MockWebServer().apply { start() }
+        try {
+            foreign.enqueue(MockResponse().setResponseCode(401).setBody("foreign-nope"))
+            server.enqueue(
+                MockResponse().setResponseCode(302)
+                    .addHeader("Location", foreign.url("/text").toString()),
+            )
+            val tokens = FakeTokenPort(token = "old", refreshedToken = "new")
+
+            val result = remoteCall(endpoint = "text") {
+                api(tokens = tokens).text().bodyOrThrow()
+            }
+
+            val error = (result as Result.Failure).error as AppError.Network
+            assertEquals("ERR_HTTP_401", error.code)
+            assertEquals(0, tokens.refreshCalls.get())
+            // OkHttp strips Authorization on the cross-origin redirect, and
+            // the authenticator must not re-attach a refreshed token to the
+            // foreign request either.
+            assertNull(foreign.takeRequest().getHeader("Authorization"))
+            assertEquals(1, foreign.requestCount)
+        } finally {
+            foreign.shutdown()
+        }
+    }
+
+    @Test
+    fun config_derivesTrustedOriginWithEffectivePort() {
+        assertEquals(
+            "https://api.example.com:443",
+            RemoteConfig(baseUrl = "https://api.example.com/").trustedOrigin,
+        )
+        assertEquals(
+            "http://localhost:8080",
+            RemoteConfig(baseUrl = "http://localhost:8080/api/").trustedOrigin,
+        )
+        // Host/scheme normalisation matches HttpUrl's own canonical form.
+        assertEquals(
+            "https://example.com:8443",
+            RemoteConfig(baseUrl = "https://Example.COM:8443/").trustedOrigin,
+        )
     }
 
     private fun bodyOf(text: String): ResponseBody =
@@ -314,5 +793,61 @@ class RemoteHttpTest {
             assertEquals("Device is offline", expected.message)
         }
         assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun lowercaseBearerScheme_isRefreshedAndReplayed() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401).setBody("expired"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
+        val tokens = FakeTokenPort(token = "oldtok", refreshedToken = "newtok")
+
+        val result = remoteCall { api(tokens = tokens).textWithAuth("bearer oldtok").bodyOrThrow() }
+
+        assertTrue(result is Result.Success)
+        assertEquals(1, tokens.refreshCalls.get())
+        assertEquals("bearer oldtok", server.takeRequest().getHeader("Authorization"))
+        assertEquals("Bearer newtok", server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test
+    fun wedgedRefresh_timesOutAndSurfaces401InsteadOfHanging() {
+        val wedged = object : AccessTokenPort {
+            override suspend fun accessToken(): String? = "oldtok"
+            override suspend fun refreshAccessToken(): String? {
+                delay(Long.MAX_VALUE / 4)
+                return "newtok"
+            }
+        }
+        val authenticator = TokenAuthenticator(
+            tokenPort = wedged,
+            trustedOrigin = config().trustedOrigin,
+            refreshTimeoutMs = 150,
+        )
+        val request = Request.Builder()
+            .url(server.url("/text"))
+            .header("Authorization", "Bearer oldtok")
+            .build()
+        val response = okhttp3.Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(401)
+            .message("Unauthorized")
+            .build()
+        val startedNs = System.nanoTime()
+        val replay = authenticator.authenticate(null, response)
+        val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000
+        assertNull(replay)
+        assertTrue("wedged refresh must time out quickly, took ${elapsedMs}ms", elapsedMs < 5_000)
+    }
+
+    @Test
+    fun oversizedErrorBody_isCappedBeforeRetrofitBuffersIt() = runBlocking {
+        server.enqueue(
+            MockResponse().setResponseCode(500).setBody("x".repeat(100_000)),
+        )
+        val response = api().text()
+        assertFalse(response.isSuccessful)
+        val buffered = response.errorBody()!!.string()
+        assertEquals(ERROR_BODY_CAP_BYTES.toInt(), buffered.length)
     }
 }

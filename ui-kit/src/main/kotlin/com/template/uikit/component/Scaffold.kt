@@ -19,6 +19,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -115,7 +116,7 @@ fun TopAppBar(
                     if (onBack != null) {
                         BackButton(
                             onClick = onBack,
-                            contentDescription = backContentDescription ?: "",
+                            contentDescription = backContentDescription ?: stringResource(com.template.uikit.R.string.uikit_back),
                             enabled = backEnabled,
                         )
                     }
@@ -155,7 +156,7 @@ fun TopAppBar(
                         if (onBack != null) {
                             BackButton(
                                 onClick = onBack,
-                                contentDescription = backContentDescription ?: "",
+                                contentDescription = backContentDescription ?: stringResource(com.template.uikit.R.string.uikit_back),
                                 enabled = backEnabled,
                             )
                         }
@@ -165,6 +166,9 @@ fun TopAppBar(
                             color = TextColor.ON_SURFACE,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            // Weight (like SMALL): long titles ellipsize
+                            // instead of pushing trailing actions off-bar.
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                     }
                     Row(
@@ -187,7 +191,7 @@ fun TopAppBar(
                 if (onBack != null) {
                     BackButton(
                         onClick = onBack,
-                        contentDescription = backContentDescription ?: "",
+                        contentDescription = backContentDescription ?: stringResource(com.template.uikit.R.string.uikit_back),
                         enabled = backEnabled,
                     )
                 }
@@ -206,7 +210,7 @@ fun TopAppBar(
                 if (onBack != null) {
                     BackButton(
                         onClick = onBack,
-                        contentDescription = backContentDescription ?: "",
+                        contentDescription = backContentDescription ?: stringResource(com.template.uikit.R.string.uikit_back),
                         enabled = backEnabled,
                     )
                 }

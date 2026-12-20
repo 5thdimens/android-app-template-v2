@@ -58,9 +58,11 @@ fun LoadMoreFooter(
             modifier = modifier
                 .fillMaxWidth()
                 .padding(Theme.spacing.md)
+                // No contentDescription here: the visible label Text below
+                // is the sole publisher (a CD plus identical text reads
+                // the label twice — the LoadingState anti-pattern).
                 .semantics(mergeDescendants = true) {
                     liveRegion = LiveRegionMode.Polite
-                    loadingLabel?.let { contentDescription = it }
                 },
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,

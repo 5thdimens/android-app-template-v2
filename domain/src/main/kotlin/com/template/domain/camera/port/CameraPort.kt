@@ -22,7 +22,16 @@ interface CameraPort {
 
     val state: Flow<CameraState>
 
-    /** Applies [config], rebinding use cases if necessary. */
+    /**
+     * Applies [config], rebinding use cases if necessary.
+     *
+     * Success means the config was APPLIED — never merely deferred: when a
+     * capture is in flight the apply queues behind it and completes before
+     * this returns. The one exception is a not-yet-attached preview, where
+     * the config is recorded as the desired config that `attach` will apply
+     * (documented queueing, not a dropped request). This honesty is what
+     * `UpdateCameraConfigUseCase`'s persisted+applied invariant relies on.
+     */
     suspend fun updateConfig(config: CameraConfig): AppResult<Unit>
 
     /**

@@ -158,10 +158,18 @@ when (val result = remoteFiles.download(url, maxBytes = RemoteFilePort.DEFAULT_M
 
 Client behaviour (`:core:remote`): requests fail fast with
 `ERR_NETWORK_OFFLINE` when `NetworkPort` reports no validated internet;
-a bearer token from `AccessTokenPort` is attached when present (the
-template binds a no-op signed-out provider — replace it with a real
-session/token store behind the same port); a 401 triggers one
-single-flight refresh and one replay (one-shot streaming uploads surface
+the stored bearer token from `AccessTokenPort` is attached when present.
+Tokens follow a generate-on-401 model: `accessToken()` is a pure local
+read from `SessionTokenStore` (`:core:persistence`, private DataStore —
+never network), and a new token is generated *only* after a 401, when
+the single-flight authenticator calls `refreshAccessToken()`:
+`RefreshingAccessTokenPort` (`:data`) exchanges the stored refresh token
+via `TemplateAuthApi` (bound to a no-authenticator client), persists the
+generated token locally, and only then returns it — so the replay and
+every later request apply the stored token. Replace the `auth/refresh`
+path/DTOs with the real backend contract; a sign-in flow writes the
+initial tokens through the same store. A 401 triggers one single-flight
+refresh and one replay (one-shot streaming uploads surface
 the 401 instead — retry them with a fresh stream); optional debug logging
 prints one redacted line per call (method/path/status/time only — never
 headers or bodies). All failures map to `AppError.Network`
@@ -175,26 +183,20 @@ the private media/survey stores never upload implicitly.
 
 ## Build & test
 
-Requires JDK 17 (the pure-JVM modules auto-provision it via toolchain
-resolution; Android modules compile with the host JDK ≥17).
+Requires JDK 21 (Robolectric's SDK 37 runtime needs Java 21; the
+pure-JVM modules auto-provision a toolchain). Most former instrumented
+suites now run host-side under Robolectric as part of the JVM suites
+(first run downloads the SDK 37 `android-all` jar into
+`~/.m2/repository/org/robolectric`, ~1.1 GB cached; CI caches it).
+Only suites whose assertions *are* real-framework behaviour stay
+instrumented: the `:ui-kit` dialog screenshot parity tests
+(full-screen UiAutomator capture) and the `:app` E2E journeys.
 
 ```sh
-./gradlew testDebugUnitTest :domain:test :core:foundation:test   # JVM suites
+./gradlew testDebugUnitTest :domain:test :core:foundation:test   # JVM + Robolectric suites
 ./gradlew lintDebug assembleDebug                                # lint (abortOnError) + debug APK
-./gradlew :core:permissions:connectedDebugAndroidTest     \
-          :core:files:connectedDebugAndroidTest             \
-          :core:persistence:connectedDebugAndroidTest        \
-          :core:camera:connectedDebugAndroidTest             \
-          :core:clipboard:connectedDebugAndroidTest          \
-          :core:network:connectedDebugAndroidTest            \
-          :core:location:connectedDebugAndroidTest           \
-          :core:telemetry:connectedDebugAndroidTest          \
-          :core:remote:connectedDebugAndroidTest             \
-          :data:connectedDebugAndroidTest                    \
-          :ui-kit:connectedDebugAndroidTest                  \
-          :feature:media:connectedDebugAndroidTest           \
+./gradlew :ui-kit:connectedDebugAndroidTest                  \
           :feature:fieldsync:connectedDebugAndroidTest       \
-          :feature:settings:connectedDebugAndroidTest        \
           :app:connectedDebugAndroidTest                     # on an attached device
 ```
 
@@ -208,7 +210,19 @@ Room and CameraX): device awake/unlocked, then
 adb shell pm clear com.template.app
 adb shell pm grant com.template.app android.permission.CAMERA
 adb shell svc power stayon true   # recommended on this class of device
+adb shell settings put system time_12_24 24   # demo journey expects 24h times
 ```
+
+The media journey also grants CAMERA and drains the notification queue
+in its own `@Before`, so it stays green in full-suite runs (AGP
+reinstalls wipe manual grants; the process-lifetime notification queue
+would otherwise render a previous test's snackbar over Capture).
+CI runs the connected suites on an API 36 emulator (see
+`.github/workflows/build.yml`); verify release readiness locally with
+`./gradlew verifyModuleDag verifyUiKitOnly verifyDesignTokens lintDebug
+testDebugUnitTest :domain:test :core:foundation:test assembleDebug
+assembleRelease` plus the connected suites on the `light_api36` /
+`light_api37` AVDs.
 
 ## Release signing
 

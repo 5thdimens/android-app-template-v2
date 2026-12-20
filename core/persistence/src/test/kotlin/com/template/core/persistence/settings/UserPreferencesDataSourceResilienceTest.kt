@@ -1,0 +1,202 @@
+package com.template.core.persistence.settings
+
+import com.template.core.foundation.result.AppResult
+import com.template.core.foundation.result.Result
+import com.template.core.persistence.FakePreferencesDataStore
+import com.template.domain.settings.model.ThemeMode
+import com.template.domain.settings.model.UserPreferences
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.io.IOException
+
+/**
+ * JVM unit tests for [UserPreferencesDataSource] against a fake DataStore:
+ * write timeout mapping, caller-cancellation propagation, and the keep-alive
+ * read-retry loop (transient retry, terminal degradation to defaults without
+ * completing the flow, and recovery on the same collection).
+ */
+class UserPreferencesDataSourceResilienceTest {
+
+    @Test
+    fun setThemeMode_hungWrite_timesOutAsTypedFailure() = runTest {
+        // Regression: dataStore.edit had no timeout — a wedged store hung the
+        // caller forever. The bound must map to the existing typed failure
+        // via an ordinary exception (a raw TimeoutCancellationException would
+        // escape as caller cancellation).
+        val store = FakePreferencesDataStore().apply { hangWrites = true }
+        val dataSource = UserPreferencesDataSource(store)
+
+        val result = dataSource.setThemeMode(ThemeMode.DARK)
+
+        assertTrue("a wedged write must fail typed, not hang: $result", result is Result.Failure)
+        assertEquals("ERR_PREFS_THEME_UPDATE_FAILED", (result as Result.Failure).error.code)
+    }
+
+    @Test
+    fun setThemeMode_callerCancellation_propagatesNotMapped() = runTest {
+        val store = FakePreferencesDataStore().apply { hangWrites = true }
+        val dataSource = UserPreferencesDataSource(store)
+        var result: AppResult<Unit>? = null
+
+        val job = launch { result = dataSource.setThemeMode(ThemeMode.DARK) }
+        runCurrent() // let the write start and hang
+        job.cancelAndJoin()
+
+        assertTrue(job.isCancelled)
+        assertNull("caller cancellation must not map to a typed failure", result)
+    }
+
+    @Test
+    fun preferences_transientReadFailures_retryThenEmitRealValues() = runTest {
+        val store = FakePreferencesDataStore()
+        val dataSource = UserPreferencesDataSource(store)
+        assertTrue(dataSource.setThemeMode(ThemeMode.DARK) is Result.Success)
+        store.readFailuresBeforeSuccess = 2
+
+        val prefs = dataSource.preferences.first()
+
+        assertEquals(ThemeMode.DARK, prefs.themeMode)
+        assertEquals("two failed collections retried, third succeeds", 3, store.dataCollections)
+    }
+
+    @Test
+    fun preferences_persistentFailure_degradesToDefaultsThenRecoversOnSameCollection() = runTest {
+        // Regression: the old retryWhen+catch emitted defaults once and
+        // COMPLETED the flow after its retry budget. The flow must stay
+        // alive: defaults on terminal degradation, real values on recovery.
+        val store = FakePreferencesDataStore().apply { readFailure = IOException("prefs locked") }
+        val dataSource = UserPreferencesDataSource(store)
+        val emissions = mutableListOf<UserPreferences>()
+
+        val job = launch { dataSource.preferences.take(2).toList(emissions) }
+        runCurrent() // collector starts; first failure recorded
+        advanceTimeBy(2_000) // backoff 100+200+400+800+…: budget exhausts
+        runCurrent()
+        assertEquals("terminal degradation emits defaults once", listOf(UserPreferences()), emissions)
+
+        // Store recovers and holds a non-default value (written through the
+        // data source's own write path): the SAME collection emits it.
+        store.readFailure = null
+        assertTrue(dataSource.setThemeMode(ThemeMode.DARK) is Result.Success)
+        advanceUntilIdle()
+        job.join()
+
+        assertEquals(2, emissions.size)
+        assertEquals(ThemeMode.DARK, emissions[1].themeMode)
+    }
+
+    @Test
+    fun preferences_callerCancellationDuringBackoff_propagates() = runTest {
+        val store = FakePreferencesDataStore().apply { readFailure = IOException("locked") }
+        val dataSource = UserPreferencesDataSource(store)
+
+        val job = launch { dataSource.preferences.first() }
+        runCurrent() // first failure recorded; the loop is now in backoff delay
+        job.cancelAndJoin()
+
+        assertTrue("caller cancellation must propagate out of the retry loop", job.isCancelled)
+    }
+
+    @Test
+    fun preferences_errorFromStore_propagatesNotDegraded() = runTest {
+        val store = FakePreferencesDataStore().apply { readFailure = AssertionError("boom") }
+        val dataSource = UserPreferencesDataSource(store)
+
+        try {
+            dataSource.preferences.first()
+            fail("Expected the store Error to propagate")
+        } catch (t: AssertionError) {
+            // Expected: Errors are never retried or mapped to defaults.
+        }
+    }
+
+    @Test
+    fun preferences_downstreamCollectorException_propagatesNotRetried() = runTest {
+        // Regression: the keep-alive loop used to catch ordinary exceptions
+        // around emitAll, so a DOWNSTREAM collector exception was misread as
+        // a store failure and retried (swallowed). It must propagate, and the
+        // store must not be re-collected. withTimeout bounds the old behavior
+        // (endless retry) into a fast, discriminating failure.
+        val store = FakePreferencesDataStore()
+        val dataSource = UserPreferencesDataSource(store)
+        class DownstreamBoom : Exception("downstream collector boom")
+
+        try {
+            withTimeout(5_000) {
+                dataSource.preferences.collect { throw DownstreamBoom() }
+            }
+            fail("expected the downstream exception to propagate")
+        } catch (t: DownstreamBoom) {
+            // Expected: propagated unchanged, not swallowed or retried.
+        }
+        assertEquals(
+            "a downstream exception must not trigger store re-collection",
+            1,
+            store.dataCollections,
+        )
+    }
+
+    @Test
+    fun preferences_downstreamOperatorException_propagatesNotRetried() = runTest {
+        // Same transparency for an exception thrown by a caller-applied
+        // downstream operator (map after the data source's flow).
+        val store = FakePreferencesDataStore()
+        val dataSource = UserPreferencesDataSource(store)
+        class DownstreamBoom : Exception("downstream operator boom")
+
+        try {
+            withTimeout(5_000) {
+                dataSource.preferences.map { throw DownstreamBoom() }.collect { }
+            }
+            fail("expected the downstream exception to propagate")
+        } catch (t: DownstreamBoom) {
+            // Expected.
+        }
+        assertEquals(
+            "a downstream exception must not trigger store re-collection",
+            1,
+            store.dataCollections,
+        )
+    }
+
+    @Test
+    fun preferences_activeCollectorSeesWritesWithoutRecollection() = runTest {
+        // The fake store must be HOT like a real DataStore: updateData
+        // notifies the ACTIVE collector on the SAME collection (no failure,
+        // no re-subscription). A cold fake would never emit the second value.
+        val store = FakePreferencesDataStore()
+        val dataSource = UserPreferencesDataSource(store)
+        val emissions = mutableListOf<UserPreferences>()
+
+        val job = launch { dataSource.preferences.take(2).toList(emissions) }
+        runCurrent()
+        // First emission: the replayed current value (defaults).
+        assertEquals(listOf(UserPreferences()), emissions)
+        assertEquals(1, store.dataCollections)
+
+        assertTrue(dataSource.setThemeMode(ThemeMode.DARK) is Result.Success)
+        withTimeout(5_000) { job.join() } // a cold fake would hang here
+
+        assertEquals(2, emissions.size)
+        assertEquals(ThemeMode.DARK, emissions[1].themeMode)
+        assertEquals(
+            "one collection saw the write; the fake store is hot",
+            1,
+            store.dataCollections,
+        )
+    }
+}

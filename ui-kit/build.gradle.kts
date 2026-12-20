@@ -27,12 +27,24 @@ android {
     buildFeatures {
         compose = true
     }
+    // Robolectric spike (pass 28): host-side Compose tests need merged
+    // resources; sandbox heap raised for the instrumented android-all.
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
+    }
 }
 
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
+}
+
+// Robolectric spike (pass 28): sandbox heap for instrumented android-all.
+tasks.withType<Test>().configureEach {
+    maxHeapSize = "1536m"
 }
 
 dependencies {
@@ -58,6 +70,9 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
     implementation(libs.androidx.compose.ui.tooling.preview)
     testImplementation(libs.junit4)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.junit)
+    testImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

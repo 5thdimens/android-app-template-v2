@@ -1,5 +1,7 @@
 package com.template.uikit.component
 
+import android.os.Build
+import android.view.WindowManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +23,7 @@ import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -29,10 +32,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog as MaterialDialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.template.uikit.theme.Icons
 import com.template.uikit.theme.ShapeToken
 import com.template.uikit.theme.Theme
@@ -138,12 +143,13 @@ fun ConfirmDialog(
             dismissOnClickOutside = dismissOnClickOutside,
         ),
     ) {
+        DialogBackdropBlur()
         Surface(
             modifier = modifier.widthIn(max = Theme.spacing.dialogMaxWidth),
             color = SurfaceColor.SURFACE,
             shape = ShapeToken.EXTRA_LARGE,
             bordered = true,
-            shadowElevation = 6.dp,
+            shadowElevation = Theme.spacing.floatingShadowElevation,
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 val glyph = icon ?: variant.toIconOrNull()
@@ -343,7 +349,12 @@ private fun DialogHero(variant: DialogVariant, glyph: Icons, customIcon: Boolean
         }
         val hero = variant.heroColor()
         if (customIcon) {
-            Canvas(modifier = Modifier.size(width = 96.dp, height = 80.dp)) {
+            Canvas(
+                modifier = Modifier.size(
+                    width = Theme.spacing.dialogHeroIconWidth,
+                    height = Theme.spacing.dialogHeroIconHeight,
+                ),
+            ) {
                 // Specimen viewBox is 96x80 units; scale every coordinate by
                 // the canvas width so strokes/disc stay proportional.
                 val u = size.width / 96f
@@ -382,7 +393,7 @@ private fun DialogHero(variant: DialogVariant, glyph: Icons, customIcon: Boolean
                     icon = glyph,
                     contentDescription = null,
                     tint = IconTint.ON_PRIMARY,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(Theme.spacing.dialogHeroGlyph),
                 )
             }
         } else {
@@ -392,7 +403,10 @@ private fun DialogHero(variant: DialogVariant, glyph: Icons, customIcon: Boolean
                 androidx.compose.foundation.Image(
                     painter = androidx.compose.ui.res.painterResource(res),
                     contentDescription = null,
-                    modifier = Modifier.size(width = 96.dp, height = 80.dp),
+                    modifier = Modifier.size(
+                        width = Theme.spacing.dialogHeroIconWidth,
+                        height = Theme.spacing.dialogHeroIconHeight,
+                    ),
                 )
             }
         }
@@ -420,6 +434,7 @@ fun Dialog(
             dismissOnClickOutside = dismissOnClickOutside,
         ),
     ) {
+        DialogBackdropBlur()
         Surface(
             modifier = modifier,
             color = SurfaceColor.SURFACE_CONTAINER_HIGH,
@@ -427,6 +442,84 @@ fun Dialog(
             content = content,
         )
     }
+}
+
+private const val DIALOG_BACKDROP_DIM = 0.35f
+
+/**
+ * Matches LoadingOverlay's blurred-backdrop treatment for alert dialogs:
+ * on API 31+ enables cross-window blur behind the dialog (same 4dp radius
+ * token) with a 35% scrim; older platforms keep the translucent scrim
+ * because cross-window blur is unavailable there. Best-effort: a window
+ * that rejects blur (some OEM/emulator configurations) still shows the
+ * scrim and never crashes the dialog.
+ */
+@Composable
+private fun DialogBackdropBlur() {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val blurRadius = Theme.spacing.dialogBackdropBlur
+    DisposableEffect(view, blurRadius) {
+        val provider = (view as? DialogWindowProvider)
+            ?: (view.parent as? DialogWindowProvider)
+        val window = provider?.window
+        if (window == null) {
+            onDispose { }
+        } else {
+            val radiusPx = with(density) { blurRadius.roundToPx() }
+            val handle = applyDialogBackdrop(window, radiusPx)
+            onDispose { handle.restore() }
+        }
+    }
+}
+
+internal class DialogBackdropHandle(
+    private val window: android.view.Window,
+    private val originalDim: Float,
+    private val originalFlags: Int,
+) {
+    fun restore() {
+        try {
+            val attrs = window.attributes
+            attrs.flags = originalFlags
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                attrs.blurBehindRadius = 0
+            }
+            window.attributes = attrs
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                window.setBackgroundBlurRadius(0)
+            }
+            window.setDimAmount(originalDim)
+        } catch (_: Exception) {
+            // Dialog window already torn down.
+        }
+    }
+}
+
+/**
+ * Applies the blurred-backdrop window properties. Extracted internal so
+ * instrumentation tests can verify the window flags/radius on a real
+ * dialog window; best-effort (never throws).
+ */
+internal fun applyDialogBackdrop(
+    window: android.view.Window,
+    radiusPx: Int,
+): DialogBackdropHandle {
+    val originalDim = window.attributes.dimAmount
+    val originalFlags = window.attributes.flags
+    try {
+        window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+        window.setDimAmount(DIALOG_BACKDROP_DIM)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val attrs = window.attributes
+            attrs.blurBehindRadius = radiusPx
+            window.attributes = attrs
+            window.setBackgroundBlurRadius(radiusPx)
+        }
+    } catch (_: Exception) {
+        // Blur is best-effort; scrim + dialog remain usable.
+    }
+    return DialogBackdropHandle(window, originalDim, originalFlags)
 }
 
 /**

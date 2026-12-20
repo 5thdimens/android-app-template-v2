@@ -33,13 +33,25 @@ class SettingsViewModelTest {
         initial: UserPreferences = UserPreferences(),
         var themeResult: AppResult<Unit> = Result.Success(Unit),
         var themeIdResult: AppResult<Unit> = Result.Success(Unit),
+        var onboardingResult: AppResult<Unit> = Result.Success(Unit),
     ) : UserPreferencesPort {
         val flow = MutableStateFlow(initial)
         var recordedTheme: ThemeMode? = null
         var recordedThemeId: ThemeId? = null
         var recordedOnboarding: Boolean? = null
 
-        override val preferences: Flow<UserPreferences> = flow
+        /** When set, the NEXT [preferences] access returns a flow that throws it (once). */
+        var preferencesThrowable: Throwable? = null
+
+        override val preferences: Flow<UserPreferences>
+            get() {
+                preferencesThrowable?.let { t ->
+                    preferencesThrowable = null
+                    // Fully qualified: the `flow` property shadows the builder import.
+                    return kotlinx.coroutines.flow.flow { throw t }
+                }
+                return flow
+            }
 
         override suspend fun setThemeMode(mode: ThemeMode): AppResult<Unit> {
             recordedTheme = mode
@@ -55,8 +67,8 @@ class SettingsViewModelTest {
 
         override suspend fun setOnboardingCompleted(completed: Boolean): AppResult<Unit> {
             recordedOnboarding = completed
-            flow.value = flow.value.copy(onboardingCompleted = completed)
-            return Result.Success(Unit)
+            if (onboardingResult is Result.Success) flow.value = flow.value.copy(onboardingCompleted = completed)
+            return onboardingResult
         }
     }
 
@@ -89,6 +101,42 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun portGetterThrowsSynchronously_vmRestartLoopRecovers() = runTest(dispatcher) {
+        // A contract-violating port whose `preferences` GETTER throws
+        // synchronously (escaping the use case's flow catch entirely)
+        // must not freeze the VM collector forever: the restart loop
+        // re-subscribes with backoff and the recovered flow lands.
+        var getterCalls = 0
+        val backing = MutableStateFlow(UserPreferences(ThemeMode.DARK))
+        val port = object : UserPreferencesPort {
+            override val preferences: Flow<UserPreferences>
+                get() {
+                    getterCalls++
+                    if (getterCalls <= 2) throw IllegalStateException("getter died")
+                    return backing
+                }
+
+            override suspend fun setThemeMode(mode: ThemeMode): AppResult<Unit> =
+                Result.Success(Unit)
+
+            override suspend fun setThemeId(themeId: ThemeId): AppResult<Unit> =
+                Result.Success(Unit)
+
+            override suspend fun setOnboardingCompleted(completed: Boolean): AppResult<Unit> =
+                Result.Success(Unit)
+        }
+        val vm = SettingsViewModel(
+            observeUserPreferences = ObserveUserPreferencesUseCase(port),
+            setThemeMode = SetThemeModeUseCase(port),
+            setOnboardingCompleted = SetOnboardingCompletedUseCase(port),
+            setThemeId = SetThemeIdUseCase(port),
+        )
+        advanceUntilIdle()
+        assertEquals(ThemeMode.DARK, vm.state.value.themeMode)
+        assertTrue("getter must have been retried, calls=$getterCalls", getterCalls >= 3)
+    }
+
+    @Test
     fun themeChange_writesThroughUseCase() = runTest(dispatcher) {
         val port = FakePort()
         val vm = viewModel(port)
@@ -97,11 +145,11 @@ class SettingsViewModelTest {
         advanceUntilIdle()
         assertEquals(ThemeMode.LIGHT, port.recordedTheme)
         assertEquals(ThemeMode.LIGHT, vm.state.value.themeMode)
-        assertEquals(0, vm.state.value.saveErrorSeq)
+        assertFalse(vm.state.value.saveErrorPending)
     }
 
     @Test
-    fun themeSaveFailure_bumpsOneShotErrorSeq_andKeepsPersistedMode() = runTest(dispatcher) {
+    fun themeSaveFailure_setsOneShotError_andKeepsPersistedMode() = runTest(dispatcher) {
         val port = FakePort(themeResult = Result.Failure(
             com.template.core.foundation.error.AppError.System(
                 code = "ERR_X",
@@ -113,7 +161,7 @@ class SettingsViewModelTest {
         advanceUntilIdle()
         vm.onThemeModeChange(ThemeMode.DARK)
         advanceUntilIdle()
-        assertEquals(1, vm.state.value.saveErrorSeq)
+        assertTrue(vm.state.value.saveErrorPending)
         assertEquals(ThemeMode.SYSTEM, vm.state.value.themeMode)
     }
 
@@ -125,12 +173,19 @@ class SettingsViewModelTest {
         vm.onThemeIdChange(ThemeId.BREEZE)
         advanceUntilIdle()
         assertEquals(ThemeId.BREEZE, port.recordedThemeId)
-        assertEquals(ThemeId.BREEZE, vm.state.value.themeId)
-        assertEquals(0, vm.state.value.saveErrorSeq)
+        assertFalse(vm.state.value.saveErrorPending)
+
+        // ThemeId has a single entry, so the BREEZE write round-trips as an
+        // equal-value (conflated) StateFlow emission that proves nothing
+        // about collection. Collector liveness is proven with a
+        // distinguishable preference pushed through the same port flow.
+        port.flow.value = port.flow.value.copy(themeMode = ThemeMode.DARK)
+        advanceUntilIdle()
+        assertEquals(ThemeMode.DARK, vm.state.value.themeMode)
     }
 
     @Test
-    fun themeIdSaveFailure_bumpsOneShotErrorSeq_andKeepsPersistedId() = runTest(dispatcher) {
+    fun themeIdSaveFailure_setsOneShotError() = runTest(dispatcher) {
         val port = FakePort(themeIdResult = Result.Failure(
             com.template.core.foundation.error.AppError.System(
                 code = "ERR_X",
@@ -142,8 +197,86 @@ class SettingsViewModelTest {
         advanceUntilIdle()
         vm.onThemeIdChange(ThemeId.BREEZE)
         advanceUntilIdle()
-        assertEquals(1, vm.state.value.saveErrorSeq)
-        assertEquals(ThemeId.BREEZE, vm.state.value.themeId)
+        assertEquals(ThemeId.BREEZE, port.recordedThemeId)
+        assertTrue(vm.state.value.saveErrorPending)
+        // "The persisted themeId is unchanged in state" is intentionally not
+        // asserted: with a single ThemeId entry the failed write is
+        // indistinguishable from the default. Failed-write non-application
+        // is proven with a distinguishable preference in
+        // onboardingSaveFailure_failedWriteIsNotApplied.
+    }
+
+    @Test
+    fun onboardingSaveFailure_failedWriteIsNotApplied() = runTest(dispatcher) {
+        val port = FakePort(
+            initial = UserPreferences(onboardingCompleted = true),
+            onboardingResult = Result.Failure(
+                com.template.core.foundation.error.AppError.System(
+                    code = "ERR_X",
+                    message = "x",
+                    subsystem = com.template.core.foundation.error.AppError.Subsystem.PERSISTENCE,
+                ),
+            ),
+        )
+        val vm = viewModel(port)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.onboardingCompleted)
+
+        vm.onRestartOnboarding() // requests false; the write fails
+        advanceUntilIdle()
+
+        assertEquals(false, port.recordedOnboarding) // write attempted
+        assertTrue(port.flow.value.onboardingCompleted) // port did not apply it
+        // VM state keeps the persisted value — no optimistic application.
+        assertTrue(vm.state.value.onboardingCompleted)
+        assertTrue(vm.state.value.saveErrorPending)
+    }
+
+    @Test
+    fun saveErrorPending_consumeAllowsLaterErrors() = runTest(dispatcher) {
+        val port = FakePort(themeResult = Result.Failure(
+            com.template.core.foundation.error.AppError.System(
+                code = "ERR_X",
+                message = "x",
+                subsystem = com.template.core.foundation.error.AppError.Subsystem.PERSISTENCE,
+            ),
+        ))
+        val vm = viewModel(port)
+        advanceUntilIdle()
+
+        vm.onThemeModeChange(ThemeMode.DARK)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.saveErrorPending)
+
+        // The screen consumes the one-shot signal after showing it...
+        vm.onSaveErrorShown()
+        assertFalse(vm.state.value.saveErrorPending)
+
+        // ...and a later failure raises it again. Consumption lives in the
+        // VM, so no restored high-water mark (the old rememberSaveable
+        // shownSeq) can suppress errors after a process death.
+        vm.onThemeModeChange(ThemeMode.LIGHT)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.saveErrorPending)
+    }
+
+    @Test
+    fun prefsObservation_throwThenEmit_degradesToDefaultsThenRecovers() = runTest(dispatcher) {
+        val port = FakePort(UserPreferences(ThemeMode.DARK, onboardingCompleted = true)).apply {
+            preferencesThrowable = java.io.IOException("disk gone")
+        }
+        val vm = viewModel(port)
+
+        // First collection throws: the use case degrades to defaults...
+        dispatcher.scheduler.runCurrent()
+        assertEquals(ThemeMode.SYSTEM, vm.state.value.themeMode)
+        assertFalse(vm.state.value.onboardingCompleted)
+
+        // ...then restarts with backoff and the later emission recovers
+        // state without recreating the ViewModel.
+        advanceUntilIdle()
+        assertEquals(ThemeMode.DARK, vm.state.value.themeMode)
+        assertTrue(vm.state.value.onboardingCompleted)
     }
 
     @Test

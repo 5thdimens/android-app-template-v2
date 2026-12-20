@@ -2433,3 +2433,525 @@ asserts zero outline-coloured pixels along the dropzone top edge
 device: `fields-extended-c-light` capture shows no dashed outline
 on empty/attached `ImageField` or `FileField`; parity suite 15/15
 and `FormInputsTest` 21/21 pass; `:ui-kit:lintDebug` passes.
+
+## Twenty-fourth-pass audit — Dec 20, 2026 (API 36/37 hardening + ANR/lag pass)
+
+Scope: all non-demo modules (`:core:*`, `:domain`, `:data`, `:ui-kit`,
+`:feature:media`, `:feature:settings`, `:app`); `:feature:fieldsync` source
+was not touched. Existing uncommitted hardening from the previous pass was
+kept and re-verified on light API 36 (Android 16) and API 37 (Android 17)
+emulators.
+
+### Findings fixed
+
+1. **Network default-handover race** (`:core:network`): default-network
+   callbacks can overlap during Wi-Fi↔cellular handover, and
+   `ConnectivityManager.activeNetwork` can lag behind the callback stream.
+   The port now tracks the callback's current default network
+   (`NetworkCallbackTracker`), ignores stale capabilities/`onLost` for the
+   previous network, ignores stale capabilities of a just-lost network when
+   reading the fallback snapshot, and reads the initial seed off the
+   collector thread. JVM transition tests added.
+2. **Future-dated location fixes could silence updates** (`:core:location`):
+   a provider clock far ahead of wall time set the stream's high-water mark
+   in the future, dropping every truthful subsequent fix (and a future-dated
+   seed was treated as fresh via `coerceAtLeast(0)`). Future fixes beyond a
+   5 s tolerance are now dropped/logged, accepted timestamps are clamped to
+   `now` for the high-water mark, and the seed requires non-negative age.
+   Unit test added.
+3. **Location binder work on caller/main threads** (`:core:location`):
+   `isEnabled()`, preflight, provider eligibility, initial update
+   registration, and one-shot provider requests now run on the injected IO
+   dispatcher; callbacks still arrive on the main looper.
+4. **Telemetry rotation failure could grow the active log unbounded**
+   (`:core:telemetry`): if destination delete/rename failed, `rotate()`
+   reset the byte counter while leaving the active file in place. Rotation
+   now deletes the source on failure so the cap still holds; regression test
+   with an obstructed destination added.
+5. **Launcher exception hardening** (`:feature:media`): picker and camera
+   permission launches now contain any `Exception` (missing handler/headless
+   device/already active), not just `IllegalStateException`, surfacing the
+   existing generic snackbar instead of crashing.
+6. **Grid scroll lag reduction** (`:feature:media`): the date-time
+   formatter is created once per grid composition instead of once per
+   visible thumbnail cell/recomposition.
+
+### ANR / main-thread audit
+
+All file IO, image decode/validation, Room/DataStore work, HTTP/upload
+streaming, telemetry file writes, and location/network binder snapshots
+remain off the main thread. App launch was exercised on the minified
+release APK; `dumpsys activity lastanr` reports no ANR since boot and no
+`FATAL EXCEPTION`/`ANR in` lines were logged. Cold start on the software
+emulator was 1.1 s.
+
+### Verification (API 36 + API 37, XML-counted)
+
+- **JVM**: `testDebugUnitTest :domain:test :core:foundation:test` —
+  241 tests, 0 failures/errors (includes 5 existing fieldsync demo tests).
+  New: `NetworkCallbackTrackerTest` (3), future-fix tests in
+  `LocationRaceTest`, rotation-failure test in `TelemetryTest`.
+- **Architecture gates**: `verifyModuleDag`, `verifyUiKitOnly`,
+  `verifyDesignTokens` — OK.
+- **Lint**: `lintDebug` — BUILD SUCCESSFUL with `abortOnError = true`
+  (temporary 512 MB metaspace override for the constrained host).
+- **Release**: `:app:assembleRelease` — BUILD SUCCESSFUL (R8 + shrinking +
+  lintVital), `app-release-unsigned.apk` 8,349,209 bytes. A debug-key-signed
+  copy passed `apksigner verify`, `zipalign -c -P 16` (16 KB page alignment),
+  installed and cold-launched on API 37, and exited cleanly on Back.
+- **API 36 (`light_api36`, Android 16)**: all connected suites green —
+  core 68 tests (camera 2, clipboard 5, files 21, location 7, network 4,
+  permissions 2, persistence 10, remote 10, telemetry 7), data 13,
+  feature:media 1, feature:settings 4, ui-kit 137, app 12
+  (`NotificationHostTest` + `MediaJourneyE2ETest`) = 235 tests, 0 failures.
+- **API 37 (`light_api37`, Android 17)**: same 235 tests green, then a
+  second full connected pass of all suites green again (0 failures/errors).
+  Additional edge runs: `:core:network` with airplane mode / no default
+  network (offline branch) passed; `:core:location` with the master location
+  switch off (provider-off branch) passed.
+- **API 37 emulator note**: the `android-37.0` google_apis x86_64 image
+  currently hits the upstream emulator gralloc assertion
+  (`hasReadColorBufferDma` in SurfaceFlinger `RegionSampling` /
+  `TaskSnapshotPersister`). The verification used the documented workaround
+  `-gpu swangle_indirect`, `adb shell setprop debug.sf.luma_sampling 0`, and
+  SystemUI disabled; SurfaceFlinger/system_server PIDs stayed stable with 0
+  crash-signature aborts across both passes. This is an emulator-image
+  issue, not an app crash.
+
+## Twenty-fifth-pass audit — Dec 20, 2026 (core hardening + ui-kit component audit + dialog blur)
+
+Scope: all non-demo modules; `:feature:fieldsync` source untouched.
+
+### Findings fixed
+
+1. **PII scrubber Authorization headers** (`:core:telemetry`): masked the
+   whole `Authorization` / `Proxy-Authorization` value to end-of-line before
+   flattening newlines, so Basic/Digest/Negotiate credentials no longer leak
+   behind the scheme word; standalone Bearer tokens still masked.
+2. **Rotating log size cap** (`:core:telemetry`): rotation now verifies the
+   active file is removed/truncated, truncates when delete/rename fails
+   (including `maxFiles == 1`), drops entries when no room can be made, and
+   bounds oversized single entries by UTF-8 code points.
+3. **File-store cleanup on cancellation/failure** (`:core:files`):
+   `saveImageStreamTo` / `saveStreamToTemp` use explicit ownership and delete
+   the temp file on cancellation at every post-copy check; `promoteTempBlob`
+   deletes the promoted `blob_*` file on cancellation or hashing failure
+   (previously orphaned permanently because blob files are exempt from the
+   media orphan sweep).
+4. **Location edge cases** (`:core:location`): `lastKnownFix` sanitizes every
+   candidate before timestamp comparison so a malformed newest fix cannot
+   mask an older valid one; update-stream provider eligibility runs on IO;
+   legacy one-shot cancellation cannot leak a listener registered after
+   cleanup; permission revocation between preflight and fetch surfaces the
+   typed permission error; `current()` contains unexpected exceptions.
+5. **Remote hardening** (`:core:remote` / `:data`): endpoint sanitization
+   rejects raw control characters from malformed URLs; concurrent 401
+   refresh failures are coalesced for a short burst window; invalid 2xx
+   upload DTO fields map to `ERR_NETWORK_SERIALIZATION` instead of
+   `ERR_NETWORK_REQUEST`.
+6. **Notification dialog identity** (`:core:notifications`): dialog action ids
+   must be unique; `confirmDialog` normalizes extra actions to neutral roles
+   so they cannot hijack the primary/dismiss slots.
+7. **Permission port close race** (`:core:permissions`): post-close checks
+   prevent in-flight checks from publishing/clearing state after `close()`.
+8. **Camera persisted config seeding** (`:feature:media`): the ViewModel seeds
+   the controller's desired slot from persisted prefs before preview attach,
+   preventing a brief default lens/flash bind.
+9. **Media picker availability query** (`:feature:media`): Photo Picker
+   availability is resolved on IO with a safe `GetContent` fallback instead
+   of a main-thread composition query.
+10. **Status-bar theme context unwrap** (`:app`): `MainActivity` unwraps
+    `ContextWrapper` to the host `Activity` for forced light/dark bar icons.
+11. **UI-kit edge fixes**: `TimeField` no longer crashes on invalid
+    hour/minute (`LocalTime.of`), clamps picker seeds and shows placeholder;
+    `ColorField` rejects signed/non-hex strings; `ZoomableImage` clamps pan
+    to scaled bounds and resets offset on double-tap; `Avatar` with
+    `contentDescription` no longer exposes duplicate initials semantics;
+    `OtpField` distributes multi-digit paste/autofill across boxes instead of
+    keeping only the last digit.
+    `RemoteFileRepository.download` also closes the response body if
+    obtaining its byte stream throws.
+12. **Alert dialog blurred backdrop** (`:ui-kit`): `ConfirmDialog` and
+    generic `Dialog` now apply a LoadingOverlay-matching 4dp cross-window
+    blur on API 31+ (`FLAG_BLUR_BEHIND` + `setBackgroundBlurRadius` +
+    `blurBehindRadius`) with a 35% scrim; older platforms keep the scrim
+    fallback. Restores window flags on dispose.
+
+### UI-kit component audit coverage
+
+Added `ComponentAuditTest` (8 device tests: invalid/valid TimeField, Avatar
+semantics, disabled-while-expanded SearchBar collapse/`onActiveChange`,
+vetoed SwipeToDismiss, inverted RangeSlider, OTP multi-digit distribution,
+concurrent SnackbarHostState serialization + severity pinning),
+`DialogBackdropTest` (real dialog window blur flag/radius/restore), and
+`ComponentLogicTest` (JVM: hex parsing, zoom pan clamp). Updated
+`PatternComponentsTest` for the corrected Avatar semantics. Existing 137
+connected + theme/parity suites retained; total ui-kit connected = 156 tests.
+
+### Verification
+
+- **JVM**: `testDebugUnitTest :domain:test :core:foundation:test` — 373 tests,
+  0 failures/errors (includes 5 existing fieldsync tests; new tests in
+  telemetry, remote, location, notifications, data, ui-kit).
+- **Gates**: `verifyModuleDag`, `verifyUiKitOnly`, `verifyDesignTokens` — OK.
+- **Lint**: `lintDebug` — BUILD SUCCESSFUL with `abortOnError = true`.
+- **Release**: `:app:assembleRelease` — BUILD SUCCESSFUL (R8/shrinking/
+  lintVital), `app-release-unsigned.apk` 8,366,733 bytes; debug-key-signed
+  copy passed `apksigner verify`, `zipalign -c -P 16`, installed on API 37,
+  cold-launched in 1,250 ms and exited cleanly on Back; no fatal/ANR.
+- **API 36 (`light_api36`, Android 16)**: all connected suites green —
+  core 88 (camera 4, clipboard 7, files 33, location 8, network 6,
+  permissions 2, persistence 10, remote 10, telemetry 8), data 14,
+  feature:media 2, feature:settings 4, ui-kit 156, app 12 = 276 tests,
+  0 failures/errors.
+- **API 37 (`light_api37`, Android 17)**: same 276 connected tests green,
+  0 failures/errors; additional edge runs passed: `:core:network` with
+  airplane mode / no default network, `:core:location` with master location
+  switch off. `dumpsys activity lastanr` reported no ANR, zero fatal
+  exceptions, zero `hasReadColorBufferDma` crash-signature aborts.
+- **API 37 emulator note**: same documented workaround (`-gpu
+  swangle_indirect`, `debug.sf.luma_sampling=0`, SystemUI disabled) and
+  stable SurfaceFlinger/system_server PIDs.
+
+## Twenty-sixth-pass audit — Dec 20, 2026 (deep re-audit: crash-proofing, token model, targetSdk 37, release/CI hardening)
+
+Scope: all non-demo modules; `:feature:fieldsync` source untouched
+(maintainer decision). Three independent read-only audit angles
+(core/domain/data, `:ui-kit` coverage, `:app`/release/ANR) preceded the
+fixes; every fix landed test-first or with a regression test.
+
+### Confirmed defects fixed
+
+**Core/domain/data**
+1. **Network retry loop** (`ObserveNetworkUseCase`/`AndroidNetworkPort`):
+   the seed snapshot reset the retry budget on every resubscribe, so
+   persistent registration failure looped forever. The port now registers
+   before seeding (exceptional close with no seed), and the use case
+   resets its budget only when the emitted state *changes*.
+2. **Auth interceptors unbounded** (`:core:remote`): snapshot/token reads
+   and the single-flight refresh are timeout-bounded (5s/15s, injectable
+   for tests); a wedged token port surfaces the 401/offline instead of
+   pinning OkHttp dispatcher threads. Lowercase `bearer` is refreshed too.
+3. **Authorization model rebuilt** (generate-on-401): `accessToken()` is a
+   pure local read (new `SessionTokenStore` port → DataStore-backed
+   `SessionTokenDataSource` in `:core:persistence`, cached after a bounded
+   load, writes cache only after durable edit). Generation happens only
+   in `RefreshingAccessTokenPort.refreshAccessToken` (`:data`, called by
+   the authenticator solely after a 401): it exchanges the stored refresh
+   token via a new `TemplateAuthApi` bound to a no-authenticator client,
+   **persists the generated token locally**, and only then returns it —
+   every later request applies the stored bearer via `AuthInterceptor`.
+   Refresh-401 clears the local session; persistence failure returns null
+   instead of handing out an unstored token.
+4. **PII scrubber shapes** (`PiiScrubber`): `access_token=…`, JSON
+   `"password":"…"`, `session=`/`Cookie:` pairs now masked; `tokenCount:`
+   diagnostics survive.
+5. **Clipboard contract drift**: foundation KDoc now states direct-text
+   only semantics the implementation always had.
+6. **Notification API contract**: duplicate dialog-action ids supplied
+   through the center (`showDialog`/`confirmDialog`/`dialog`) now log and
+   drop with the default result instead of throwing into caller
+   coroutines; suspend APIs always complete again.
+7. **Error-body memory bound**: new `ErrorBodyCapInterceptor` caps
+   non-2xx bodies at 8 KiB before Retrofit buffers them (hostile 4xx
+   bodies can no longer OOM the process pre-mapping).
+8. **Dangling-row reconcile under clock jumps** (`:data`): existence is
+   now confirmed via a new age-free `FileStorePort.exists` (canonical,
+   media-confined in `AppFileStore`) instead of mtime inference alone.
+
+**`:ui-kit` crash-proofing + behaviour** (each with device regression
+tests in new `AuditFixesAndGapsTest`, 33 tests)
+9. `TextField`/`TextAreaField` clamp line counts (`1 ≤ min ≤ max`).
+10. `Slider`/`RangeSlider` sanitize inverted/degenerate `valueRange`
+    and negative `steps`.
+11. `rememberTimePickerState` + setters clamp hour/minute.
+12. `ZoomableImage` sanitizes `maxScale < 1`/NaN (+ double-tap scale).
+13. `SearchBar`: a parent rejecting expansion now gets the bar forced
+    back (frame resync + focus clear so focus-driven re-expansion
+    cannot undo it). `SearchField` clear hides when `readOnly` (stays
+    visible-but-disabled when merely disabled, per pass 14) and routes
+    through the synced text state so rejecting parents resync (same fix
+    at `TextField`/`TextAreaField` clear sites).
+14. `OtpField` paste-over-occupied-box distributes the whole paste.
+15. Negative counts clamped (`AvatarStack`, `RatingBar`, `SkeletonList`,
+    `CarouselDots`); progress values sanitized (NaN → indeterminate,
+    else clamped 0..1) in all four progress wrappers.
+16. `PermissionRationaleDialog` forwards dismiss-on-back/outside flags;
+    custom `FilterChip` branch wraps its pill in a 48dp touch target;
+    `LoadMoreFooter.Loading` no longer double-announces its label;
+    `NavigationRail` honours `selectedIcon`; LARGE top-bar title is
+    weighted/ellipsized; `FileField` blank name shows the empty title;
+    `NumericStepper` steps from the clamped value; `DateField`/`TimeField`
+    clear glyphs hide while disabled.
+17. Perf: `SkeletonBox` reads the shimmer sweep in the draw phase
+    (`drawBehind`) instead of recomposing per box per frame.
+
+**App/media/settings**
+18. `MainActivity.onCaptured` only pushes detail when the camera pop
+    actually happened (guarded like every other navigation).
+19. `SettingsViewModel` collector restart loop (a synchronously throwing
+    port getter can no longer freeze the screen); `SettingsScreen`
+    derives mode/theme indices from `entries`, not ordinals.
+20. `MediaJourneyE2ETest` harness: grants CAMERA in `@Before` (AGP
+    reinstalls wipe manual grants), drains any previous test's leftover
+    snackbar from the process-lifetime `NotificationCenter` queue (it
+    rendered over Capture and swallowed the tap in-suite), waits for
+    the async empty state, and allows 60s for emulator capture.
+
+### `:ui-kit` E2E completion
+
+`AuditFixesAndGapsTest` (33) adds first direct interaction tests for:
+`ModalBottomSheet` show/hide, `Scaffold` SMALL/CENTER_ALIGNED/MEDIUM/
+LARGE (back action, long-title ellipsization with visible actions),
+`TopAppBar` variants, `AppearanceSection` selection, `FormField`,
+`SkeletonList`, direct `DatePicker` + `DatePickerDialog` confirm,
+`TimePickerDialog` clamping, real `RangeSlider` seek (the old test only
+asserted display), `Tabs` SECONDARY, MODAL `NavigationDrawer` open,
+`PagerState.scrollToPage`, rail `selectedIcon`, `MaxWidthContainer`,
+invalid progress values, and `ExpandableText` expansion surviving
+saved-state restoration. Suite total 156 → **189**.
+
+### Production/release hardening
+
+- **`targetSdk` 36 → 37** (compileSdk 37.1 unchanged); versionCode now
+  derives from `GITHUB_RUN_NUMBER`, versionName overridable via env.
+- **Signing pipeline fixed**: release signing is applied only with
+  complete credentials; `:app:verifyReleaseSigning` (now
+  configuration-cache-safe) also fails release builds whose API URL is
+  the `example.invalid` placeholder or non-https. CI tag jobs stage the
+  keystore from `TEMPLATE_KEYSTORE_B64` and pass all secrets.
+- **CI**: `permissions: contents: read`; new `connected` job runs the
+  instrumented suites on an API 36 emulator (KVM enabled, reports
+  uploaded on failure).
+- **Dependency locking**: `lockAllConfigurations()` in every module
+  (19 lockfiles committed in-tree); regenerate with
+  `./gradlew dependencies --write-locks` after catalog changes.
+- Architecture gates wired into every module's `check`.
+- Debug-only StrictMode (disk/network-on-main penaltyLog) in
+  `TemplateApplication`; one explicit Coil `ImageLoader` (sized
+  memory/disk caches) installed at process start instead of the
+  implicit singleton on first image.
+
+### Verification (forced, XML-counted)
+
+- **JVM**: `cleanTest*` + `--no-build-cache` — **393/393** (373 baseline
+  + 20 new: domain network-retry, telemetry scrubber shapes,
+  notifications center-API drop, remote wedged-refresh/lowercase-bearer/
+  error-body cap, data token-refresh lifecycle ×8, persistence token
+  store ×5, settings VM restart).
+- **Gates/lint**: `verifyModuleDag`/`verifyUiKitOnly`/
+  `verifyDesignTokens` OK; `lintDebug` clean (two detector crashes
+  under host memory pressure with the emulator running; green on
+  retry with a temporary 512 MB metaspace daemon, locks enforced).
+- **API 37 connected** (`light_api37`, targetSdk 37): core 88+data 14+
+  media 2+settings 4+ui-kit **189**+app 13 = **310/310** (FieldSync
+  journey green with the emulator set to 24h — its `14:32` expectation
+  is locale-dependent demo code, untouched per scope).
+- **API 36 connected spot-check**: ui-kit 189/189, network/location/
+  permissions green, app Media+Notification green; the demo FieldSync
+  journey timed out at its sign-in step (the recorded Samsung-overlay
+  flake class) on this AVD. `dumpsys activity lastanr` clean on both.
+- **Release**: signed (throwaway test key) `assembleRelease` —
+  `apksigner` verified, `zipalign -c -P 16` OK, installed and
+  cold-launched (633 ms) on API 37, sign-in renders, no fatal/ANR.
+  `verifyReleaseSigning` proven red without credentials/URL and green
+  with them.
+- Deferred (unchanged): corrupt-DB index rebuild (accept-or-fix still
+  open), HEIC API 26–27, live backend + pinning (seams ready: token
+  store/refresh landed this pass; pins still empty until a real API URL
+  exists), `:feature:fieldsync` demo (entry point + its journey's
+  locale assumption), second shipped brand theme.
+
+## Twenty-seventh-pass audit — Dec 20, 2026 (independent review fixes)
+
+Three-angle read-only review of the full uncommitted tree (core/token,
+`:ui-kit`, app/build/CI) followed by fixes, all defects below verified
+by reading code before patching:
+
+- **P1 CI release env scoping**: tag workflow now exports all signing
+  secrets + API URL via `$GITHUB_ENV` in the staging step (step-scoped
+  `env:` previously left `assembleRelease` unsigned on the placeholder
+  URL while verify passed); empty `TEMPLATE_KEYSTORE_B64` now hard-fails
+  staging instead of staging a 0-byte keystore.
+- **Release gate wiring**: `assembleRelease` depends on
+  `verifyReleaseSigning` whenever credentials are configured (local
+  `key.properties` or CI secrets); URL check is case-insensitive;
+  build-type signing guard now requires `storeFile.isFile`.
+- **`SessionTokenDataSource`**: all cache mutations serialized under
+  `loadMutex` (load/save/clear can no longer clobber each other);
+  `clearTokens` only clears the cache after a durable edit; failed or
+  timed-out writes invalidate the cache (`loaded=false`) so the next
+  read reloads from disk instead of trusting a diverged cache.
+- **`ErrorBodyCapInterceptor`**: closes the delegate at the cap (no
+  stranded pool connections) and reports unknown length (-1) instead of
+  a lying 8192. Refresh bound raised 15s → 45s to sit above the client's
+  connect+read timeouts.
+- **`SearchBar` sync**: collector is `enabled`-aware (disabled bars can
+  no longer re-expand), tolerates sibling-animation cancellation,
+  decides from current state after an adoption grace window.
+- **Line clamps completed**: placeholder `Text` (`maxLines=0` crash) and
+  `OutlinedTextField` forwarding now clamp like the filled field.
+- **`OtpBox` rewritten selection-aware**: forwards only inserted digits
+  computed from pre/post-edit (text, selection) pairs — cursor-side
+  typing and paste-insert distribute correctly (old whole-text heuristic
+  corrupted both); external digit syncs are guarded from re-forwarding.
+  Regression test updated to insert-at-cursor semantics.
+- **Smaller guards**: Slider/RangeSlider NaN *values* sanitized;
+  ZoomableImage reconciles stale zoom on cap change + NaN guards (pan
+  bound is box-relative under Fit — KDoc corrected, drawn-size clamp
+  needs image metrics the component doesn't have);
+  custom `FilterChip` enforces 48dp in both dimensions;
+  `PiiScrubber` masks JSON-shaped Authorization headers, single-segment
+  dotted paths, space-tailed paths, and `(555)123-4567` phones;
+  `LogSink` truncated lines keep their trailing newline;
+  `MediaRepositoryImpl` re-checks row existence under `NonCancellable`
+  after cancelled deletes (no dangling rows) and guards the sweep
+  `exists()` call; network seed snapshot goes through the generation
+  gate; `MainActivity.onCaptured` compares full route equality.
+- **Test quality**: LoadMore test now asserts no duplicate
+  contentDescription; SearchBar test uses the expansion *report* as its
+  positive control (content observation raced the test clock);
+  permission-dialog test dispatches real back (host `BackHandler`
+  receives it, dialog survives, Cancel still works); exact 23/59 clamp,
+  distinct rail glyphs, tagged DatePicker, shimmer-enabled skeleton.
+
+Verification: affected JVM suites green (persistence, remote, telemetry,
+data, domain); gates + lint clean; **API 36 connected: `:ui-kit`
+190/190**, persistence/remote/data/network/telemetry green, `:app`
+12/13 (only the excluded demo journey's sign-in-step timeout flake);
+`assembleRelease` with the repo keystore passes the gate with a real
+URL env and fails without one (both proven); signed APK fingerprint
+unchanged (`b3ab4c42…`, in-repo `release-keystore.jks`, gitignored).
+API 37 emulator died twice under test rendering (ColorBuffer graphics
+failures) — that AVD was green earlier today; re-run before release.
+
+## Twenty-eighth-pass audit — Dec 20, 2026 (Robolectric migration)
+
+Feasibility research first (Robolectric 4.18.1 supports API 24–37,
+built with AGP 9.5.0 — no SDK/AGP blocker; SDK 37 runtime needs
+Java 21), then a spike-gated hybrid migration: host-side Robolectric
+for every suite whose assertions survive shadow fidelity, instrumented
+kept only where real-framework behaviour *is* the assertion.
+
+- **Spike (gate passed)**: `AuditFixesAndGapsTest` (34), `MediaDaoTest`
+  (6), `AppFileStoreTest` (33) ported as copies — all green with zero
+  assertion changes; 114 tests across the 3 modules in ~14s warm vs
+  2m36s for the 190-test emulator run; 3/3 forced reruns green.
+- **Migrated (250 tests)**: `:ui-kit` semantics suites (135, incl.
+  spike), persistence Room/DataStore, files, clipboard, permissions,
+  telemetry, remote + data remote/media (MockWebServer + Room),
+  location (shadow `UiAutomation` grants + `ShadowLocationManager`
+  master-switch/provider toggles replacing shell `settings put`),
+  network, settings/media screens, rotation, `:app`
+  `NotificationHostTest`. androidTest originals deleted per suite only
+  after the Robolectric copy was green. Pure-JVM suites (393) untouched
+  and runner-less.
+- **Harness adaptations (no assertion weakened)**: `@GraphicsMode(NATIVE)`
+  where the real Bitmap codec is under test (LEGACY shadows fake
+  compress/decode — truncated/non-image inputs were wrongly accepted);
+  `NotificationHostTest` uses plain `Application` (TemplateApplication's
+  Koin start is not re-entrant across Robolectric's shared sandbox),
+  `createAndroidComposeRule`, dispatcher-based back press, and an
+  explicit main-looper drain for the lifecycle-gated toast test;
+  `FormInputsTest` time-picker confirm invokes the button's published
+  `OnClick` action (LEGACY graphics leaves dialog-node bounds at 0x0,
+  so touch-at-centre clicks miss); rotation-suite fakes renamed to
+  avoid same-package redeclaration with `MediaViewModelsTest`.
+- **Deadlock found & fixed**: `AndroidPermissionPortTest` hung for
+  20 minutes in the full run — Robolectric executes tests on the main
+  thread, so its `runBlocking` parked the thread its own
+  `withContext(Main)` hop needed (thread dump: main thread in
+  `runBlocking.joinBlocking`, test worker awaiting the sandbox future).
+  Fixed by injecting `Dispatchers.Unconfined` via the port's existing
+  `DispatcherProvider` parameter (test thread already is the main
+  thread; same confinement, no paused-looper hop). Suite: 2.3s.
+  Lesson: `runBlocking` + Main-hop under Robolectric is a hang lottery
+  — check other ported suites before adding more.
+- **Kept instrumented (Tier C, 66 tests)**: `BreezeVisualParityTest`
+  (15, UiDevice screenshots + exact pixel parity), pixel-assert suites
+  (`CatalogCoverageTest`, `PatternComponentsTest` luminance,
+  `BreezeDesignSystemE2ETest` swatches, 40), `AndroidCameraControllerTest`
+  (4, real CameraX capture — shadows never produce a JPEG), `:app`
+  journeys (2, UiAutomation grants + CameraX + full Koin launch),
+  FieldSync demo suites (5, excluded module). CI connected job trimmed
+  to `:ui-kit` + `:app`; JDK 17 → 21 in both jobs; `~/.m2` Robolectric
+  cache added to CI (android-all downloads at test time sit outside
+  Gradle resolution/lockfiles — accepted, version pinned in catalog).
+- **Build**: `org.robolectric:robolectric:4.18.1` in the catalog;
+  `isIncludeAndroidResources` + 1536m test heap in migrated modules;
+  lockfiles regenerated for every touched module. No production source
+  changed this pass.
+
+Verification: **JVM 643/643** (393 original + 250 migrated, forced
+`--no-build-cache`, counted from XMLs; `:core:foundation:test` run
+explicitly); gates + lint clean; Tier C compiles; **API 36 connected:
+`:ui-kit` 55/55, `:core:camera` 4/4, `:app` MediaJourney green** —
+sole failure is the excluded FieldSync demo journey's live-search
+wait timeout under host load (pre-existing flake class, module
+untouched). Deferred unchanged: corrupt-DB policy, live backend/pins,
+demo exile, API 37 full re-run before release.
+
+## Twenty-ninth-pass audit — Dec 20, 2026 (migration completion + dependency cleanup)
+
+Remaining instrumented suites migrated under Robolectric except the
+decided residue (kept instrumented: UiDevice dialog screenshots,
+`:app` journeys; FieldSync demo excluded by decision):
+
+- **Pixel suites (40)**: `BreezeDesignSystemE2ETest` (4),
+  `CatalogCoverageTest` (25), `PatternComponentsTest` (11) now run
+  host-side. `captureToImage()` (structurally dead host-side — no
+  frame loop) replaced by `PixelCaptureTestSupport`
+  (`ui-kit/src/test/.../component/`): synchronous `View.draw()` of the
+  host AndroidComposeView (matched by class name — the type is
+  internal) cropped to node bounds, under `@GraphicsMode(NATIVE)`.
+  Exact-color swatch asserts (tolerance ≤3) pass unchanged; spike
+  needed `@Config(qualifiers = "w800dp-h1200dp")` because the default
+  320x470dp window clipped the specimen column (`btn-danger` sampled
+  outside the bitmap). Class-wide NATIVE made Catalog's heavy
+  `DateRangePickerDialog` test crawl in software rasterization
+  (thread dump: main thread in `HardwareRenderer.nSyncAndDrawFrame`
+  inside `setContent`, RenderThread burning equal CPU) — NATIVE is now
+  scoped to the single pixel-asserting test method there; the rich
+  tooltip action uses semantics `OnClick` (popup bounds are 0x0 in
+  LEGACY graphics, touch clicks miss).
+- **`BreezeVisualParityTest` split (8 migrated / 7 kept)**: fields,
+  snackbars, extended specimens host-side (same capture recipe);
+  the 7 `dialogParity*` tests stay instrumented in the androidTest
+  file (UiDevice full-screen screenshots have no host equivalent —
+  `androidx.test.uiautomator` dependency retained for them alone).
+- **CameraX spike surprise**: all 4 `AndroidCameraControllerTest`
+  tests are never-attached state-machine tests (their own docs:
+  "no camera needed") — no binding/capture assertion existed.
+  Migrated whole-file to Robolectric, green first try (incl.
+  `PreviewView` construction via `runOnMainSync`). `:core:camera`
+  instrumented set is now empty.
+- **Dangling dependencies removed**: 13 modules with empty
+  `androidTest` source sets (`data`, `feature/settings`,
+  `feature/media`, `core/camera/clipboard/files/location/network/
+  notifications/permissions/persistence/remote/telemetry`) lost their
+  `androidTestImplementation` lines (runner, ext-junit,
+  coroutines-test, MockWebServer, `project(":core:files")` in
+  `:data`), `testInstrumentationRunner`, empty `androidTest` trees
+  (incl. orphaned network-security res in `:data`/`:core:remote`),
+  and `feature/settings`/`feature/media` lost the now-useless
+  `ui-test-manifest` debug dep. Lockfiles regenerated per module via
+  `assembleDebugAndroidTest --write-locks` (test runs alone don't
+  resolve androidTest configurations — stale lock state broke lint's
+  model until regenerated). CI connected job unchanged (already
+  `:ui-kit` + `:app` since pass 28 — both still have residue).
+  No production source changed.
+
+Verification: **JVM 695/695** (643 + 52 migrated this pass, forced,
+XML-counted); gates + lint clean; **API 36 connected: dialog parity
+7/7, MediaJourney green** — sole failure again the excluded
+FieldSync demo journey's search-wait timeout under host load
+(module untouched; same pre-existing flake as passes 27–28).
+Instrumented residue: 7 dialog-parity + 2 journeys + 5 demo = 14
+tests in 3 modules' `androidTest` source sets. A follow-up overlap
+audit confirmed zero duplicated tests across source sets (647
+JVM-side vs 14 device-side `(class, method)` pairs, 0 intersection);
+all migrated androidTest originals (33 files) were already deleted —
+the only same-name class, `BreezeVisualParityTest`, was the disjoint
+split, renamed device-side to `BreezeDialogParityDeviceTest` so
+JVM/device reports cannot be misread as a test running twice
+(re-verified: 8 JVM + 7 device green post-rename).
