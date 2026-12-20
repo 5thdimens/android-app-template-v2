@@ -3392,3 +3392,27 @@ MainActivity first-frame read) + `:ui-kit` dialog parity 7/7,
 XML-counted. Standing test policy
 reaffirmed mid-pass: Robolectric default / UiAutomation device
 harness / plain JUnit only for framework-free logic.
+
+## Thirty-ninth-pass audit — Dec 20, 2026 (snackbar queue bound + API 37 residue)
+
+- **SnackbarHostState pending queue bounded** (the pass-38 accepted
+  item, now closed): at most `MAX_PENDING_SHOWS = 32` concurrent
+  `show()` calls (showing + waiting, mirroring
+  `:core:notifications`' `MAX_SNACKBARS`); overflow returns
+  `DISMISSED` immediately without suspending, admitted calls keep
+  FIFO order, and cancelled waiters release their slot. Regression
+  test launches a blocker + 31 waiters + 1 overflow and asserts the
+  overflow is the first (only) completion. Production driver shows
+  one item at a time, so behavior there is unchanged.
+- **API 37 residue**: fresh `light_api37` boot — `:app` journeys
+  2/2 + `:ui-kit` dialog parity 7/7 (9 total, XML-counted) against
+  the pass-38/39 code. Emulator protocol note (user preference,
+  standing): boot headless (`-no-window`) only when connected/E2E
+  tests are actually scheduled; never for host-side runs.
+
+Verification: **JVM 738/738** forced `--no-build-cache`,
+XML-counted (737 + snackbar-overflow regression); full `lintDebug`
+clean; RAM checked before every run (≥6.7 GiB available at close),
+emulator and daemons stopped after. Remaining items are the
+decided deferrals only (real backend/pins, keystore replacement,
+per-release API 36/37 connected re-verification).

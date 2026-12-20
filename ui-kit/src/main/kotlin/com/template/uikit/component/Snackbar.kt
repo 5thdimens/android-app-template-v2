@@ -116,11 +116,23 @@ internal fun SnackbarSeverity.pillTextColor(): TextColor = when (this) {
  * concurrent callers can never render each other's severity. One-shot
  * semantics (what to show, when) stay the caller's responsibility — the
  * app-wide queue that drives this in production is `:core:notifications`.
+ *
+ * Pending shows are BOUNDED ([MAX_PENDING_SHOWS], counting the showing
+ * item): a burst producer can no longer suspend unbounded coroutines on
+ * the mutex and replay stale messages one by one long afterwards.
+ * Overflow [show] calls return [SnackbarResult.DISMISSED] immediately
+ * (dropped, never queued); admitted calls keep strict FIFO order.
  */
 class SnackbarHostState internal constructor(
     internal val delegate: MaterialSnackbarHostState,
 ) {
     private val showMutex = Mutex()
+
+    // Admission counter for the bound (guarded by pendingLock): incremented
+    // synchronously at show() entry, decremented when the call completes
+    // or is cancelled, so overflow is decided without suspending.
+    private val pendingLock = Any()
+    private var pendingShows = 0
 
     /** Severity of the item currently being shown ([SnackbarSeverity.DEFAULT] when idle). */
     var currentSeverity: SnackbarSeverity by mutableStateOf(SnackbarSeverity.DEFAULT)
@@ -131,16 +143,26 @@ class SnackbarHostState internal constructor(
         actionLabel: String? = null,
         duration: SnackbarDuration = SnackbarDuration.SHORT,
         severity: SnackbarSeverity = SnackbarSeverity.DEFAULT,
-    ): SnackbarResult = showMutex.withLock {
-        currentSeverity = severity
+    ): SnackbarResult {
+        synchronized(pendingLock) {
+            if (pendingShows >= MAX_PENDING_SHOWS) return SnackbarResult.DISMISSED
+            pendingShows++
+        }
         try {
-            delegate.showSnackbar(
-                message = message,
-                actionLabel = actionLabel,
-                duration = duration.toMaterial(),
-            ).toApp()
+            return showMutex.withLock {
+                currentSeverity = severity
+                try {
+                    delegate.showSnackbar(
+                        message = message,
+                        actionLabel = actionLabel,
+                        duration = duration.toMaterial(),
+                    ).toApp()
+                } finally {
+                    currentSeverity = SnackbarSeverity.DEFAULT
+                }
+            }
         } finally {
-            currentSeverity = SnackbarSeverity.DEFAULT
+            synchronized(pendingLock) { pendingShows-- }
         }
     }
 
@@ -148,6 +170,15 @@ class SnackbarHostState internal constructor(
     fun dismissCurrent() = delegate.currentSnackbarData?.dismiss()
 
     val hasCurrentSnackbar: Boolean get() = delegate.currentSnackbarData != null
+
+    companion object {
+        /**
+         * Max simultaneously pending [show] calls (showing + waiting on
+         * the serialization mutex). Mirrors `:core:notifications`'
+         * `MAX_SNACKBARS` queue depth feeding this host in production.
+         */
+        const val MAX_PENDING_SHOWS: Int = 32
+    }
 }
 
 @Composable

@@ -1081,6 +1081,35 @@ class AuditFixesAndGapsTest {
     }
 
     @Test
+    fun snackbarHostState_overflowShows_returnDismissedImmediately() {
+        // Bounded pending queue: with one item showing and
+        // MAX_PENDING_SHOWS-1 waiters suspended behind it, the next show
+        // must return DISMISSED at once (dropped) instead of suspending
+        // unboundedly on the serialization mutex.
+        val results = mutableListOf<SnackbarResult>()
+        setContent {
+            val state = rememberSnackbarHostState()
+            LaunchedEffect(state) {
+                launch {
+                    results += state.show(message = "Blocker", duration = SnackbarDuration.INDEFINITE)
+                }
+                repeat(SnackbarHostState.MAX_PENDING_SHOWS - 1) { index ->
+                    launch {
+                        results += state.show(message = "Waiter$index", duration = SnackbarDuration.INDEFINITE)
+                    }
+                }
+                launch {
+                    results += state.show(message = "Overflow", duration = SnackbarDuration.INDEFINITE)
+                }
+            }
+            SnackbarHost(state = state)
+        }
+        awaitNode("overflow show dismissed immediately") {
+            results == listOf(SnackbarResult.DISMISSED)
+        }
+    }
+
+    @Test
     fun scaffold_maxWidthContainer_smoke() {
         setContent {
             MaxWidthContainer {
