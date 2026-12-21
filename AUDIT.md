@@ -4274,3 +4274,29 @@ re-verification, and the consciously-deferred list above).
 - Progress: all PASS through `:feature:settings`. Next: `:app`.
   Remaining queue: `:app`. Automation stays active until this
   cycle's full clean pass completes.
+
+## Sixtieth-pass audit — Dec 21, 2026 (automation run 18: `:app`)
+
+- RAM gate: 11.8 GiB MemAvailable at start, no stale daemons;
+  separate test/lint invocations throughout.
+- Deep-read all 5 main sources + manifest + build script:
+  MainActivity (entry-scoped Nav3 decorators, top-of-stack guards,
+  bounded synchronous first-frame prefs), TemplateApplication
+  (trap-before-DI, independently contained telemetry guards),
+  NotificationHost (lifecycle gating, head-of-queue drivers,
+  dismiss-only dialog mapping), full DI graph (constructor arities
+  cross-checked against the feature VMs), signing/R8/versioning
+  logic. No changes — verified clean. Noted and accepted: the
+  release-URL gate's `.invalid` substring check also rejects a
+  hypothetical legitimate `api.invalid.example.com` host (fail-
+  closed by design); `versionCode` env overflow needs an absurd CI
+  run number to matter.
+- Verification: `:app:testDebugUnitTest` forced `--no-build-cache`
+  **16/16** XML-counted; `:app:lintDebug` clean standalone.
+- Progress: **every module PASS** (foundation, domain, permissions,
+  files, persistence, camera, notifications, clipboard, network,
+  location, telemetry, remote, data, ui-kit, media, fieldsync
+  read-only, settings, app). Next: the final clean pass —
+  architecture gates, forced full JVM + lint, signed release,
+  API 36/37 Tier-C connected on fresh emulator boots — after which
+  the cycle terminates if it finds zero new defects.
