@@ -450,7 +450,10 @@ class NotificationCenterTest {
             center.snackbar(UiText.Raw("fill-$it"))
         }
         // Overflow fire-and-forget: dropped silently (logged), queue intact.
-        center.snackbar(UiText.Raw("overflow"))
+        // The returned id must be "" (nothing queued), matching dialog()'s
+        // invalid-actions contract — a caller cancelling/awaiting the
+        // returned id must not believe a dropped item is live.
+        assertEquals("", center.snackbar(UiText.Raw("overflow")))
         assertEquals(DefaultNotificationCenter.MAX_SNACKBARS, center.snackbars.value.size)
 
         // Overflow suspending call returns immediately with the default.
@@ -475,6 +478,20 @@ class NotificationCenterTest {
             confirmLabel = UiText.Raw("OK"),
         )
         assertFalse(result)
+        assertEquals(DefaultNotificationCenter.MAX_DIALOGS, center.dialogs.value.size)
+
+        // Overflow fire-and-forget dialog(): dropped, returns "" like the
+        // invalid-actions path (never a live-looking id for a dead item).
+        assertEquals(
+            "",
+            center.dialog(
+                title = UiText.Raw("t"),
+                message = UiText.Raw("m"),
+                actions = listOf(
+                    PendingDialogAction(label = UiText.Raw("OK"), role = DialogActionRole.CONFIRM),
+                ),
+            ),
+        )
         assertEquals(DefaultNotificationCenter.MAX_DIALOGS, center.dialogs.value.size)
     }
 

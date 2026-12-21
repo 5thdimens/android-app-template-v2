@@ -1,5 +1,6 @@
 package com.template.core.notifications
 
+import com.template.core.foundation.error.typeDisplayName
 import com.template.core.foundation.log.Logger
 import com.template.core.foundation.log.NoOpLogger
 import kotlinx.coroutines.CancellationException
@@ -76,8 +77,9 @@ interface NotificationCenter {
     )
 
     /**
-     * Queue a snackbar without observing its outcome; returns its id.
-     * Outcomes arrive via [SnackbarAction.onClick] / [onDismiss].
+     * Queue a snackbar without observing its outcome; returns its id, or
+     * "" when dropped (queue full). Outcomes arrive via
+     * [SnackbarAction.onClick] / [onDismiss].
      */
     fun snackbar(
         message: UiText,
@@ -116,8 +118,9 @@ interface NotificationCenter {
     ): String?
 
     /**
-     * Queue a dialog without suspending; returns the dialog id. Outcomes
-     * arrive via the actions' callbacks / [onDismiss].
+     * Queue a dialog without suspending; returns the dialog id, or ""
+     * when dropped (invalid actions or queue full). Outcomes arrive via
+     * the actions' callbacks / [onDismiss].
      */
     fun dialog(
         title: UiText,
@@ -279,8 +282,9 @@ class DefaultNotificationCenter(
             severity = severity,
             onDismiss = onDismiss,
         )
-        enqueueSnackbar(pending)
-        return pending.id
+        // "" when dropped (queue full): never hand out a live-looking id
+        // for an item that is not queued (mirrors dialog()'s contract).
+        return if (enqueueSnackbar(pending)) pending.id else ""
     }
 
     override suspend fun showSnackbar(
@@ -327,7 +331,7 @@ class DefaultNotificationCenter(
                 onDismiss = onDismiss,
             )
         } catch (t: IllegalArgumentException) {
-            logger.error(TAG, "Dialog dropped (invalid actions): ${t.javaClass.simpleName}", t)
+            logger.error(TAG, "Dialog dropped (invalid actions): ${t.typeDisplayName()}", t)
             return null
         }
         if (!enqueueDialog(pending)) return null
@@ -357,11 +361,11 @@ class DefaultNotificationCenter(
                 onDismiss = onDismiss,
             )
         } catch (t: IllegalArgumentException) {
-            logger.error(TAG, "Dialog dropped (invalid actions): ${t.javaClass.simpleName}", t)
+            logger.error(TAG, "Dialog dropped (invalid actions): ${t.typeDisplayName()}", t)
             return ""
         }
-        enqueueDialog(pending)
-        return pending.id
+        // "" when dropped (queue full), same contract as the invalid path.
+        return if (enqueueDialog(pending)) pending.id else ""
     }
 
     override suspend fun confirmDialog(

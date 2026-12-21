@@ -3912,3 +3912,39 @@ re-verification, and the consciously-deferred list above).
   component), `:feature:media`, `:feature:fieldsync`,
   `:feature:settings`, `:app`. Automation stays active until this
   cycle's full clean pass completes.
+
+## Forty-ninth-pass audit — Dec 21, 2026 (automation run 7: `:core:notifications`)
+
+- RAM gate: 7.8 GiB MemAvailable at start, no stale daemons;
+  daemons stopped after every run. One combined test+lint attempt
+  failed with tests already 24/24 (the recurring combined-run host
+  flake, third sighting this cycle); re-run green exit 0.
+- Deep-read all 5 main sources (877 lines): queue/remover protocol,
+  callback containment (Exception and Error), overflow drop +
+  deferred completion outside the lock, host attach counting,
+  `UiText` resolution fallbacks, toast presenter. Sound as-is:
+  exactly-once callbacks via single-remover, suspend APIs always
+  complete (invalid actions dropped with default result, overflow
+  completed, caller cancellation removes + rethrows), `confirmDialog`
+  extra-role normalization, duplicate-id rejection.
+- **Fixed — dropped-item ids**: fire-and-forget `snackbar()` and
+  `dialog()` returned the dropped pending item's id on queue
+  overflow (a live-looking handle for an item that was never
+  queued), while the invalid-actions dialog path already returned
+  `""`. Both now return `""` when dropped; KDocs state the contract.
+  No production caller consumes either return value (grep-verified;
+  tests only, on the accepted path). Repro assertions added to both
+  overflow tests (failed pre-fix, pass post-fix; suite count
+  unchanged at 24).
+- Verification: `:core:notifications:testDebugUnitTest` forced
+  `--no-build-cache` **24/24** XML-counted; `:core:notifications:
+  lintDebug` clean (`abortOnError=true`).
+- Progress: `:core:foundation` PASS, `:domain` PASS,
+  `:core:permissions` PASS, `:core:files` PASS,
+  `:core:persistence` PASS, `:core:camera` PASS,
+  `:core:notifications` PASS. Next: `:core:clipboard`. Remaining
+  queue: `:core:clipboard`, `:core:network`, `:core:location`,
+  `:core:telemetry`, `:core:remote`, `:data`, `:ui-kit` (per
+  component), `:feature:media`, `:feature:fieldsync`,
+  `:feature:settings`, `:app`. Automation stays active until this
+  cycle's full clean pass completes.
