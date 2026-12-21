@@ -4218,3 +4218,43 @@ re-verification, and the consciously-deferred list above).
   Remaining queue: `:feature:fieldsync`, `:feature:settings`,
   `:app`. Automation stays active until this cycle's full clean
   pass completes.
+
+## Fifty-eighth-pass audit — Dec 21, 2026 (automation run 16: `:feature:fieldsync`, read-only)
+
+- RAM gate: 11.7 GiB MemAvailable at start, no stale daemons;
+  separate test/lint invocations. First lint attempt's daemon died
+  of metaspace exhaustion AFTER completing analysis (report
+  verified fresh by mtime + content: 0 errors); re-run exit 0.
+- Deep-read all 13 main sources (4,088 lines) under the maintainer's
+  read-only-production decision: no production changes. Findings
+  recorded for the maintainer (demo-slice impact only):
+  1. `SurveysViewModel.onClearAllSurveys` reads `_state.value.surveys`
+     AFTER the clear succeeds — the Main.immediate collector can
+     already have applied the empty list, so attached survey photos
+     may be skipped by cleanup (private leftovers only, never
+     user-visible; Detail/Guidelines VMs snapshot refs beforehand
+     and do not have this race). Same shape in
+     `SubmissionDetailViewModel.onDeleteClicked`, which re-reads
+     `survey?.photoRef` after the row delete.
+  2. `NewSurveyScreen.readUriBytesCapped` re-implements the capped
+     copy without the pass-46 consecutive-zero-read guard (a
+     zero-returning stream spins its IO loop) and buffers the whole
+     25 MiB in memory before the store re-caps it. Routing through
+     `FileStorePort.saveStreamToTemp` would retire both.
+  3. `SignInViewModel`'s prefs collector `.catch` completes the
+     flow silently on a throwing prefs flow (no restart loop like
+     SettingsViewModel) — the login switcher would freeze at its
+     last values; sign-in itself is unaffected.
+  Guarded `!!` in `buildSurvey` verified (save() validates the
+  snapshot before building); GPS/percent parsers reject NaN/Inf
+  (range checks), `entries[index]` uses are index-derived by
+  construction; freeze/saveable wiring matches the pass-14 matrix.
+- Verification: `:feature:fieldsync:testDebugUnitTest` forced
+  `--no-build-cache` **5/5** XML-counted; `:feature:fieldsync:
+  lintDebug` exit 0 (fresh report, 0 errors — ModifierParameter
+  warnings only). Instrumented suites (NewSurveyFormTest,
+  SignInForgotDialogTest) run in the final emulator pass.
+- Progress: all PASS through `:feature:fieldsync` (read-only).
+  Next: `:feature:settings`. Remaining queue:
+  `:feature:settings`, `:app`. Automation stays active until this
+  cycle's full clean pass completes.
