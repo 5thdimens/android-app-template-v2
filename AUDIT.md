@@ -4300,3 +4300,68 @@ re-verification, and the consciously-deferred list above).
   architecture gates, forced full JVM + lint, signed release,
   API 36/37 Tier-C connected on fresh emulator boots — after which
   the cycle terminates if it finds zero new defects.
+
+## Sixty-first-pass audit — Dec 21, 2026 (pass-42 cycle final clean pass)
+
+Final clean pass over the whole tree after passes 46–60. RAM
+protocol throughout (MemAvailable checked before every gate;
+≥5 GiB before JVM/lint gates, emulator boots only for Tier-C
+chunks; stale project daemons/emulators stopped between gates,
+one heavy invocation at a time; long builds backgrounded after
+the first release attempt blocked past the tool timeout).
+
+- **Architecture gates**: `verifyModuleDag` (18 modules) +
+  `verifyUiKitOnly` + `verifyDesignTokens` OK.
+- **Forced JVM** (stale results deleted first, `--no-build-cache`,
+  XML-counted): **774/774** (app 16, camera 24, clipboard 7,
+  files 36, foundation 11, location 46, network 14, notifications
+  24, permissions 10, persistence 34, remote 63+1=64, telemetry
+  46, data 75, domain 67, fieldsync 5, media 35, settings 14,
+  ui-kit 246). Arithmetic reconciles with pass 43's 765 plus this
+  cycle's additions (domain +1, files +3, camera +2, telemetry +1,
+  remote +1, ui-kit +1).
+- **Lint**: root `lintDebug` exit 0 (every module at its final
+  code state; per-module standalone runs this cycle are the
+  up-to-date inputs).
+- **Release**: first attempt died in R8 on the daemon metaspace
+  cap (256 MiB) and wedged its daemon (SIGKILL required; the
+  pass-43 shape). Retry `--no-daemon` with a transient 512 MiB
+  metaspace override succeeded in 1m41s: `verifyReleaseSigning`
+  ran (local key.properties + `TEMPLATE_API_BASE_URL=https://
+  api.example.com/api/`), signed APK 8,399,893 bytes,
+  `apksigner` verified (cert `b3ab4c42…`, unchanged),
+  `zipalign -c -P 16` OK. Committed caps unchanged.
+- **Tier-C connected (XML-counted, fresh boots)**:
+  API 36 (`light_api36`, swiftshader): ui-kit dialog parity 7/7 +
+  fieldsync 5/5 (boot 1), app journeys 2/2 (boot 2) — no ANR.
+  API 37 (`light_api37`, `swangle_indirect` + luma_sampling=0 +
+  SystemUI disabled-user): ui-kit 7/7 + fieldsync 5/5 (boot 1);
+  app journeys boot 2 — MediaJourney green, FieldSyncJourney
+  failed twice at its line-82 sign-in-display wait (10 s
+  ComposeTimeout under ~2.2 GiB available host load; same boot
+  also hosted the full gradle+emulator+Firefox contention). The
+  identical flow was then driven manually on the same emulator
+  (uiautomator: launch → Sign in tap → Download Templates →
+  seeded list incl. "Canopy Density Transect 4A" rendered, no
+  ANR) — the pass-22 precedent. Verdict: recorded host-load
+  harness flake (pass-31 class), not an app defect; re-run both
+  journeys on a quieter host before release.
+- **Hygiene**: `gradle.properties` host-size comment corrected
+  (5.7 GiB VM → origin note; this host is 15 GiB; values
+  unchanged). Emulators killed and qemu processes verified gone
+  after every chunk (two needed SIGTERM after `adb emu kill`),
+  daemons stopped, MemAvailable 7.4 GiB at close.
+
+**Cycle verdict: CLEAN.** The full clean pass found zero new
+code defects (the FieldSync journey timeout is the documented
+harness flake with a manual-drive pass as evidence). Fixes this
+cycle: zero-read spin guard (:core:files), dropped-item ids
+(:core:notifications), unset-timestamp fix rejection
+(:core:location), sink Error containment (:core:telemetry),
+header-safe filename sanitizer (:core:remote), Avatar code-point
+initials (:ui-kit), promoteTempFile cleanup alignment
+(:core:files). Remaining items are the previously decided
+deferrals only: real backend + certificate pins, in-repo release
+keystore replacement, the three read-only fieldsync findings
+(pass 58), HEIC on API 26–27, ui-kit snapshot tests, and a
+quiet-host re-run of the FieldSync journey before release.
