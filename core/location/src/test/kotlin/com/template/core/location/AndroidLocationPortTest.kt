@@ -198,6 +198,23 @@ class AndroidLocationPortTest {
             time = 1_700_000_000_000L
         }
         assertTrue(outOfRange.toDomainFixOrNull() == null)
+
+        // No timestamp (unset == 0, or a bogus negative): not a usable fix.
+        // Pre-fix these passed sanitization and the live gate emitted an
+        // epoch fix (and current() could return it as "the" location).
+        val zeroTime = android.location.Location("gps").apply {
+            latitude = 45.0
+            longitude = 0.0
+            time = 0L
+        }
+        assertTrue(zeroTime.toDomainFixOrNull() == null)
+
+        val negativeTime = android.location.Location("gps").apply {
+            latitude = 45.0
+            longitude = 0.0
+            time = -1L
+        }
+        assertTrue(negativeTime.toDomainFixOrNull() == null)
     }
 
     @Test

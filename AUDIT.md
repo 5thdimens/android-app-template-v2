@@ -4005,3 +4005,40 @@ re-verification, and the consciously-deferred list above).
   `:ui-kit` (per component), `:feature:media`,
   `:feature:fieldsync`, `:feature:settings`, `:app`. Automation
   stays active until this cycle's full clean pass completes.
+
+## Fifty-second-pass audit — Dec 21, 2026 (automation run 10: `:core:location`)
+
+- RAM gate: 7.3 GiB MemAvailable at start, no stale daemons;
+  daemons stopped after every run. The combined test+lint run hit
+  the lint-analyzer metaspace exhaustion (recorded flake class,
+  passes 22/26) with tests already 46/46; lint standalone on a
+  fresh daemon clean.
+- Deep-read the single main source (1,035 lines): provider race
+  with loser cancellation, legacy one-shot exactly-once completion,
+  emission gate high-water semantics, callback-thread-confined
+  registration/failover, seed age gating, boundary sanitization.
+  Sound as-is: rotation/controller confinement, terminal-exhaustion
+  contract, `CancellationSignal` + legacy listener cleanup on every
+  race exit, sanitized-then-compared last-known selection.
+- **Fixed — unset-timestamp fixes accepted**: `toDomainFixOrNull`
+  coerced `time` with `coerceAtLeast(0)`, so a mock/provider fix
+  with `time == 0` (or negative) passed sanitization, passed the
+  future-dated plausibility check, and could be emitted by the live
+  gate or returned by `current()` as an epoch fix. The sanitizer
+  now rejects `time <= 0` outright (no timestamp = malformed, same
+  class as NaN coordinates); the now-dead coercion is gone. Repro
+  cases added to `malformedFix_isRejected` (failed pre-fix).
+- Verification: `:core:location:testDebugUnitTest` forced
+  `--no-build-cache` **46/46** XML-counted (assertions extended, no
+  count change); `:core:location:lintDebug` clean standalone
+  (`abortOnError=true`).
+- Progress: `:core:foundation` PASS, `:domain` PASS,
+  `:core:permissions` PASS, `:core:files` PASS,
+  `:core:persistence` PASS, `:core:camera` PASS,
+  `:core:notifications` PASS, `:core:clipboard` PASS,
+  `:core:network` PASS, `:core:location` PASS. Next:
+  `:core:telemetry`. Remaining queue: `:core:telemetry`,
+  `:core:remote`, `:data`, `:ui-kit` (per component),
+  `:feature:media`, `:feature:fieldsync`, `:feature:settings`,
+  `:app`. Automation stays active until this cycle's full clean
+  pass completes.

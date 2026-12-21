@@ -17,6 +17,7 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.template.core.foundation.dispatch.DispatcherProvider
 import com.template.core.foundation.error.AppError
+import com.template.core.foundation.error.typeDisplayName
 import com.template.core.foundation.log.Logger
 import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
@@ -186,7 +187,7 @@ class AndroidLocationPort(
                     // Provider vanished between the check and registration.
                     RegisterOutcome.VANISHED
                 } catch (t: Exception) {
-                    logger?.warn(TAG, "Location update registration failed (${t.javaClass.simpleName})")
+                    logger?.warn(TAG, "Location update registration failed (${t.typeDisplayName()})")
                     RegisterOutcome.VANISHED
                 }
             },
@@ -1021,14 +1022,18 @@ internal suspend fun raceFirstFix(
 internal fun Location.toDomainFixOrNull(): LocationFix? {
     if (!latitude.isFinite() || latitude !in -90.0..90.0) return null
     if (!longitude.isFinite() || longitude !in -180.0..180.0) return null
+    // An unset/bogus timestamp (0 or negative — mock-provider junk) is not
+    // a usable fix: it would pass the future-dated check, poison freshness
+    // math, and could be emitted/returned as an epoch fix.
+    if (time <= 0L) return null
     return LocationFix(
         latitude = latitude,
         longitude = longitude,
         accuracyMeters = if (hasAccuracy() && accuracy.isFinite() && accuracy >= 0f) accuracy else null,
         altitudeMeters = altitude.takeIf { hasAltitude() && it.isFinite() },
-        bearingDegrees = bearing.takeIf { hasBearing() && it.isFinite() },
+        bearingDegrees = bearing.takeIf { hasBearing() && it.isFinite() && it in 0f..360f },
         speedMps = if (hasSpeed() && speed.isFinite() && speed >= 0f) speed else null,
-        capturedAtMillis = time.coerceAtLeast(0L),
+        capturedAtMillis = time,
         provider = provider,
     )
 }
