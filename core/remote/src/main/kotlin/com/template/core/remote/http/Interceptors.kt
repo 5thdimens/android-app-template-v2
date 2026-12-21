@@ -1,5 +1,6 @@
 package com.template.core.remote.http
 
+import com.template.core.foundation.error.typeDisplayName
 import com.template.core.foundation.log.Logger
 import com.template.core.remote.errors.OfflineException
 import com.template.domain.network.port.NetworkPort
@@ -382,7 +383,7 @@ internal class RedactedLoggingInterceptor(
             val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000
             logger.warn(
                 TAG,
-                "${request.method} $endpoint failed (${t.javaClass.simpleName}, ${elapsedMs}ms)",
+                "${request.method} $endpoint failed (${t.typeDisplayName()}, ${elapsedMs}ms)",
             )
             throw t
         }

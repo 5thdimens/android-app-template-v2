@@ -150,8 +150,35 @@ class FileTransferTest {
         assertEquals("upload.bin", sanitizeFileName("  "))
         assertEquals("upload.bin", sanitizeFileName("/only/path/"))
         assertEquals(128, sanitizeFileName("x".repeat(200)).length)
+        // Non-ASCII code points map to a single '_' (headers are printable
+        // ASCII only), so the cap lands exactly at 128 with no surrogate
+        // hazard.
+        val emojiAtCap = sanitizeFileName("x".repeat(127) + "😀" + "y".repeat(10))
+        assertEquals(128, emojiAtCap.length)
+        assertEquals('_', emojiAtCap.last())
+        assertFalse(emojiAtCap.last().isHighSurrogate())
         assertFalse(sanitizeFileName("a\"b\nc.txt").contains('"'))
         assertFalse(sanitizeFileName("a\"b\nc.txt").contains('\n'))
+    }
+
+    @Test
+    fun sanitizeFileNameAndFilePart_unicodeAndControlNamesAreHeaderSafe() {
+        // OkHttp header values must be printable ASCII: a unicode or
+        // control-char filename made MultipartBody.Part.createFormData
+        // throw IllegalArgumentException, failing every such upload.
+        val name = sanitizeFileName("café \u0001\u007freport.pdf")
+        assertTrue("expected printable ASCII only, was: $name", name.all { it.code in 0x20..0x7E })
+        assertFalse(name.contains('"'))
+
+        val part = filePart(
+            name = "file",
+            filename = "café \u0001report.pdf",
+            input = java.io.ByteArrayInputStream(byteArrayOf(1, 2, 3)),
+            mimeType = "application/pdf",
+            sizeBytes = 3,
+        )
+        val disposition = part.headers?.get("Content-Disposition").orEmpty()
+        assertTrue(disposition.all { it.code in 0x20..0x7E })
     }
 
     @Test

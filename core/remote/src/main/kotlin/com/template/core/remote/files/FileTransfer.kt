@@ -104,11 +104,29 @@ fun filePart(
 fun textPart(value: String): RequestBody =
     value.toRequestBody("text/plain".toMediaType())
 
-/** Reduces a server/user-supplied name to a header-safe file name. */
+/**
+ * Reduces a server/user-supplied name to a header-safe file name.
+ * OkHttp header values must be printable ASCII, so anything else
+ * (quotes, C0/DEL controls, non-ASCII letters — `café.pdf` made
+ * `MultipartBody.Part.createFormData` throw) maps to `_`, one
+ * underscore per code point.
+ */
 fun sanitizeFileName(raw: String): String {
     val base = raw.substringAfterLast('/').substringAfterLast('\\')
-    val cleaned = base.replace(Regex("[\\r\\n\"]"), "_").trim()
-    return cleaned.take(MAX_FILENAME_LENGTH).ifBlank { "upload.bin" }
+    val cleaned = StringBuilder(base.length)
+    var index = 0
+    while (index < base.length) {
+        val codePoint = base.codePointAt(index)
+        if (codePoint in 0x20..0x7E && codePoint != '"'.code) {
+            cleaned.appendCodePoint(codePoint)
+        } else {
+            cleaned.append('_')
+        }
+        index += Character.charCount(codePoint)
+    }
+    // All-ASCII now, so the cap can never split a surrogate pair.
+    val capped = cleaned.trim().toString().take(MAX_FILENAME_LENGTH)
+    return capped.ifBlank { "upload.bin" }
 }
 
 private const val MAX_FILENAME_LENGTH = 128

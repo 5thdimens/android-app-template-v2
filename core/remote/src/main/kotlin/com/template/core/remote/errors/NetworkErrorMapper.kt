@@ -1,6 +1,7 @@
 package com.template.core.remote.errors
 
 import com.template.core.foundation.error.AppError
+import com.template.core.foundation.error.typeDisplayName
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerializationException
 import retrofit2.HttpException
@@ -80,9 +81,9 @@ object NetworkErrorMapper {
             is IllegalArgumentException ->
                 Triple("ERR_NETWORK_REQUEST", "Invalid request", false)
             is IOException ->
-                Triple("ERR_NETWORK_IO", throwable.javaClass.simpleName, true)
+                Triple("ERR_NETWORK_IO", throwable.typeDisplayName(), true)
             else ->
-                Triple("ERR_NETWORK_UNKNOWN", throwable.javaClass.simpleName, false)
+                Triple("ERR_NETWORK_UNKNOWN", throwable.typeDisplayName(), false)
         }
         return AppError.Network(
             code = code,

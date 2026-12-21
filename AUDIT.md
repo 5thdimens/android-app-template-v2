@@ -4081,3 +4081,42 @@ re-verification, and the consciously-deferred list above).
   `:feature:media`, `:feature:fieldsync`, `:feature:settings`,
   `:app`. Automation stays active until this cycle's full clean
   pass completes.
+
+## Fifty-fourth-pass audit — Dec 21, 2026 (automation run 12: `:core:remote`)
+
+- RAM gate: 7.4 GiB MemAvailable at start, no stale daemons;
+  daemons stopped between the (now separate) test and lint
+  invocations, ≥6.0 GiB before every run.
+- Deep-read all 6 main sources (937 lines): one-shot normalization,
+  connectivity/auth interceptors (origin-exact, stamp-based explicit
+  credential contract), single-flight authenticator with failure
+  coalescing, error-body cap, redacted logging, factory variants,
+  error mapper ordering, file transfer. Sound as-is: mapper branch
+  order (SerializationException before its superclass
+  IllegalArgumentException), capped-body delegate close semantics,
+  refresh own-dispatcher isolation, `SerializationException`
+  containment via `Exception` catch in `remoteCall`.
+- **Fixed — non-header-safe filenames broke uploads**:
+  `sanitizeFileName` stripped only `\r\n"`, so filenames with C0/DEL
+  controls or any non-ASCII (e.g. `café.pdf`) reached
+  `MultipartBody.Part.createFormData`, whose header builder throws
+  `IllegalArgumentException` for non-printable-ASCII values — every
+  such upload failed typed as a bogus request error. The sanitizer
+  now maps per code point: printable ASCII (except `"`) survives,
+  everything else becomes one `_`; the 128 cap and blank fallback
+  are unchanged (the old surrogate-split guard is moot all-ASCII;
+  its test expectation updated to the new contract). Repro test at
+  the `filePart` level failed pre-fix, passes post-fix.
+- Verification: `:core:remote:testDebugUnitTest` forced
+  `--no-build-cache` **64/64** XML-counted (63 prior + 1 new);
+  `:core:remote:lintDebug` clean standalone (`abortOnError=true`).
+- Progress: `:core:foundation` PASS, `:domain` PASS,
+  `:core:permissions` PASS, `:core:files` PASS,
+  `:core:persistence` PASS, `:core:camera` PASS,
+  `:core:notifications` PASS, `:core:clipboard` PASS,
+  `:core:network` PASS, `:core:location` PASS,
+  `:core:telemetry` PASS, `:core:remote` PASS. Next: `:data`.
+  Remaining queue: `:data`, `:ui-kit` (per component),
+  `:feature:media`, `:feature:fieldsync`, `:feature:settings`,
+  `:app`. Automation stays active until this cycle's full clean
+  pass completes.
