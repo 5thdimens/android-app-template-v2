@@ -4193,3 +4193,28 @@ re-verification, and the consciously-deferred list above).
   `:feature:media`, `:feature:fieldsync`, `:feature:settings`,
   `:app`. Automation stays active until this cycle's full clean
   pass completes.
+
+## Fifty-seventh-pass audit — Dec 21, 2026 (automation run 15: `:feature:media`)
+
+- RAM gate: 11.3 GiB MemAvailable at start (one leftover lint
+  daemon from the ui-kit gate stopped first, per protocol);
+  separate test/lint invocations throughout.
+- Deep-read all 8 main sources (1,853 lines): CameraViewModel
+  (conflated config worker with applied/requested slot separation,
+  coalesced permission refreshes, collector restart loops,
+  synchronous capture latch), Home/Detail VMs (lost-wakeup restart
+  flag, deleted latch), screens (launch guards, freeze wiring,
+  picker IO resolution), error-message mapping. No changes —
+  verified clean. The intermediate verified-remainder commit
+  (`8648f03`: foundation/domain/persistence pass-42..45 diffs,
+  each re-read and suite-verified in this cycle's earlier runs)
+  leaves the tree clean from here.
+- Verification: `:feature:media:testDebugUnitTest` forced
+  `--no-build-cache` **35/35** XML-counted;
+  `:feature:media:lintDebug` clean standalone.
+- Progress: all PASS through `:feature:media`. Next:
+  `:feature:fieldsync` (read-only production per maintainer
+  decision; tests/harness and shared-module fixes only).
+  Remaining queue: `:feature:fieldsync`, `:feature:settings`,
+  `:app`. Automation stays active until this cycle's full clean
+  pass completes.
