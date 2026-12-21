@@ -59,8 +59,10 @@ class TelemetryLogger(
         for (sink in sinks) {
             try {
                 sink.emit(entry)
-            } catch (t: Exception) {
-                // Contained (any Exception, not just RuntimeException): one bad
+            } catch (t: Throwable) {
+                // Contained (Exception AND Error alike — a sink throwing an
+                // AssertionError must not crash the logging call site either,
+                // per the "never crash a call site" contract above): one bad
                 // sink never breaks logging or other sinks. Sinks are
                 // synchronous/non-suspending, so no cancellation is swallowed.
             }

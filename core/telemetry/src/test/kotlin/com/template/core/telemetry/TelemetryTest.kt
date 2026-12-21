@@ -315,6 +315,20 @@ class TelemetryLoggerTest {
         logger.error("T", "still delivered")
         assertEquals(1, sink.entries.size)
     }
+
+    @Test
+    fun errorThrowingSink_doesNotBreakOtherSinksOrCaller() {
+        // The class contract is "a broken sink can never crash a logging
+        // call site" — an Error (AssertionError from a buggy sink) must be
+        // contained exactly like an Exception, and later sinks still run.
+        val sink = RecordingSink()
+        val bad = object : LogSink {
+            override fun emit(entry: LogEntry): Unit = throw AssertionError("boom")
+        }
+        val logger = TelemetryLogger(listOf(bad, sink), clock = clock, debuggable = true)
+        logger.error("T", "still delivered")
+        assertEquals(1, sink.entries.size)
+    }
 }
 
 class RotatingFileSinkTest {

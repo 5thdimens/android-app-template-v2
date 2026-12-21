@@ -4042,3 +4042,42 @@ re-verification, and the consciously-deferred list above).
   `:feature:media`, `:feature:fieldsync`, `:feature:settings`,
   `:app`. Automation stays active until this cycle's full clean
   pass completes.
+
+## Fifty-third-pass audit — Dec 21, 2026 (automation run 11: `:core:telemetry`)
+
+- RAM gate: 7.4 GiB MemAvailable at start, no stale daemons;
+  daemons stopped after every run. Combined test+lint hit the
+  lint-analyzer metaspace exhaustion again (fourth sighting this
+  cycle, tests already green) — from this pass on, module gates run
+  as separate test and lint invocations with `--stop` between
+  (the pass-23 standalone-lint precedent), which is deterministic
+  on this host.
+- Deep-read all 3 main sources (622 lines): scrub patterns + input
+  bound, both bounded sinks, rotation cap enforcement, logger
+  fan-out. Sound as-is: oversized-input cut drops the split token,
+  rotation failure drops the entry instead of growing past the cap
+  (incl. `maxFiles == 1` truncate), bounded writer queue, size +
+  count budgets in both retention buffers, flush honesty after
+  shutdown.
+- **Fixed — sink `Error` containment**: `TelemetryLogger.dispatch`
+  caught only `Exception` per sink, so a sink throwing an `Error`
+  (e.g. `AssertionError`) escaped into the logging call site and
+  starved later sinks — contradicting the class contract ("a broken
+  sink can never crash a logging call site"). Now catches
+  `Throwable` (mirrors the pass-38 notification-callback decision;
+  sinks are non-suspending so nothing cancellable is swallowed).
+  Repro test with an `AssertionError`-throwing sink failed pre-fix,
+  passes post-fix.
+- Verification: `:core:telemetry:testDebugUnitTest` forced
+  `--no-build-cache` **46/46** XML-counted (45 prior + 1 new);
+  `:core:telemetry:lintDebug` clean standalone (`abortOnError=true`).
+- Progress: `:core:foundation` PASS, `:domain` PASS,
+  `:core:permissions` PASS, `:core:files` PASS,
+  `:core:persistence` PASS, `:core:camera` PASS,
+  `:core:notifications` PASS, `:core:clipboard` PASS,
+  `:core:network` PASS, `:core:location` PASS,
+  `:core:telemetry` PASS. Next: `:core:remote`. Remaining queue:
+  `:core:remote`, `:data`, `:ui-kit` (per component),
+  `:feature:media`, `:feature:fieldsync`, `:feature:settings`,
+  `:app`. Automation stays active until this cycle's full clean
+  pass completes.
