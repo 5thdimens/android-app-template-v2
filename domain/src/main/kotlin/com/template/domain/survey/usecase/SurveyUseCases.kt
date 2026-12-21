@@ -17,10 +17,38 @@ import kotlinx.coroutines.flow.flow
 
 /**
  * Survey/session use cases (blueprint §3.1): the feature layer talks only
- * to these. Observation use cases contain throwing implementations the
- * same way as the media slice (failures surface as [Result.Failure]
- * emissions the UI can retry; cancellation always propagates).
+ * to these. Every use case contains a throwing port implementation the
+ * same way as the media slice: suspending failures surface as typed
+ * [Result.Failure]s, observation failures as a [Result.Failure] emission
+ * (or the safe default for the plain Boolean/String chrome flows);
+ * cancellation and [Error]s always propagate.
  */
+
+private suspend fun <T> guardRun(
+    code: String,
+    message: String,
+    block: suspend () -> AppResult<T>,
+): AppResult<T> = try {
+    block()
+} catch (t: CancellationException) {
+    throw t
+} catch (t: Error) {
+    throw t
+} catch (t: Exception) {
+    Result.Failure(
+        AppError.System(code = code, message = message, subsystem = AppError.Subsystem.UNKNOWN, cause = t),
+    )
+}
+
+/** Degrades a throwing plain-value flow to [default] (signed-out / not-downloaded chrome). */
+private fun <T> Flow<T>.guarded(default: T): Flow<T> = flow {
+    emitAll(
+        this@guarded.catch { t ->
+            if (t is CancellationException || t is Error) throw t
+            emit(default)
+        },
+    )
+}
 
 class ObserveSurveysUseCase(
     private val repository: SurveyRepositoryPort,
@@ -34,6 +62,7 @@ class ObserveSurveysUseCase(
                         code = "ERR_SURVEY_OBSERVE_FAILED",
                         message = "Survey list observation failed",
                         subsystem = AppError.Subsystem.UNKNOWN,
+                        cause = t,
                     ),
                 ),
             )
@@ -52,6 +81,7 @@ class ObserveSurveyByIdUseCase(
                         code = "ERR_SURVEY_OBSERVE_FAILED",
                         message = "Survey observation failed",
                         subsystem = AppError.Subsystem.UNKNOWN,
+                        cause = t,
                     ),
                 ),
             )
@@ -62,64 +92,76 @@ class SaveSurveyUseCase(
     private val repository: SurveyRepositoryPort,
 ) {
     suspend operator fun invoke(survey: Survey): AppResult<Unit> =
-        repository.saveSurvey(survey)
+        guardRun("ERR_SURVEY_SAVE_FAILED", "Survey could not be saved") { repository.saveSurvey(survey) }
 }
 
 class DeleteSurveyUseCase(
     private val repository: SurveyRepositoryPort,
 ) {
     suspend operator fun invoke(id: String): AppResult<Unit> =
-        repository.deleteSurvey(id)
+        guardRun("ERR_SURVEY_DELETE_FAILED", "Survey could not be deleted") { repository.deleteSurvey(id) }
 }
 
 class DownloadTemplatesUseCase(
     private val repository: SurveyRepositoryPort,
 ) {
     suspend operator fun invoke(): AppResult<Unit> =
-        repository.downloadTemplates()
+        guardRun("ERR_SURVEY_TEMPLATES_DOWNLOAD_FAILED", "Templates could not be downloaded") {
+            repository.downloadTemplates()
+        }
 }
 
 class ObserveTemplatesDownloadedUseCase(
     private val repository: SurveyRepositoryPort,
 ) {
-    operator fun invoke(): Flow<Boolean> = repository.observeTemplatesDownloaded()
+    operator fun invoke(): Flow<Boolean> =
+        flow { emitAll(repository.observeTemplatesDownloaded()) }.guarded(default = false)
 }
 
 class ObserveSessionUseCase(
     private val session: SessionPort,
 ) {
-    operator fun invoke(): Flow<Boolean> = session.observeSignedIn()
+    operator fun invoke(): Flow<Boolean> =
+        flow { emitAll(session.observeSignedIn()) }.guarded(default = false)
 }
 
 class SignInUseCase(
     private val session: SessionPort,
 ) {
     suspend operator fun invoke(email: String, password: String): AppResult<Unit> =
-        session.signIn(email, password)
+        guardRun("ERR_SESSION_SIGN_IN_FAILED", "Sign-in failed") { session.signIn(email, password) }
 }
 
 class ObserveSessionEmailUseCase(
     private val session: SessionPort,
 ) {
-    operator fun invoke(): Flow<String> = session.observeEmail()
+    operator fun invoke(): Flow<String> =
+        flow { emitAll(session.observeEmail()) }.guarded(default = "")
 }
 
 class SignOutUseCase(
     private val session: SessionPort,
 ) {
-    suspend operator fun invoke(): AppResult<Unit> = session.signOut()
+    suspend operator fun invoke(): AppResult<Unit> =
+        guardRun("ERR_SESSION_SIGN_OUT_FAILED", "Sign-out failed") { session.signOut() }
 }
 
 class SyncAllPendingUseCase(
     private val repository: SurveyRepositoryPort,
 ) {
-    suspend operator fun invoke(): AppResult<Unit> = repository.syncAllPending()
+    suspend operator fun invoke(): AppResult<Unit> =
+        guardRun("ERR_SURVEY_SYNC_FAILED", "Pending surveys could not be synced") {
+            repository.syncAllPending()
+        }
 }
 
 class ClearAllSurveysUseCase(
     private val repository: SurveyRepositoryPort,
 ) {
-    suspend operator fun invoke(): AppResult<Unit> = repository.clearAllSurveys()
+    suspend operator fun invoke(): AppResult<Unit> =
+        guardRun("ERR_SURVEY_CLEAR_FAILED", "Surveys could not be cleared") {
+            repository.clearAllSurveys()
+        }
 }
 
 /**
@@ -134,23 +176,10 @@ class ClearAllSurveysUseCase(
 class ImportSurveyPhotoUseCase(
     private val fileStore: FileStorePort,
 ) {
-    suspend operator fun invoke(input: InputStream, mimeType: String?): AppResult<StoredFile> {
-        try {
-            return fileStore.saveSurveyImageStream(input, mimeType)
-        } catch (t: CancellationException) {
-            throw t
-        } catch (t: Error) {
-            throw t
-        } catch (t: Exception) {
-            return Result.Failure(
-                AppError.System(
-                    code = "ERR_SURVEY_PHOTO_IMPORT_FAILED",
-                    message = "Survey photo import failed",
-                    subsystem = AppError.Subsystem.UNKNOWN,
-                ),
-            )
+    suspend operator fun invoke(input: InputStream, mimeType: String?): AppResult<StoredFile> =
+        guardRun("ERR_SURVEY_PHOTO_IMPORT_FAILED", "Survey photo import failed") {
+            fileStore.saveSurveyImageStream(input, mimeType)
         }
-    }
 }
 
 /** Deletes a previously imported survey photo (idempotent at the store). */
@@ -159,20 +188,8 @@ class DeleteSurveyPhotoUseCase(
 ) {
     suspend operator fun invoke(ref: String): AppResult<Unit> {
         if (ref.isBlank()) return Result.Success(Unit)
-        try {
-            return fileStore.delete(ref)
-        } catch (t: CancellationException) {
-            throw t
-        } catch (t: Error) {
-            throw t
-        } catch (t: Exception) {
-            return Result.Failure(
-                AppError.System(
-                    code = "ERR_SURVEY_PHOTO_DELETE_FAILED",
-                    message = "Survey photo delete failed",
-                    subsystem = AppError.Subsystem.UNKNOWN,
-                ),
-            )
+        return guardRun("ERR_SURVEY_PHOTO_DELETE_FAILED", "Survey photo delete failed") {
+            fileStore.delete(ref)
         }
     }
 }

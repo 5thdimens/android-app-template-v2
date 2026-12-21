@@ -31,7 +31,8 @@ class GetCurrentLocationUseCase(
         request: LocationRequest = LocationRequest.HIGH_ACCURACY,
     ): AppResult<LocationFix> {
         val result = try {
-            withTimeoutOrNull(request.timeoutMs + TIMEOUT_GRACE_MS) {
+            // Saturating add: an extreme timeoutMs must not wrap negative.
+            withTimeoutOrNull(request.timeoutMs.coerceAtMost(Long.MAX_VALUE - TIMEOUT_GRACE_MS) + TIMEOUT_GRACE_MS) {
                 locationPort.current(request)
             }
         } catch (t: CancellationException) {

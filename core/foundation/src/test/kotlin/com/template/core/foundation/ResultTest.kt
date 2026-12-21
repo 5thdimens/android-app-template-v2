@@ -120,6 +120,16 @@ class ResultTest {
     }
 
     @Test
+    fun `fromThrowable handles anonymous throwable subclass`() {
+        // Anonymous subclasses have an empty simpleName; the error must
+        // still carry a usable class-derived code/message (superclass name).
+        val anonymous = object : IllegalStateException("boom") {}
+        val error = AppError.fromThrowable(anonymous, AppError.Subsystem.FILES)
+        assertEquals("IllegalStateException", error.message)
+        assertEquals("ERR_SYSTEM_ILLEGALSTATEEXCEPTION", error.code)
+    }
+
+    @Test
     fun `fromThrowable classifies as System error`() {
         val error = AppError.fromThrowable(IllegalStateException("boom"), AppError.Subsystem.FILES)
         assertTrue(error is AppError.System)

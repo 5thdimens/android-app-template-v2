@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.template.core.foundation.error.AppError
+import com.template.core.foundation.error.typeDisplayName
 import com.template.core.foundation.log.Logger
 import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.runCatchingAppErrorAsync
@@ -109,7 +110,7 @@ class CameraPreferencesDataSource(
                 logger?.warn(
                     TAG,
                     "Camera prefs read failed (consecutive=$consecutiveFailures): " +
-                        cause.javaClass.simpleName,
+                        cause.typeDisplayName(),
                 )
                 if (consecutiveFailures > MAX_CONSECUTIVE_FAILURES && !degraded) {
                     // Terminal degradation: emit defaults ONCE so collectors

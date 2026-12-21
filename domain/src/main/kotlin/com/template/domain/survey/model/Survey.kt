@@ -81,8 +81,12 @@ data class Survey(
         require(locationName.isNotBlank() && locationName.trim() == locationName) {
             "Survey locationName must not be blank or padded"
         }
-        require(sector.isNotBlank()) { "Survey sector must not be blank" }
-        require(metricSummary.isNotBlank()) { "Survey metricSummary must not be blank" }
+        require(sector.isNotBlank() && sector.trim() == sector) {
+            "Survey sector must not be blank or padded"
+        }
+        require(metricSummary.isNotBlank() && metricSummary.trim() == metricSummary) {
+            "Survey metricSummary must not be blank or padded"
+        }
         require(!collectedAt.isBefore(Instant.EPOCH)) { "Survey collectedAt must not precede the epoch" }
         require(latitude == null || latitude in -90.0..90.0) { "Survey latitude out of range: $latitude" }
         require(longitude == null || longitude in -180.0..180.0) { "Survey longitude out of range: $longitude" }
@@ -92,9 +96,22 @@ data class Survey(
         require(soilMoisturePct == null || soilMoisturePct in 0.0..100.0) {
             "Survey soilMoisturePct out of range: $soilMoisturePct"
         }
+        // Elevation may be negative (below sea level) but never non-finite
+        // ("NaN" parses as a Double from text input); DBH is a diameter.
+        require(elevationM == null || elevationM.isFinite()) {
+            "Survey elevationM must be finite: $elevationM"
+        }
+        require(dbhCm == null || (dbhCm.isFinite() && dbhCm >= 0.0)) {
+            "Survey dbhCm must be finite and non-negative: $dbhCm"
+        }
         require(notes.length <= MAX_NOTES_LENGTH) { "Survey notes exceed $MAX_NOTES_LENGTH chars" }
         require(pendingCount >= 0) { "Survey pendingCount must not be negative: $pendingCount" }
-        require(photoRef == null || photoRef.isNotBlank()) { "Survey photoRef must not be blank" }
+        require(photoRef == null || (photoRef.isNotBlank() && photoRef.trim() == photoRef)) {
+            "Survey photoRef must not be blank or padded"
+        }
+        require(observations.all { it.isNotBlank() && it.trim() == it }) {
+            "Survey observations must not be blank or padded"
+        }
     }
 
     companion object {

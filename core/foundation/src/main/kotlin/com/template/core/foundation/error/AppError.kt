@@ -81,15 +81,37 @@ sealed interface AppError {
             subsystem: Subsystem = Subsystem.UNKNOWN,
             metadata: Map<String, Any> = emptyMap(),
         ): AppError = System(
-            code = "ERR_SYSTEM_${throwable.javaClass.simpleName.uppercase(Locale.ROOT)}",
+            // Anonymous/local subclasses can have a blank simpleName; walk
+            // up to the first named superclass so code/message stay usable.
+            code = "ERR_SYSTEM_${throwable.typeDisplayName().uppercase(Locale.ROOT)}",
             // Message is the class name only: throwable messages can embed
             // absolute private paths, SQL or user data and must never leak
             // into a "PII-free" field (cause still carries the throwable
             // for debug builds / logcat in-process diagnostics).
-            message = throwable.javaClass.simpleName,
+            message = throwable.typeDisplayName(),
             subsystem = subsystem,
             cause = throwable,
-            metadata = metadata,
+            // Defensive copy: a caller-owned mutable map must not be able
+            // to mutate this error (and its hashCode) after construction.
+            metadata = metadata.toMap(),
         )
+
     }
+}
+
+/**
+ * First non-blank class name walking up the superclass chain. Anonymous
+ * `Throwable` subclasses have an empty [Class.simpleName], which would
+ * produce empty log suffixes and blank error messages/codes at call sites
+ * that embed `t.javaClass.simpleName`; shared so every module can avoid
+ * that defect class with one implementation.
+ */
+fun Throwable.typeDisplayName(): String {
+    var cls: Class<*>? = javaClass
+    while (cls != null) {
+        val name = cls.simpleName
+        if (!name.isNullOrBlank()) return name
+        cls = cls.superclass
+    }
+    return "Throwable"
 }

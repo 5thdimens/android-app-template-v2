@@ -74,10 +74,50 @@ class NetworkLocationTest {
     }
 
     @Test
+    fun locationFix_rejectsNonFiniteOptionalsAndOutOfRangeBearing() {
+        // Negative altitude is legitimate (below sea level); non-finite is not.
+        LocationFix(
+            latitude = 31.0, longitude = 35.0,
+            altitudeMeters = -400.0, bearingDegrees = 360f, capturedAtMillis = 0L,
+        )
+        expectIllegalArgument("NaN altitude") {
+            LocationFix(latitude = 0.0, longitude = 0.0, altitudeMeters = Double.NaN, capturedAtMillis = 0L)
+        }
+        expectIllegalArgument("infinite altitude") {
+            LocationFix(
+                latitude = 0.0, longitude = 0.0,
+                altitudeMeters = Double.POSITIVE_INFINITY, capturedAtMillis = 0L,
+            )
+        }
+        expectIllegalArgument("NaN bearing") {
+            LocationFix(latitude = 0.0, longitude = 0.0, bearingDegrees = Float.NaN, capturedAtMillis = 0L)
+        }
+        expectIllegalArgument("negative bearing") {
+            LocationFix(latitude = 0.0, longitude = 0.0, bearingDegrees = -1f, capturedAtMillis = 0L)
+        }
+        expectIllegalArgument("bearing over 360") {
+            LocationFix(latitude = 0.0, longitude = 0.0, bearingDegrees = 360.1f, capturedAtMillis = 0L)
+        }
+        expectIllegalArgument("infinite accuracy") {
+            LocationFix(
+                latitude = 0.0, longitude = 0.0,
+                accuracyMeters = Float.POSITIVE_INFINITY, capturedAtMillis = 0L,
+            )
+        }
+        expectIllegalArgument("NaN latitude") {
+            LocationFix(latitude = Double.NaN, longitude = 0.0, capturedAtMillis = 0L)
+        }
+    }
+
+    @Test
     fun locationRequest_validatesAndPresets() {
         expectIllegalArgument("interval 0") { LocationRequest(intervalMs = 0) }
         expectIllegalArgument("timeout 0") { LocationRequest(timeoutMs = 0) }
         expectIllegalArgument("distance -1") { LocationRequest(minDistanceMeters = -1f) }
+        expectIllegalArgument("distance NaN") { LocationRequest(minDistanceMeters = Float.NaN) }
+        expectIllegalArgument("distance +Inf") {
+            LocationRequest(minDistanceMeters = Float.POSITIVE_INFINITY)
+        }
 
         assertEquals(LocationPriority.HIGH_ACCURACY, LocationRequest.HIGH_ACCURACY.priority)
         assertEquals(LocationPriority.BALANCED, LocationRequest.BALANCED.priority)
@@ -213,6 +253,17 @@ class NetworkLocationTest {
             "ERR_LOCATION_PERMISSION_DENIED",
             (result as Result.Failure).error.code,
         )
+    }
+
+    @Test
+    fun getCurrentLocation_extremeTimeout_doesNotOverflow() = runTest {
+        // timeoutMs + grace must saturate, not wrap negative (which would
+        // time out / throw before the port even runs).
+        val port = FakeLocationPort()
+        val result = GetCurrentLocationUseCase(port)(
+            LocationRequest(timeoutMs = Long.MAX_VALUE),
+        )
+        assertTrue(result is Result.Success)
     }
 
     @Test

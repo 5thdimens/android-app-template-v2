@@ -1,6 +1,7 @@
 package com.template.domain.media.usecase
 
 import com.template.core.foundation.error.AppError
+import com.template.core.foundation.error.typeDisplayName
 import com.template.core.foundation.log.Logger
 import com.template.core.foundation.log.NoOpLogger
 import com.template.core.foundation.result.AppResult
@@ -74,7 +75,7 @@ class ImportPickedImageUseCase(
             } catch (t: CancellationException) {
                 throw t
             } catch (t: Exception) {
-                logger.warn(TAG, "Prune after import threw: ${t.javaClass.simpleName}")
+                logger.warn(TAG, "Prune after import threw: ${t.typeDisplayName()}")
             }
         }
         return imported

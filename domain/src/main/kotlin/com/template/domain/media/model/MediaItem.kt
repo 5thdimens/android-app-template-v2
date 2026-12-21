@@ -63,5 +63,7 @@ internal fun String.isWellFormedImageMime(): Boolean {
     val normalized = trim().lowercase(Locale.ROOT)
     if (!normalized.startsWith("image/")) return false
     val subtype = normalized.removePrefix("image/")
-    return subtype.isNotEmpty() && subtype.all { it.isLetterOrDigit() || it == '.' || it == '+' || it == '-' }
+    return subtype.isNotEmpty() &&
+        subtype.all { it.isLetterOrDigit() || it == '.' || it == '+' || it == '-' } &&
+        subtype.any { it.isLetterOrDigit() }
 }

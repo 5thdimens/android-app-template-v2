@@ -47,6 +47,8 @@ internal fun String.isWellFormedMimeType(): Boolean {
         return false
     }
     fun String.isToken(): Boolean =
-        isNotEmpty() && all { it.isLetterOrDigit() || it in "!#$%&'*+-.^_`|~" }
-    return normalized.substring(0, slash).isToken() && normalized.substring(slash + 1).isToken()
+        isNotEmpty() && all { it.isLetterOrDigit() || it in "!#$%&'*+-.^_`|~" } &&
+            any { it.isLetterOrDigit() }
+    val subtype = normalized.substring(slash + 1)
+    return normalized.substring(0, slash).isToken() && subtype.isToken()
 }

@@ -1,6 +1,7 @@
 package com.template.domain.camera.usecase
 
 import com.template.core.foundation.error.AppError
+import com.template.core.foundation.error.typeDisplayName
 import com.template.core.foundation.log.Logger
 import com.template.core.foundation.log.NoOpLogger
 import com.template.core.foundation.result.AppResult
@@ -140,7 +141,7 @@ class CapturePhotoUseCase(
         } catch (t: CancellationException) {
             throw t
         } catch (t: Exception) {
-            logger.warn(TAG, "Prune after capture threw: ${t.javaClass.simpleName}")
+            logger.warn(TAG, "Prune after capture threw: ${t.typeDisplayName()}")
         }
     }
 
@@ -158,7 +159,7 @@ class CapturePhotoUseCase(
         } catch (t: Throwable) {
             // Includes a CancellationException thrown *by the delete impl*
             // inside NonCancellable: the original error/cancellation wins.
-            logger.warn(TAG, "Cleanup delete threw: ${t.javaClass.simpleName}")
+            logger.warn(TAG, "Cleanup delete threw: ${t.typeDisplayName()}")
         }
     }
 

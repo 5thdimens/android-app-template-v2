@@ -1,6 +1,7 @@
 package com.template.domain.camera.usecase
 
 import com.template.core.foundation.error.AppError
+import com.template.core.foundation.error.typeDisplayName
 import com.template.core.foundation.log.Logger
 import com.template.core.foundation.log.NoOpLogger
 import com.template.core.foundation.result.AppResult
@@ -111,7 +112,7 @@ class UpdateCameraConfigUseCase(
                 }
             }
         } catch (t: Throwable) {
-            logger.warn(TAG, "Config rollback threw: ${t.javaClass.simpleName}")
+            logger.warn(TAG, "Config rollback threw: ${t.typeDisplayName()}")
         }
     }
 

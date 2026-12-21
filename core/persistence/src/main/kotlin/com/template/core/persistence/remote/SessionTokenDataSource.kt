@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.template.core.foundation.error.typeDisplayName
 import com.template.core.foundation.log.Logger
 import com.template.domain.remote.port.SessionTokenStore
 import kotlinx.coroutines.CancellationException
@@ -93,7 +94,7 @@ class SessionTokenDataSource(
             } catch (t: CancellationException) {
                 throw t
             } catch (t: Exception) {
-                logger?.warn(TAG, "Saving session tokens failed (${t.javaClass.simpleName})")
+                logger?.warn(TAG, "Saving session tokens failed (${t.typeDisplayName()})")
                 false
             }
             if (!written) {
@@ -125,7 +126,7 @@ class SessionTokenDataSource(
             } catch (t: CancellationException) {
                 throw t
             } catch (t: Exception) {
-                logger?.warn(TAG, "Clearing session tokens failed (${t.javaClass.simpleName})")
+                logger?.warn(TAG, "Clearing session tokens failed (${t.typeDisplayName()})")
                 false
             }
             if (cleared) {
@@ -152,7 +153,7 @@ class SessionTokenDataSource(
             } catch (t: CancellationException) {
                 throw t
             } catch (t: Exception) {
-                logger?.warn(TAG, "Loading session tokens failed (${t.javaClass.simpleName})")
+                logger?.warn(TAG, "Loading session tokens failed (${t.typeDisplayName()})")
                 null
             }
             if (prefs != null) {

@@ -30,7 +30,9 @@ data class LocationRequest(
 ) {
     init {
         require(intervalMs > 0) { "LocationRequest intervalMs must be positive" }
-        require(minDistanceMeters >= 0f) { "LocationRequest minDistanceMeters must not be negative" }
+        require(minDistanceMeters.isFinite() && minDistanceMeters >= 0f) {
+            "LocationRequest minDistanceMeters must be finite and non-negative"
+        }
         require(timeoutMs > 0) { "LocationRequest timeoutMs must be positive" }
     }
 
@@ -74,10 +76,21 @@ data class LocationFix(
     init {
         require(latitude in -90.0..90.0) { "LocationFix latitude out of range: $latitude" }
         require(longitude in -180.0..180.0) { "LocationFix longitude out of range: $longitude" }
-        require(accuracyMeters == null || accuracyMeters >= 0f) {
-            "LocationFix accuracyMeters must not be negative"
+        require(accuracyMeters == null || (accuracyMeters.isFinite() && accuracyMeters >= 0f)) {
+            "LocationFix accuracyMeters must be finite and non-negative"
         }
-        require(speedMps == null || speedMps >= 0f) { "LocationFix speedMps must not be negative" }
+        require(altitudeMeters == null || altitudeMeters.isFinite()) {
+            "LocationFix altitudeMeters must be finite"
+        }
+        require(
+            bearingDegrees == null ||
+                (bearingDegrees.isFinite() && bearingDegrees in 0f..360f),
+        ) {
+            "LocationFix bearingDegrees must be finite and within 0..360"
+        }
+        require(speedMps == null || (speedMps.isFinite() && speedMps >= 0f)) {
+            "LocationFix speedMps must be finite and non-negative"
+        }
         require(capturedAtMillis >= 0) { "LocationFix capturedAtMillis must not precede the epoch" }
     }
 }
