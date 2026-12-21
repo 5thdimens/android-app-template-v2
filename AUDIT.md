@@ -3948,3 +3948,31 @@ re-verification, and the consciously-deferred list above).
   component), `:feature:media`, `:feature:fieldsync`,
   `:feature:settings`, `:app`. Automation stays active until this
   cycle's full clean pass completes.
+
+## Fiftieth-pass audit — Dec 21, 2026 (automation run 8: `:core:clipboard`)
+
+- RAM gate: 7.6 GiB MemAvailable at start, no stale daemons;
+  combined gate green on first attempt (12 s), daemons stopped.
+- Deep-read the single main source (90 lines) against the foundation
+  port contract. Sound as-is: every operation contained to
+  `false`/`null` (incl. binder `TransactionTooLargeException` on
+  oversized writes — platform behaviour documented in pass 22, no
+  artificial cap invented); direct-text-only reads never invoke
+  `coerceToText` (no external provider resolution on the caller
+  thread); the itemCount→getItemAt race lands in the same catch;
+  empty-clip reads as no-text on every API level (pass-22 fix
+  intact); missing-service degrades to inert. No changes.
+- Verification: `:core:clipboard:testDebugUnitTest` forced
+  `--no-build-cache` **7/7** XML-counted (round-trips incl.
+  unicode/RTL-scale text, empty-copy semantics, URI-only clip
+  never resolved, large + oversized never-throws);
+  `:core:clipboard:lintDebug` clean.
+- Progress: `:core:foundation` PASS, `:domain` PASS,
+  `:core:permissions` PASS, `:core:files` PASS,
+  `:core:persistence` PASS, `:core:camera` PASS,
+  `:core:notifications` PASS, `:core:clipboard` PASS. Next:
+  `:core:network`. Remaining queue: `:core:network`,
+  `:core:location`, `:core:telemetry`, `:core:remote`, `:data`,
+  `:ui-kit` (per component), `:feature:media`,
+  `:feature:fieldsync`, `:feature:settings`, `:app`. Automation
+  stays active until this cycle's full clean pass completes.
