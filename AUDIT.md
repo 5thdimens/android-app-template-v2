@@ -3474,3 +3474,357 @@ XML-counted (741 + TimeField partial-clear probe); gates + full
 stopped after, no emulator booted (host-only pass). Remaining
 items are the decided deferrals only (real backend/pins, keystore
 replacement, per-release API 36/37 connected re-verification).
+
+## Forty-second-pass audit — Dec 20, 2026 (automation run 1: `:core:foundation`)
+
+- RAM gate: 9.0 GiB MemAvailable at start, no stale Java/Gradle/Kotlin
+  processes found (nothing needed killing); ≥7.5 GiB rechecked before
+  every run, daemons stopped at close, no emulator booted.
+- Deep-read all 6 foundation sources + `ResultTest`. Sound as-is:
+  `Result`/`runCatchingAppError*` (CancellationException rethrows,
+  `Error`s propagate, transform-throw contract documented and tested),
+  lazy `DispatcherProvider.Default` (pass-8 fix intact),
+  `Clock.SYSTEM`, `Logger`/`NoOpLogger`, `ClipboardPort` contract.
+- **Fixed — `AppError.fromThrowable` blank `simpleName`**: anonymous
+  `Throwable` subclasses have an empty `simpleName`, producing an empty
+  `message` and code `ERR_SYSTEM_`. It now walks the superclass chain
+  to the first non-blank name. Regression test failed pre-fix, passes
+  post-fix.
+- **Hardened**: `fromThrowable` defensively copies `metadata`
+  (`toMap()`) so a caller-owned mutable map cannot mutate the error
+  (or its `hashCode`) after construction. Primary-constructor
+  `metadata` retention left as-is: no internal caller passes a mutable
+  map (grep shows only `emptyMap()` defaults and `metadata + ...`),
+  and a copy-in-constructor would break the public `metadata=` named
+  argument.
+- **Cross-module queue note** for later runs: the same blank-`simpleName`
+  pattern exists at log/message sites in `:data` (`MediaRepositoryImpl`,
+  `RefreshingAccessTokenPort`), `:core:files`, `:core:camera`,
+  `:core:persistence`, `:core:network`, `:core:location`,
+  `:core:notifications`, `:domain` use cases, and — code/message
+  affecting, same defect class as fixed here — `:core:remote`
+  `NetworkErrorMapper`. Check/fix in each module's own run; log-only
+  sites are cosmetic (empty suffix).
+- Verification: `:core:foundation:test` forced `--no-build-cache`
+  **11/11**, XML-counted (10 prior + 1 new). No `lintDebug` for this
+  pure-JVM module; full-suite re-verification belongs to the final
+  clean-pass run.
+- Progress (automation sweep cycle): `:core:foundation` PASS.
+  Next: `:domain`. Remaining queue: `:domain`, `:core:permissions`,
+  `:core:files`, `:core:persistence`, `:core:camera`,
+  `:core:notifications`, `:core:clipboard`, `:core:network`,
+  `:core:location`, `:core:telemetry`, `:core:remote`, `:data`,
+  `:ui-kit` (per component), `:feature:media`, `:feature:fieldsync`,
+  `:feature:settings`, `:app`. Automation stays active until the
+  full clean pass completes (final green run + zero open issues).
+
+## Forty-third-pass audit — Dec 20, 2026 (full sweep completion)
+
+The pass-42 queue was executed module by module (DAG order), each with
+a full source read, repro-first fixes, and module tests re-run
+XML-counted before moving on. RAM protocol (standing): MemAvailable
+checked before every Gradle invocation (≥5 GiB gate), stale
+Gradle/Kotlin daemons and any emulator found are stopped/killed
+first, one invocation at a time, daemons stopped between gates, no
+emulator booted (host-only pass; no device attached). Host this run:
+15 GiB total, 8–9 GiB available at every gate. Android builds need
+`ANDROID_HOME=~/Android/Sdk` and the provisioned Temurin JDK 21 as
+`JAVA_HOME` (system `/usr/lib/jvm` JDK is a JRE without `javac` —
+environment facts, not repo changes).
+
+### Completed the pass-42 `simpleName` queue (one shared fix)
+
+`Throwable.typeDisplayName()` added to `:core:foundation` (walks to
+the first non-blank superclass name; `fromThrowable` now uses it) and
+every remaining `t.javaClass.simpleName` site migrated: code/message
+sites in `:core:remote` `NetworkErrorMapper`, `:core:files`,
+`:core:camera`, `:data` `MediaRepositoryImpl`, plus all log-only sites
+in `:domain`, `:core:persistence`, `:core:network`,
+`:core:location`, `:core:notifications`, `:data` refresh port. Zero
+`javaClass.simpleName` reads remain in main sources (grep-verified).
+
+### `:domain` (7 repro tests, all failed pre-fix)
+
+- `LocationFix`: non-finite altitude/bearing/accuracy and bearing
+  outside 0..360 now rejected (negative accuracy/speed already were;
+  `:core:location` mapping range-guards bearing to match).
+- `Survey`: non-finite `elevationM` and non-finite/negative `dbhCm`
+  rejected at construction ("NaN" text parses to a `Double`).
+- MIME validation: subtypes (and, for generic types, the type part)
+  must contain an alphanumeric — `image/.`, `text/-.` etc. rejected
+  in `:domain` models and aligned in `:core:files`' private validator
+  (previously accepted, then failed misleadingly after promotion).
+- `GetCurrentLocationUseCase`: `timeoutMs + grace` saturates instead
+  of overflowing negative at `Long.MAX_VALUE`.
+- Survey/session use cases: the pass-throughs (`Save/Delete/Download/
+  Sync/Clear/SignIn/SignOut`) now contain throwing ports as typed
+  `ERR_SURVEY_*`/`ERR_SESSION_*` failures like every other use case;
+  `ObserveTemplatesDownloaded`/`ObserveSession`/`ObserveSessionEmail`
+  degrade to `false`/`false`/`""` instead of escaping into collectors;
+  observe catches now carry `cause`.
+
+### `:data` / `:core:files`
+
+- `RefreshingAccessTokenPort.accessToken()` contained like its refresh
+  path: a throwing token store degrades to anonymous (null) instead
+  of failing every request through the auth interceptor (repro test).
+
+### `:ui-kit` (personal full read + three independent hunts; every
+candidate personally probed before fixing)
+
+Crash fixes (each reproduced first):
+- `Slider`/`RangeSlider(steps = Int.MAX_VALUE)` threw
+  `NegativeArraySizeException` (Material tick array `steps + 1`
+  overflow): steps clamp to 0..1000.
+- `rememberPagerState(initialPage = -1)` threw
+  `IndexOutOfBoundsException`: initial page coerced ≥ 0.
+- Negative carousel `itemCount` threw `IllegalArgumentException`
+  ("size should be >=0"): count lambda clamped ≥ 0.
+- Finite-but-infinite-width slider ranges (`-MAX..MAX`) pass the old
+  sanitizer and poison Material fraction math: width must be finite.
+
+Wrong-behavior fixes:
+- `DateRangePickerState` setters silently wiped the other endpoint
+  (Material `setSelection` drops the end when start is null/crossed;
+  probed). Setters now preserve/extend the other endpoint (single-day
+  range); clearing either end clears both (documented — Material has
+  no half-open range).
+- `OtpField`: a non-digit insert into a filled box (hardware keyboard
+  letter) deleted the digit and shifted the code (`4829` → `829`,
+  probed): non-empty digit-less inserts are now ignored; deletions
+  still delete.
+- `DecimalField`: US-formatted paste `1,234.56` corrupted to
+  `1.23456` and non-ASCII digits (Arabic-Indic) were retained but
+  unparseable downstream. ASCII digits only; both-separator paste
+  treats the last separator as decimal, single-kind typing keeps the
+  first (`123.4` + `.5` stays `123.45`).
+- `RatingBar` interactive semantics published every filled star as a
+  selected radio (4 selected at 4/5, probed): exactly the boundary
+  star is now selected.
+- `Card` label path published no role: foundation clickable now
+  carries `Role.Button` (parity with the Material path).
+- `SearchBar`/`DockedSearchBar` applied the caller's modifier to both
+  collapsed and expanded surfaces (duplicate testTags probed):
+  modifier stays on the collapsed bar only.
+- `ConfirmDialog`: tall content pushed the button row off-window —
+  title/message/extras now scroll in a weighted area with buttons
+  pinned below; `extraActions` wrap in a `FlowRow` instead of
+  clipping; `TimePickerDialog` content scrolls.
+- `ExpandableText`: toggle only renders when the collapsed layout
+  actually ellipsizes (or currently expanded); expansion state is
+  keyed by the text so a rebound slot does not inherit it. (Legacy
+  Robolectric text layout always reports one line — the recreation
+  regression runs NATIVE graphics per-method.)
+- `SwipeToDismissBox` could re-fire `onDismissed` when composition
+  re-entered already-dismissed (saveable restore): fires now only on
+  the Settled→dismissed transition within a composition lifetime.
+- `CarouselDots`: zero pages render nothing (no empty pill);
+  out-of-range selection highlights the nearest dot.
+- `AvatarStack` visible faces clamped to 100 (overflow disc still
+  reports the true remainder).
+- `ZoomableImage` zoom/pan survive recreation (saveable floats);
+  `clampZoomOffset` rejects non-finite inputs.
+- IME callback no longer suppresses the default action (Next/Done
+  kept working with a callback attached); `TextAreaField` clear goes
+  through the synced edit path like `TextField`; field `minLines`
+  capped at 50 (unbounded-height parents); `ClearFieldButton` never
+  unlabeled (library `uikit_clear` fallback); `TagChip` remove
+  buttons name their tag; `InputChip` trailing glyph can be its own
+  button (`trailingIconOnClick`); CENTER_ALIGNED/MEDIUM top-bar
+  titles ellipsize like SMALL/LARGE; `RichTooltip` action dismisses
+  the tooltip; `Motion` rejects negative durations at the token
+  seam; dialog backdrop restore clears only `FLAG_BLUR_BEHIND`
+  (other window flags set meanwhile survive) and keys on density.
+- KDoc honesty: pager/carousel `itemCount`/`pageCount` and swipe
+  `confirmOnDismiss` are documented as ignored when caller state is
+  supplied (the state's own lambda/callback governs).
+
+Probed and NOT reproduced (no change): NaN `Dp` sizes in
+`Avatar`/`MaxWidthContainer`/carousel widths (layout saturates
+safely); `AdaptiveNavigation` content state across a 500↔700dp tier
+switch (saveable text survived); the earlier `OutlinedTextField
+(singleLine, maxLines=3)` probe (Material tolerates it).
+
+Consciously deferred (documented, unchanged): unbounded *authored*
+lists in `Stepper`/`SegmentedButtons`/`TagInput` chips (finite UI
+models, unlike the server-count clamps — truncating navigation/form
+controls silently would be worse); `RangeSlider` mid-drag external
+resync (no public dragging flag on the state to guard with; the
+existing comment documents convergence); snackbar severity repaint
+during exit animation and `TimeField`'s once-per-context 12/24h read
+(c cosmetic, no correctness loss); disabled `NavigationDrawerItem`
+visual dimming (semantics/guard correct; M3 1.5 dropped the enabled
+color path); `SearchBar` force-collapse global `clearFocus`
+(conditional, needs focus-ownership tracking Material does not
+expose); `Stepper` wording (needs localised strings ui-kit does not
+own).
+
+### Clean modules this pass (full read, tests green, no changes)
+
+`:core:permissions`, `:core:clipboard`, `:core:network` (log-site
+fix only), `:core:telemetry`, `:core:notifications` (log-site fix
+only), `:core:persistence` (log-site fixes only), `:core:camera`
+(log/message-site fixes only), `:core:location` (bearing guard +
+log-site fix), `:feature:media`, `:feature:settings`, `:app`,
+`:feature:fieldsync` (demo slice; its VMs' unguarded collectors are
+now covered by the `:domain` containment above).
+
+Verification (forced re-runs, XML-counted): gates
+`verifyModuleDag verifyUiKitOnly verifyDesignTokens` OK; **JVM
+765/765** (app 16, camera 22, clipboard 7, files 33, foundation 11,
+location 46, network 14, notifications 24, permissions 10,
+persistence 34, remote 63, telemetry 45, data 75, domain 66,
+fieldsync 5, media 35, settings 14, ui-kit 245) — 22 new tests this
+pass; `lintDebug` exit 0; `:app:assembleDebug` and signed
+`:app:assembleRelease` (R8) succeed, `apksigner` verified. Release
+notes: the local release gate needs `TEMPLATE_API_BASE_URL` set to a
+real-shaped https URL (key.properties is present), and one release
+attempt died on daemon Metaspace (256m cap) before a `--no-daemon`
+run with a transient 512m metaspace override succeeded — committed
+`gradle.properties` unchanged. Daemons stopped and RAM rechecked
+(≥8 GiB available at close), no emulator booted (host-only pass; no
+device attached for connected suites). A final grep resweep over the
+fixed defect classes (blank `simpleName`, unbounded `repeat(`,
+negative steps/initial page, TODO/FIXME) found no remaining sites.
+Remaining items are the decided deferrals only (real backend/pins,
+keystore replacement, per-release API 36/37 connected
+re-verification, and the consciously-deferred list above).
+
+## Forty-fourth-pass audit — Dec 21, 2026 (automation run 2: `:domain`)
+
+- RAM gate: 11 GiB MemAvailable at start, no stale Java/Gradle/Kotlin
+  processes found (nothing killed); rechecked ≥10 GiB before every
+  run, daemon stopped at close, no emulator booted. The pass-43
+  uncommitted working tree (all modules) was left intact and built on.
+- Deep-read all 36 `:domain` main sources (models, ports, use cases)
+  plus the changed test suites. Sound as-is (pass-43 fixes verified
+  in place): `LocationFix` finite/range guards, `Survey` elevation/
+  dbh finite guards, MIME alphanumeric-subtype rules, saturating
+  `GetCurrentLocationUseCase` timeout, throwing-port containment in
+  the survey/session pass-throughs, camera capture/config rollback
+  protocol, permission-observe retry budget, network changed-state
+  retry reset, prefs re-subscribe loop. No `TODO/FIXME`,
+  `GlobalScope`/`runBlocking`/`Dispatchers.*` in domain mains; no
+  Android imports (permission-name strings only, documented).
+- **Fixed — `LocationRequest(minDistanceMeters = +Inf)` accepted**:
+  the guard was `>= 0f` only, so `+Inf` passed (NaN already failed).
+  Now requires finite + non-negative, matching `LocationFix`.
+  Regression expects added (`NaN`, `+Inf`) — `+Inf` failed pre-fix.
+- **Fixed — `Survey` required-text padding hole**: the model doc
+  promises required text is non-blank *and unpadded* (corrupt-row
+  quarantine), but `sector`/`metricSummary` were blank-checked only,
+  `photoRef` had no padding check (cf. `MediaItem.ref`), and
+  `observations` elements were unchecked (blank/padded bullets
+  reached the UI). All now require unpadded/non-blank. Verified every
+  current construction site is already unpadded (data seeds, form
+  `buildSurvey` after trim, screen samples), so no caller breaks.
+  Regression test failed pre-fix, passes post-fix.
+- Accepted as-is: blank-but-present optional display fields
+  (`speciesId`/`collector`/`photoLabel`) — benign empty rendering;
+  `guarded()` plain flows emitting one safe default then completing
+  (pass-43 decision, VMs restart them); `RemoteFileInfo` optional
+  wire fields unvalidated (mapping lives in `:data`'s run).
+- Verification: `:domain:test` forced `--no-build-cache` **67/67**,
+  XML-counted (66 prior + 1 new; repro run showed exactly the 2 new
+  failures pre-fix). Pure-JVM module: no `lintDebug`.
+- Progress: `:core:foundation` PASS, `:domain` PASS. Next:
+  `:core:permissions`. Remaining queue: `:core:permissions`,
+  `:core:files`, `:core:persistence`, `:core:camera`,
+  `:core:notifications`, `:core:clipboard`, `:core:network`,
+  `:core:location`, `:core:telemetry`, `:core:remote`, `:data`,
+  `:ui-kit` (per component), `:feature:media`,
+  `:feature:fieldsync`, `:feature:settings`, `:app`. Automation
+  stays active until this cycle's full clean pass completes.
+
+## Forty-fifth-pass audit — Dec 21, 2026 (automation run 3: `:core:permissions`)
+
+- RAM gate: 11 GiB MemAvailable at start, no stale Java/Gradle
+  processes found (nothing killed); rechecked ≥10 GiB before every
+  run, daemon stopped at close, no emulator/device. Android-module
+  runs use the provisioned Temurin 21 + `ANDROID_HOME` env (pass-43
+  note). No code changes this pass — module verified clean.
+- Deep-read both main sources + both suites. Sound as-is: mapper
+  matrix (incl. pass-8 tri-state rationale: unknown+prior-ask →
+  askable, unknown+never-asked → NotDetermined), per-permission
+  rationale cache, `refreshMutex` serialization of refresh/record,
+  IO-awaited prefs load before the main-thread query, grant-clears-
+  requested (dialog and Settings paths), LOCATION_FINE satisfied by
+  a COARSE-only grant, terminal/idempotent `close()` with the
+  activity-ref resurrection race closed, async observe seeding.
+  DAG clean (`:domain` + `:core:foundation` only); manifest declares
+  CAMERA only (location permissions owned by `:core:location` —
+  confirm in its run); no TODO/FIXME/GlobalScope/MediaStore.
+- Investigated, refuted by platform source — the `commitFlagEdit`
+  fallback re-applies the *same* editor after a failed `commit()`.
+  AOSP `SharedPreferencesImpl` (API 35 source read locally): a failed
+  write does not advance `mDiskStateGeneration`, and same-editor
+  `apply()` re-queues a full-map write at the same generation, which
+  the generation guard (`mDiskStateGeneration < mcr.generation`)
+  still admits — the fallback genuinely retries persistence. No change.
+- Accepted: `observe()` on a closed port seeds `NotDetermined` for a
+  never-observed permission (production singleton is never closed;
+  the interface has no error channel); seed/warm-up `runCatching`
+  around `check()` (scope cancelled only by `close()`, so a swallowed
+  cancellation cannot outlive the scope).
+- Verification: `:core:permissions:testDebugUnitTest` forced
+  `--no-build-cache` **10/10**, XML-counted and timestamp-fresh
+  (mapper 8, Robolectric port 2); `:core:permissions:lintDebug`
+  clean (`abortOnError=true`).
+- Progress: `:core:foundation` PASS, `:domain` PASS,
+  `:core:permissions` PASS. Next: `:core:files`. Remaining queue:
+  `:core:files`, `:core:persistence`, `:core:camera`,
+  `:core:notifications`, `:core:clipboard`, `:core:network`,
+  `:core:location`, `:core:telemetry`, `:core:remote`, `:data`,
+  `:ui-kit` (per component), `:feature:media`,
+  `:feature:fieldsync`, `:feature:settings`, `:app`. Automation
+  stays active until this cycle's full clean pass completes.
+
+## Forty-sixth-pass audit — Dec 21, 2026 (automation run 4: `:core:files`)
+
+- RAM gate: 7.3 GiB MemAvailable at start, no stale Java/Gradle/Kotlin
+  processes found (nothing killed); rechecked ≥6.2 GiB before every
+  run, daemons stopped after, no emulator/device. Maintainer
+  decisions this cycle: `:feature:fieldsync` production stays
+  read-only (tests/harness + shared-module fixes only), the
+  pass-42..45 tree is built on with incremental per-module commits,
+  Tier-C connected tests use headless API 36/37 emulators.
+- Deep-read `AppFileStore` (859 lines, the module's only main source)
+  + `FileStorePort` contract + full test suite. Sound as-is:
+  canonical confinement (media/tmp/survey; roots never resolve),
+  cancel-safe copy protocol, promotion-time mtime + fsync durability,
+  structural JPEG validation (segment walk to the main EOI, EXIF
+  thumbnail cannot false-accept), sampled-decode bounds under the
+  64 MP cap, blob exemption from the orphan listing, typed refusal
+  semantics for delete; directory `check()`s sit in lazy IO init or
+  `runCatching` blocks (typed failures, never caller-thread crashes).
+- **Fixed — zero-read stream spin**: a contract-violating `InputStream`
+  returning 0 forever spun the copy loop (and its IO worker) until
+  cancellation in both `saveImageStreamTo` and `saveStreamToTemp`.
+  Both loops now fail typed after 1000 consecutive zero reads
+  (`ERR_FILE_IO_FAILED`, partial temp deleted); transient zero runs
+  stay tolerated. Repro: forever-zero fake stream hung pre-fix
+  (real-time timeout assertion), passes post-fix; a 100-zero-then-data
+  fake still imports (regression pair, +3 tests). Harness note: the
+  probes use `runBlocking`, not `runTest` — the virtual clock fires
+  timeouts before the real IO dispatcher can run (the store never
+  hops to Main here, so no pass-28 deadlock shape).
+- **Hardened — `promoteTempFile` cleanup gap**: `StoredFile`
+  construction sat outside the delete-on-failure tries after the
+  move (present in `promoteTempBlob`'s protocol, missing here). The
+  post-move block is now one try/catch-`Throwable` that deletes the
+  promoted file on cancellation or validation failure alike.
+  Unreachable via current sniffed metadata (positive dims/size,
+  well-formed MIME by construction); structural alignment, no
+  behavioural change on reachable paths.
+- Verification: `:core:files:testDebugUnitTest` forced
+  `--no-build-cache` **36/36** XML-counted (33 prior + 3 new);
+  `:core:files:lintDebug` clean (`abortOnError=true`).
+- Progress: `:core:foundation` PASS, `:domain` PASS,
+  `:core:permissions` PASS, `:core:files` PASS. Next:
+  `:core:persistence`. Remaining queue: `:core:persistence`,
+  `:core:camera`, `:core:notifications`, `:core:clipboard`,
+  `:core:network`, `:core:location`, `:core:telemetry`,
+  `:core:remote`, `:data`, `:ui-kit` (per component),
+  `:feature:media`, `:feature:fieldsync`, `:feature:settings`,
+  `:app`. Automation stays active until this cycle's full clean
+  pass completes.

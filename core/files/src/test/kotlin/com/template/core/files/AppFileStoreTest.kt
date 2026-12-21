@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -23,6 +24,7 @@ import org.junit.runner.RunWith
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.security.MessageDigest
 import java.time.Instant
 
@@ -119,6 +121,65 @@ class AppFileStoreTest {
             "ERR_FILE_TOO_LARGE",
             (result as Result.Failure).error.code,
         )
+    }
+
+    // A stream violating the InputStream contract by returning 0 forever
+    // must fail typed (and leave no partial temp), not spin an IO worker
+    // until cancellation.
+    // runBlocking (real time), not runTest: the store copies on the real IO
+    // dispatcher, and runTest's auto-advanced virtual clock would fire the
+    // timeout before the IO thread can run. The store never hops to Main,
+    // so runBlocking cannot deadlock here.
+    @Test
+    fun saveImageStream_zero_read_stream_fails_without_leaving_file() = runBlocking {
+        val result = withTimeoutOrNull(10_000) {
+            store.saveImageStream(ZeroThenDelegateInputStream(Int.MAX_VALUE, null), "image/png")
+        }
+
+        assertTrue("zero-read spin must terminate as a typed Failure, not hang", result is Result.Failure)
+        assertEquals(0, File(context.filesDir, "tmp").listFiles()?.size ?: 0)
+        assertEquals(0, File(context.filesDir, "media").listFiles()?.size ?: 0)
+    }
+
+    @Test
+    fun saveStreamToTemp_zero_read_stream_fails_without_leaving_file() = runBlocking {
+        val result = withTimeoutOrNull(10_000) {
+            store.saveStreamToTemp(ZeroThenDelegateInputStream(Int.MAX_VALUE, null), maxBytes = 1024)
+        }
+
+        assertTrue("zero-read spin must terminate as a typed Failure, not hang", result is Result.Failure)
+        assertEquals(0, File(context.filesDir, "tmp").listFiles()?.size ?: 0)
+    }
+
+    // Transient zero-length reads (a handful) stay tolerated: the guard
+    // bounds only a pathological consecutive-zero run.
+    @Test
+    fun saveImageStream_transient_zero_reads_still_succeed() = runTest {
+        val stream = ZeroThenDelegateInputStream(100, ByteArrayInputStream(pngBytes()))
+        val result = store.saveImageStream(stream, "image/png")
+        assertTrue(result is Result.Success)
+    }
+
+    private class ZeroThenDelegateInputStream(
+        zeroReads: Int,
+        private val delegate: InputStream?,
+    ) : InputStream() {
+        private var zerosLeft = zeroReads
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (zerosLeft > 0) {
+                zerosLeft--
+                return 0
+            }
+            return delegate?.read(b, off, len) ?: -1
+        }
+
+        override fun read(): Int = ByteArray(1).let { buf ->
+            when (val n = read(buf, 0, 1)) {
+                -1 -> -1
+                else -> buf[0].toInt() and 0xFF
+            }
+        }
     }
 
     @Test
@@ -553,6 +614,13 @@ class AppFileStoreTest {
         val badMime = store.promoteTempBlob(temp.ref, "not-a-mime")
         assertTrue(badMime is Result.Failure)
         assertTrue("temp must survive a failed promotion for caller cleanup", File(temp.ref).exists())
+
+        // Punctuation-only subtype is not a well-formed MIME type either:
+        // it must be rejected BEFORE the move (temp survives), matching the
+        // domain StoredBlob validator instead of failing after promotion.
+        val dotMime = store.promoteTempBlob(temp.ref, "text/.")
+        assertTrue(dotMime is Result.Failure)
+        assertTrue("temp must survive a dot-subtype rejection", File(temp.ref).exists())
     }
 
     @Test

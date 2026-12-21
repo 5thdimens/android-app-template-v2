@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import androidx.exifinterface.media.ExifInterface
 import com.template.core.foundation.dispatch.DispatcherProvider
 import com.template.core.foundation.error.AppError
+import com.template.core.foundation.error.typeDisplayName
 import com.template.core.foundation.log.Logger
 import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
@@ -21,6 +22,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
@@ -135,11 +137,22 @@ class AppFileStore(
                     try {
                         temp.outputStream().use { out ->
                             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            var consecutiveZeroReads = 0
                             while (true) {
                                 continuation.context.ensureActive()
                                 val read = input.read(buffer)
                                 if (read < 0) break
-                                if (read == 0) continue
+                                if (read == 0) {
+                                    // A contract-violating stream returning 0
+                                    // forever would spin this IO worker until
+                                    // cancellation; a bounded run of transient
+                                    // zeros stays tolerated.
+                                    if (++consecutiveZeroReads > MAX_CONSECUTIVE_ZERO_READS) {
+                                        throw IOException("Stream returned 0 bytes repeatedly")
+                                    }
+                                    continue
+                                }
+                                consecutiveZeroReads = 0
                                 total += read
                                 if (total > maxBytes) {
                                     throw TooLargeException(maxBytes)
@@ -218,27 +231,30 @@ class AppFileStore(
                 // into a discarded result must be removed here.
                 currentCoroutineContext().ensureActive()
                 val promoted = promote(temp, info.mimeType)
+                // Any failure after the move — cancellation at either
+                // activity check, or StoredFile validation rejecting the
+                // sniffed metadata — must remove the promoted file: the
+                // caller only knows the temp ref, and an unregistered
+                // img_* file would otherwise wait for the orphan grace
+                // sweep. (Mirrors promoteTempBlob's single-try protocol;
+                // the StoredFile construction previously sat outside the
+                // cleanup tries.)
                 try {
                     currentCoroutineContext().ensureActive()
-                } catch (t: CancellationException) {
+                    val stored = StoredFile(
+                        ref = promoted.absolutePath,
+                        mimeType = info.mimeType,
+                        sizeBytes = promoted.length(),
+                        widthPx = info.widthPx,
+                        heightPx = info.heightPx,
+                    )
+                    // Final activity check before returning (see saveImageStream).
+                    currentCoroutineContext().ensureActive()
+                    stored
+                } catch (t: Throwable) {
                     promoted.delete()
                     throw t
                 }
-                val stored = StoredFile(
-                    ref = promoted.absolutePath,
-                    mimeType = info.mimeType,
-                    sizeBytes = promoted.length(),
-                    widthPx = info.widthPx,
-                    heightPx = info.heightPx,
-                )
-                // Final activity check before returning (see saveImageStream).
-                try {
-                    currentCoroutineContext().ensureActive()
-                } catch (t: CancellationException) {
-                    promoted.delete()
-                    throw t
-                }
-                stored
             }
         }
 
@@ -278,11 +294,20 @@ class AppFileStore(
                     try {
                         temp.outputStream().use { out ->
                             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            var consecutiveZeroReads = 0
                             while (true) {
                                 continuation.context.ensureActive()
                                 val read = input.read(buffer)
                                 if (read < 0) break
-                                if (read == 0) continue
+                                if (read == 0) {
+                                    // Same zero-read spin guard as
+                                    // saveImageStreamTo.
+                                    if (++consecutiveZeroReads > MAX_CONSECUTIVE_ZERO_READS) {
+                                        throw IOException("Stream returned 0 bytes repeatedly")
+                                    }
+                                    continue
+                                }
+                                consecutiveZeroReads = 0
                                 total += read
                                 if (total > maxBytes) {
                                     throw GenericTooLargeException(maxBytes)
@@ -430,7 +455,7 @@ class AppFileStore(
             } catch (t: CancellationException) {
                 throw t
             } catch (t: Exception) {
-                logger?.warn(TAG, "exists() failed (${t.javaClass.simpleName})")
+                logger?.warn(TAG, "exists() failed (${t.typeDisplayName()})")
                 false
             }
         }
@@ -553,7 +578,8 @@ class AppFileStore(
         val slash = indexOf('/')
         if (slash <= 0 || slash != lastIndexOf('/') || slash == length - 1) return false
         fun String.isToken(): Boolean =
-            isNotEmpty() && all { it.isLetterOrDigit() || it in "!#$%&'*+-.^_`|~" }
+            isNotEmpty() && all { it.isLetterOrDigit() || it in "!#$%&'*+-.^_`|~" } &&
+                any { it.isLetterOrDigit() }
         return substring(0, slash).isToken() && substring(slash + 1).isToken()
     }
 
@@ -562,7 +588,7 @@ class AppFileStore(
             // Append mode: open without truncating, purely to flush.
             java.io.FileOutputStream(file, true).use { it.fd.sync() }
         } catch (t: Exception) {
-            logger?.warn(TAG, "Promoted file sync failed: ${t.javaClass.simpleName}")
+            logger?.warn(TAG, "Promoted file sync failed: ${t.typeDisplayName()}")
         }
     }
 
@@ -579,7 +605,7 @@ class AppFileStore(
                 android.system.Os.close(fd)
             }
         } catch (t: Exception) {
-            logger?.warn(TAG, "Media dir sync failed: ${t.javaClass.simpleName}")
+            logger?.warn(TAG, "Media dir sync failed: ${t.typeDisplayName()}")
         }
     }
 
@@ -820,7 +846,7 @@ class AppFileStore(
             )
             else -> AppError.System(
                 code = "ERR_FILE_IO_FAILED",
-                message = t.javaClass.simpleName,
+                message = t.typeDisplayName(),
                 subsystem = AppError.Subsystem.FILES,
                 cause = t,
             )
@@ -852,6 +878,14 @@ class AppFileStore(
 
         /** Read chunk for the entropy-data scan in hasCompleteJpegScan. */
         const val JPEG_SCAN_CHUNK_BYTES = 64 * 1024
+
+        /**
+         * Consecutive zero-length reads tolerated from a caller stream
+         * before the copy fails typed: the InputStream contract requires
+         * blocking reads for len > 0, so an unbounded run is a wedged or
+         * contract-violating stream, not data.
+         */
+        const val MAX_CONSECUTIVE_ZERO_READS = 1000
 
     }
 }
