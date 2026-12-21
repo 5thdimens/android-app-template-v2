@@ -4151,3 +4151,45 @@ re-verification, and the consciously-deferred list above).
   component), `:feature:media`, `:feature:fieldsync`,
   `:feature:settings`, `:app`. Automation stays active until this
   cycle's full clean pass completes.
+
+## Fifty-sixth-pass audit — Dec 21, 2026 (automation run 14: `:ui-kit`)
+
+- RAM gate: 7.5 GiB MemAvailable at start (11+ GiB later in the
+  run), no stale daemons; daemons stopped between gates. First
+  lint attempt failed (the recurring host flake); standalone re-run
+  exit 0 with only the pre-existing ModifierParameter warnings.
+- Deep-read all 31 ui-kit main files (11,190 lines) file by file:
+  Theme/Icons seams, Text funnel, the synced text-field adapter +
+  transformations, FieldInputs (OTP selection-aware entry, launch
+  guards), Selection sliders/tiles, SearchBar adoption sync,
+  DateTimePicker sanitizers, Dialog hero/backdrop, Scaffold/
+  Navigation, Snackbar bound queue, States/LoadingOverlay frame-
+  clock exit, Skeleton draw-phase shimmer, Display, Chip, Card,
+  Button/FAB disabled ownership, Carousel/Pager clamps, Progress
+  sanitizers, Pagination, Menu, SwipeToDismiss transition guard,
+  Connectivity, Appearance, RichText, Tooltip, PullToRefresh,
+  PermissionDialog. One defect found and fixed:
+- **Fixed — `Avatar` initials split surrogate pairs**: initials
+  took `word.first()` (a UTF-16 unit), so an emoji-led name
+  rendered a lone high surrogate as replacement garbage. Initials
+  are now taken per code point (`Character.toUpperCase(Int)` +
+  `toChars`). Repro: `Avatar(name = "😀 Vega")` publishes "😀V"
+  (failed pre-fix with a lone-surrogate initial).
+- Investigated, accepted: `MetricTile` NaN progress degrades to
+  indeterminate via the indicator sanitizer (pass-35 probe);
+  `ExpandableText` with `collapsedMaxLines <= 0` shows the toggle
+  (Text clamps to 1 line; toggle still toggles correctly);
+  FAB/segmented `state` wrappers capture the composition scope
+  (post-composition async scrolls no-op — documented pattern);
+  `CircleIconButton`'s glyph description stays a child semantics
+  node under the clickable (pass-14 reviewed shape).
+- Verification: `:ui-kit:testDebugUnitTest` forced `--no-build-cache`
+  **246/246** XML-counted (245 prior + 1 new); `:ui-kit:lintDebug`
+  clean (`abortOnError=true`; ModifierParameter/Autoboxing warnings
+  pre-existing). Tier-C instrumented residue (dialog parity) runs
+  in the final clean pass on API 36/37 emulators.
+- Progress: all `:core:*` PASS, `:domain` PASS, `:data` PASS,
+  `:ui-kit` PASS. Next: `:feature:media`. Remaining queue:
+  `:feature:media`, `:feature:fieldsync`, `:feature:settings`,
+  `:app`. Automation stays active until this cycle's full clean
+  pass completes.

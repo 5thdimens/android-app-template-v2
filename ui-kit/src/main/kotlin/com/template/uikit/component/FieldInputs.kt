@@ -570,6 +570,12 @@ fun OtpField(
                         // clipboard paste (insert-at-cursor) all land here
                         // as exactly the digits the user just entered.
                         val typed = inserted.filter { it.isDigit() }
+                        // A non-empty insert with no digits (letter typed on
+                        // a hardware keyboard, stray paste character) is
+                        // IGNORED — not a deletion. Filtering first turned
+                        // it into digit=null, wiping the box's digit and
+                        // shifting the whole code ("4829" -> "829").
+                        if (typed.isEmpty() && inserted.isNotEmpty()) return@OtpBox
                         val next = digits.toMutableList()
                         if (typed.length > 1) {
                             // Paste / autofill of multiple digits: distribute
@@ -1015,7 +1021,13 @@ private fun TagChip(
             ) {
                 Icon(
                     icon = Icons.Close,
-                    contentDescription = removeContentDescription,
+                    // Name the tag being removed: identical "Remove tag"
+                    // buttons are indistinguishable to screen readers.
+                    contentDescription = if (label.isBlank()) {
+                        removeContentDescription
+                    } else {
+                        "$removeContentDescription: $label"
+                    },
                     tint = IconTint.ON_SURFACE_VARIANT,
                     modifier = Modifier.size(Theme.spacing.iconXs),
                 )

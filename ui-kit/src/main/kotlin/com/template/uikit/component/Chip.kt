@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip as MaterialAssistChip
@@ -236,6 +237,10 @@ fun InputChip(
     avatarIcon: Icons? = null,
     trailingIcon: Icons? = null,
     trailingIconContentDescription: String? = null,
+    // When set, the trailing glyph becomes its own button (e.g. token
+    // removal) instead of a decorative slot inside the chip-wide click —
+    // previously tapping the dismiss glyph fired the chip's onClick.
+    trailingIconOnClick: (() -> Unit)? = null,
 ) {
     MaterialInputChip(
         label = { Text(text = label, role = TextRole.LABEL_MEDIUM) },
@@ -248,7 +253,19 @@ fun InputChip(
             { Icon(icon = glyph, contentDescription = null) }
         },
         trailingIcon = trailingIcon?.let { glyph ->
-            { Icon(icon = glyph, contentDescription = trailingIconContentDescription) }
+            if (trailingIconOnClick != null) {
+                {
+                    IconButton(
+                        onClick = trailingIconOnClick,
+                        icon = glyph,
+                        contentDescription = trailingIconContentDescription ?: "",
+                        enabled = enabled,
+                        modifier = Modifier.size(Theme.spacing.tileSm),
+                    )
+                }
+            } else {
+                { Icon(icon = glyph, contentDescription = trailingIconContentDescription) }
+            }
         },
     )
 }

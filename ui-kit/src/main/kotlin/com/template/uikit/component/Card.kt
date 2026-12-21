@@ -21,6 +21,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
@@ -60,7 +61,9 @@ fun Card(
             // this path previously let the ripple bleed square corners).
             modifier
                 .clip(shape.resolve())
-                .clickable(enabled = enabled, onClickLabel = onClickLabel, onClick = onClick)
+                // Role.Button for parity with the Material clickable path
+                // (probed: the foundation path published no role at all).
+                .clickable(enabled = enabled, onClickLabel = onClickLabel, role = Role.Button, onClick = onClick)
         !enabled && onClick == null -> modifier.semantics { disabled() }
         else -> modifier
     }

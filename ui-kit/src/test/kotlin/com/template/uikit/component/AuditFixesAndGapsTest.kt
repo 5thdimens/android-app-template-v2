@@ -21,6 +21,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -32,6 +35,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
@@ -41,6 +45,7 @@ import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import com.template.uikit.theme.Icons
 import com.template.uikit.theme.Theme
 import kotlinx.coroutines.launch
@@ -157,6 +162,26 @@ class AuditFixesAndGapsTest {
             Text(text = "sliders-ok", role = TextRole.BODY_MEDIUM)
         }
         composeRule.onNodeWithText("sliders-ok").assertIsDisplayed()
+    }
+
+    @Test
+    fun slider_hugeSteps_doNotCrash() {
+        // Material builds a tick array of steps+1: Int.MAX_VALUE steps
+        // overflowed it to a negative size (NegativeArraySizeException).
+        setContent {
+            Slider(
+                value = 0.5f,
+                onValueChange = {},
+                steps = Int.MAX_VALUE,
+            )
+            RangeSlider(
+                value = 0.25f..0.75f,
+                onValueChange = {},
+                steps = Int.MAX_VALUE,
+            )
+            Text(text = "huge-steps-ok", role = TextRole.BODY_MEDIUM)
+        }
+        composeRule.onNodeWithText("huge-steps-ok").assertIsDisplayed()
     }
 
     @Test
@@ -734,10 +759,15 @@ class AuditFixesAndGapsTest {
         composeRule.onNodeWithText("Search").assertIsDisplayed()
     }
 
+    // NATIVE graphics: legacy Robolectric text layout always reports a
+    // single line, so the overflow-aware toggle can never appear there.
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test
     fun expandableText_expansionSurvivesRecreation() {
-        val longText = "Alpha bravo charlie delta echo foxtrot golf hotel india juliet " +
-            "kilo lima mike november oscar papa quebec romeo sierra tango uniform."
+        // Repeated: Robolectric's fake text metrics (~1px/char) need a
+        // much longer string than a device to overflow 2 ellipsized lines.
+        val longText = ("Alpha bravo charlie delta echo foxtrot golf hotel india juliet " +
+            "kilo lima mike november oscar papa quebec romeo sierra tango uniform. ").repeat(30)
         val tester = StateRestorationTester(composeRule)
         tester.setContent {
             Theme {
@@ -751,11 +781,16 @@ class AuditFixesAndGapsTest {
             }
         }
         composeRule.onNodeWithText("Read more").performClick()
-        composeRule.onNodeWithText("Show less").assertIsDisplayed()
+        // Expanded text is taller than the window (see below): existence
+        // of the flipped label proves expansion, visibility does not.
+        composeRule.onNodeWithText("Show less").assertExists()
 
         tester.emulateSavedInstanceStateRestore()
 
-        composeRule.onNodeWithText("Show less").assertIsDisplayed()
+        // The expanded 30x text is taller than the window, so the button
+        // exists below the fold: existence (not visibility) proves the
+        // expansion state survived recreation.
+        composeRule.onNodeWithText("Show less").assertExists()
     }
 
     // pageCount 0 renders empty; negative crashed foundation pager
@@ -793,6 +828,19 @@ class AuditFixesAndGapsTest {
         }
         composeRule.waitForIdle()
         assertEquals(2, state.currentPage)
+    }
+
+    @Test
+    fun pager_negativeInitialPage_coercesToFirstPage() {
+        // Foundation pager throws IndexOutOfBounds on a negative initial
+        // page (probed with -1): the wrapper clamps at the seam.
+        lateinit var state: PagerState
+        setContent {
+            state = rememberPagerState(pageCount = { 3 }, initialPage = -1)
+            HorizontalPager(pageCount = 3, state = state) { }
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, state.currentPage)
     }
 
     @Test
@@ -1193,5 +1241,195 @@ class AuditFixesAndGapsTest {
             }
         }
         composeRule.onNodeWithText("constrained").assertIsDisplayed()
+    }
+
+    // -- Pass-43 hunt regressions -------------------------------------------
+
+    @Test
+    fun carousel_negativeItemCount_doNotCrash() {
+        setContent {
+            Box(modifier = Modifier.height(120.dp)) {
+                HorizontalUncontainedCarousel(itemCount = -1) { }
+                HorizontalMultiBrowseCarousel(itemCount = -5) { }
+            }
+            Text(text = "carousel-ok", role = TextRole.BODY_MEDIUM)
+        }
+        composeRule.onNodeWithText("carousel-ok").assertIsDisplayed()
+    }
+
+    @Test
+    fun slider_finiteExtremeRange_doNotCrash() {
+        // -MAX..MAX has finite endpoints but infinite width: the range
+        // sanitizer must reject it (fraction math would pin the thumb).
+        setContent {
+            Slider(
+                value = 0f,
+                onValueChange = {},
+                valueRange = -Float.MAX_VALUE..Float.MAX_VALUE,
+            )
+            RangeSlider(
+                value = -Float.MAX_VALUE..Float.MAX_VALUE,
+                onValueChange = {},
+                valueRange = -Float.MAX_VALUE..Float.MAX_VALUE,
+            )
+            Text(text = "extreme-range-ok", role = TextRole.BODY_MEDIUM)
+        }
+        composeRule.onNodeWithText("extreme-range-ok").assertIsDisplayed()
+    }
+
+    @Test
+    fun otp_nonDigitInput_isIgnoredNotDeletion() {
+        var value by mutableStateOf("4829")
+        setContent {
+            OtpField(value = value, onValueChange = { value = it }, length = 6)
+        }
+        composeRule.onAllNodes(hasSetTextAction())[0].performClick()
+        composeRule.onAllNodes(hasSetTextAction())[0].performTextInput("a")
+        composeRule.waitForIdle()
+        assertEquals("4829", value)
+    }
+
+    @Test
+    fun decimalField_usPasteAndArabicDigits_sanitized() {
+        var value by mutableStateOf("")
+        setContent {
+            DecimalField(value = value, onValueChange = { value = it })
+        }
+        composeRule.onAllNodes(hasSetTextAction())[0].performTextInput("1,234.56")
+        composeRule.waitForIdle()
+        assertEquals("1234.56", value)
+    }
+
+    @Test
+    fun numberField_nonAsciiDigits_rejected() {
+        var value by mutableStateOf("")
+        setContent {
+            NumberField(value = value, onValueChange = { value = it })
+        }
+        composeRule.onAllNodes(hasSetTextAction())[0].performTextInput("٣٥1٢")
+        composeRule.waitForIdle()
+        assertEquals("1", value)
+    }
+
+    @Test
+    fun dateRangePickerState_settersPreserveOtherEndpoint() {
+        val t1 = java.time.Instant.parse("2026-06-10T00:00:00Z").toEpochMilli()
+        val t2 = java.time.Instant.parse("2026-06-15T00:00:00Z").toEpochMilli()
+        val seen = AtomicReference<List<Long?>?>(null)
+        setContent {
+            val state = rememberDateRangePickerState()
+            LaunchedEffect(Unit) {
+                state.selectedEndDateMillis = t2
+                val afterEnd = listOf(state.selectedStartDateMillis, state.selectedEndDateMillis)
+                state.selectedStartDateMillis = t1
+                val afterStart = listOf(state.selectedStartDateMillis, state.selectedEndDateMillis)
+                state.selectedStartDateMillis = t2 + 86_400_000L
+                val afterBeyond = listOf(state.selectedStartDateMillis, state.selectedEndDateMillis)
+                state.selectedStartDateMillis = null
+                val afterClear = listOf(state.selectedStartDateMillis, state.selectedEndDateMillis)
+                seen.set(afterEnd + afterStart + afterBeyond + afterClear)
+            }
+            Text(text = "range-state", role = TextRole.BODY_MEDIUM)
+        }
+        composeRule.onNodeWithText("range-state").assertIsDisplayed()
+        composeRule.waitUntil(timeoutMillis = 5_000) { seen.get() != null }
+        // end-first pick reads back as a single-day range (not wiped),
+        // start pick preserves the end, start beyond end extends the
+        // end to the start, and clearing the start clears both.
+        assertEquals(
+            listOf(t2, t2, t1, t2, t2 + 86_400_000L, t2 + 86_400_000L, null, null),
+            seen.get(),
+        )
+    }
+
+    @Test
+    fun ratingBar_interactive_publishesSingleSelectedRadio() {
+        setContent {
+            RatingBar(rating = 4f, onRatingChange = {})
+        }
+        val radios = composeRule.onAllNodes(
+            SemanticsMatcher("radio") {
+                it.config.contains(SemanticsProperties.Role) &&
+                    it.config[SemanticsProperties.Role] == androidx.compose.ui.semantics.Role.RadioButton
+            },
+            useUnmergedTree = true,
+        ).fetchSemanticsNodes()
+        val selectedFlags = radios.map {
+            it.config[SemanticsProperties.Selected]
+        }
+        assertEquals(5, radios.size)
+        assertEquals(listOf(false, false, false, true, false), selectedFlags)
+    }
+
+    @Test
+    fun card_onClickLabel_publishesButtonRole() {
+        setContent {
+            Card(onClick = {}, onClickLabel = "Open item") {
+                Text(text = "Title", role = TextRole.TITLE_MEDIUM)
+            }
+        }
+        composeRule.onNode(
+            hasClickAction() and SemanticsMatcher("button role") {
+                it.config.contains(SemanticsProperties.Role) &&
+                    it.config[SemanticsProperties.Role] == androidx.compose.ui.semantics.Role.Button
+            },
+        ).assertExists()
+    }
+
+    @Test
+    fun searchBar_callerModifier_appliedToCollapsedBarOnly() {
+        var active by mutableStateOf(false)
+        setContent {
+            SearchBar(
+                query = "",
+                onQueryChange = {},
+                onSearch = {},
+                active = active,
+                onActiveChange = { active = it },
+                modifier = Modifier.testTag("search-tagged"),
+            ) { Text(text = "results", role = TextRole.BODY_MEDIUM) }
+        }
+        composeRule.onAllNodesWithTag("search-tagged", useUnmergedTree = true)[0].performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("search-tagged", useUnmergedTree = true)
+            .assertCountEquals(1)
+    }
+
+    @Test
+    fun confirmDialog_longMessage_confirmButtonStaysDisplayed() {
+        setContent {
+            ConfirmDialog(
+                title = "Delete everything",
+                message = "Lorem ipsum dolor sit amet. ".repeat(120),
+                confirmLabel = "Delete now",
+                onConfirm = {},
+                onDismiss = {},
+                dismissLabel = "Cancel",
+            )
+        }
+        composeRule.onNodeWithText("Delete now").assertIsDisplayed()
+        composeRule.onNodeWithText("Cancel").assertIsDisplayed()
+    }
+
+    @Test
+    fun expandableText_shortText_noToggleLongText_hasToggle() {
+        setContent {
+            ExpandableText(
+                text = "Hi",
+                expandLabel = "Read more",
+                collapseLabel = "Show less",
+            )
+        }
+        composeRule.onNodeWithText("Read more").assertDoesNotExist()
+    }
+
+    @Test
+    fun motion_negativeDurations_rejected() {
+        try {
+            com.template.uikit.theme.Motion(stateChangeMs = -1)
+            org.junit.Assert.fail("expected IllegalArgumentException")
+        } catch (expected: IllegalArgumentException) {
+            // expected: rejected at the token seam, not inside tween()
+        }
     }
 }

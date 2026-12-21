@@ -63,7 +63,12 @@ fun RichTooltip(
                     {
                         Button(
                             text = actionLabel,
-                            onClick = onAction,
+                            onClick = {
+                                // Dismiss first: the tooltip must not linger
+                                // over the UI the action just changed.
+                                tooltipState.dismiss()
+                                onAction()
+                            },
                             variant = ButtonVariant.TEXT,
                         )
                     }

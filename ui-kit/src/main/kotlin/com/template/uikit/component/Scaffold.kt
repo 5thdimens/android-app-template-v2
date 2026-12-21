@@ -181,7 +181,16 @@ fun TopAppBar(
         }
 
         TopAppBarVariant.CENTER_ALIGNED -> CenterAlignedTopAppBar(
-            title = { Text(text = title, role = TextRole.TITLE_LARGE) },
+            // Ellipsize like SMALL/LARGE: the wrapper default is unbounded
+            // lines, which wraps and clips mid-glyph in the 64dp bar.
+            title = {
+                Text(
+                    text = title,
+                    role = TextRole.TITLE_LARGE,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
             colors = androidx.compose.material3.TopAppBarDefaults.centerAlignedTopAppBarColors(
                 containerColor = Theme.colors.surface,
                 scrolledContainerColor = Theme.colors.surface,
@@ -200,7 +209,14 @@ fun TopAppBar(
         )
 
         TopAppBarVariant.MEDIUM -> MediumTopAppBar(
-            title = { Text(text = title, role = TextRole.HEADLINE_LARGE) },
+            title = {
+                Text(
+                    text = title,
+                    role = TextRole.HEADLINE_LARGE,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
             colors = androidx.compose.material3.TopAppBarDefaults.mediumTopAppBarColors(
                 containerColor = Theme.colors.surface,
                 scrolledContainerColor = Theme.colors.surface,

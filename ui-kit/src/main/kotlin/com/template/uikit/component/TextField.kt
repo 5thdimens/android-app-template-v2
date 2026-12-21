@@ -99,6 +99,9 @@ internal fun ImeAction.toMaterial(): UiImeAction = when (this) {
 /** Frame-time bound for polling parent adoption of an edit (see below). */
 private const val ADOPTION_WINDOW_NANOS = 1_000_000_000L
 
+/** Upper bound on a field's enforced minimum height, in lines (see clamp). */
+private const val MAX_FIELD_MIN_LINES = 50
+
 @Composable
 internal fun rememberSyncedTextFieldState(
     value: String,
@@ -194,7 +197,11 @@ internal fun rememberKeyboardActionHandler(
         } else {
             object : KeyboardActionHandler {
                 override fun onKeyboardAction(performDefaultAction: () -> Unit) {
+                    // Callback AND default action: suppressing the default
+                    // silently broke focus-advance (IME Next between
+                    // fields) whenever a callback was supplied.
                     current?.invoke()
+                    performDefaultAction()
                 }
             }
         }
@@ -208,24 +215,44 @@ internal fun rememberKeyboardActionHandler(
  * argument would sanitise the pre-edit text instead of the edit.
  */
 internal val DecimalInputTransformation: InputTransformation =
-    InputTransformation.byValue { _, proposed ->
-        var seenSeparator = false
+    InputTransformation.byValue { original, proposed ->
+        // ASCII digits only: Char.isDigit() admits non-ASCII Nd digits
+        // (Arabic-Indic, fullwidth…) which downstream toDoubleOrNull
+        // rejects — retaining them corrupts the value silently.
+        // Separator rule (see decimalIndex below): typing keeps the
+        // first separator ("123.4" + ".5" stays "123.45"); a paste with
+        // BOTH separator kinds treats the last as decimal and earlier
+        // ones as thousands grouping ("1,234.56" -> "1234.56", previously
+        // corrupted to "1.23456").
+        // Both separator kinds present -> the LAST one is decimal
+        // (thousands-grouped paste, US or EU). A single kind -> the first
+        // one is decimal (typing; second separator is dropped).
+        val hasDot = '.' in proposed
+        val hasComma = ',' in proposed
+        val decimalIndex = if (hasDot && hasComma) {
+            maxOf(proposed.lastIndexOf('.'), proposed.lastIndexOf(','))
+        } else {
+            val firstDot = proposed.indexOf('.')
+            val firstComma = proposed.indexOf(',')
+            when {
+                firstDot < 0 -> firstComma
+                firstComma < 0 -> firstDot
+                else -> minOf(firstDot, firstComma)
+            }
+        }
         buildString(proposed.length) {
-            for (char in proposed) {
+            for ((index, char) in proposed.withIndex()) {
                 when {
-                    char.isDigit() -> append(char)
-                    (char == '.' || char == ',') && !seenSeparator -> {
-                        seenSeparator = true
-                        append('.')
-                    }
+                    char in '0'..'9' -> append(char)
+                    index == decimalIndex -> append('.')
                 }
             }
         }
     }
 
-/** Keeps digits only (whole-number fields). */
+/** Keeps ASCII digits only (whole-number fields). */
 internal val NumberInputTransformation: InputTransformation =
-    InputTransformation.byValue { _, proposed -> proposed.filter { it.isDigit() } }
+    InputTransformation.byValue { _, proposed -> proposed.filter { it in '0'..'9' } }
 
 /**
  * Rejects edits that would exceed [maxLength] (previous text wins).
@@ -338,6 +365,11 @@ internal fun ClearFieldButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    // An icon-only button with no accessible name is announced as an
+    // unlabeled control: fall back to the library's own localised
+    // "Clear" string when the caller supplies null/blank.
+    val effectiveDescription = contentDescription?.takeIf { it.isNotBlank() }
+        ?: stringResource(com.template.uikit.R.string.uikit_clear)
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -349,7 +381,7 @@ internal fun ClearFieldButton(
     ) {
         Icon(
             icon = Icons.Close,
-            contentDescription = contentDescription,
+            contentDescription = effectiveDescription,
             tint = IconTint.ON_SURFACE_VARIANT,
             modifier = Modifier.size(Theme.spacing.iconSm),
         )
@@ -531,8 +563,11 @@ fun TextField(
                     } else {
                         // MultiLine requires 1 <= min <= max (throws IAE
                         // otherwise): clamp caller line counts so a bad
-                        // min/max can never crash composition.
-                        val safeMin = minLines.coerceAtLeast(1)
+                        // min/max can never crash composition. The min cap
+                        // also bounds the minimum-height arithmetic in
+                        // unbounded-height parents (scroll columns), where
+                        // an absurd minLines would demand a gigantic box.
+                        val safeMin = minLines.coerceIn(1, MAX_FIELD_MIN_LINES)
                         TextFieldLineLimits.MultiLine(
                             minHeightInLines = safeMin,
                             maxHeightInLines = maxLines.coerceAtLeast(safeMin),
@@ -817,11 +852,15 @@ fun TextAreaField(
                         ),
                         onKeyboardAction = keyboardActionHandler,
                         cursorBrush = SolidColor(colors.primary),
-                        // Clamped (1 <= min <= max): MultiLine throws IAE
-                        // on invalid caller line counts.
+                        // Clamped (1 <= min <= max, min capped): MultiLine
+                        // throws IAE on invalid caller line counts, and an
+                        // absurd min would demand a gigantic box in
+                        // unbounded-height parents.
                         lineLimits = TextFieldLineLimits.MultiLine(
-                            minHeightInLines = minLines.coerceAtLeast(1),
-                            maxHeightInLines = maxLines.coerceAtLeast(minLines.coerceAtLeast(1)),
+                            minHeightInLines = minLines.coerceIn(1, MAX_FIELD_MIN_LINES),
+                            maxHeightInLines = maxLines.coerceAtLeast(
+                                minLines.coerceIn(1, MAX_FIELD_MIN_LINES),
+                            ),
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -830,10 +869,13 @@ fun TextAreaField(
                 }
                 if (clearVisible) {
                     Box(modifier = Modifier.align(Alignment.TopEnd)) {
+                        // Through the synced edit path like [TextField]: the
+                        // button vanishes immediately and a rejecting parent
+                        // resyncs instead of leaving diverged text.
                         ClearFieldButton(
                             contentDescription = clearContentDescription,
                             enabled = enabled,
-                        ) { onValueChange("") }
+                        ) { textFieldState.clearInternalText() }
                     }
                 }
                 if (maxLength != null) {
@@ -902,7 +944,7 @@ fun OutlinedTextField(
         value.isNotEmpty()
     // Material validates 1 <= minLines <= maxLines internally and throws
     // in composition otherwise: clamp caller counts like [TextField] does.
-    val safeMinLines = minLines.coerceAtLeast(1)
+    val safeMinLines = minLines.coerceIn(1, MAX_FIELD_MIN_LINES)
     val safeMaxLines = maxLines.coerceAtLeast(safeMinLines)
     MaterialOutlinedTextField(
         value = value,

@@ -30,6 +30,9 @@ import kotlin.math.roundToInt
 /** Upper bound on eagerly composed [RatingBar] stars (see clamp there). */
 private const val MAX_RATING_STARS = 100
 
+/** Upper bound on eagerly composed [AvatarStack] faces (see clamp there). */
+private const val MAX_AVATAR_STACK_VISIBLE = 100
+
 /** Colour intent for display tiles (metric/avatar fills). */
 enum class DisplayTint { PRIMARY_CONTAINER, SECONDARY_CONTAINER, TERTIARY_CONTAINER, SURFACE_VARIANT }
 
@@ -51,7 +54,11 @@ fun Avatar(
         .split(Regex("""\s+"""))
         .filter { it.isNotEmpty() }
         .take(2)
-        .joinToString("") { it.first().uppercaseChar().toString() }
+        // First CODE POINT (not UTF-16 unit): an emoji-led name must not
+        // leave a lone surrogate half as the initial.
+        .joinToString("") { word ->
+            String(Character.toChars(Character.toUpperCase(word.codePointAt(0))))
+        }
         .ifEmpty { "?" }
     Box(
         modifier = modifier
@@ -98,7 +105,11 @@ fun AvatarStack(
     modifier: Modifier = Modifier,
     maxVisible: Int = 3,
 ) {
-    val visible = names.take(maxVisible.coerceAtLeast(0))
+    // Faces compose eagerly in a Row: an absurd maxVisible (a server
+    // attendee total passed by mistake) would hang composition — clamp
+    // like the other eager counts; the overflow disc still reports the
+    // true remainder.
+    val visible = names.take(maxVisible.coerceIn(0, MAX_AVATAR_STACK_VISIBLE))
     val overflow = names.size - visible.size
     Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
         visible.forEachIndexed { index, name ->
@@ -157,6 +168,8 @@ fun RatingBar(
     Row(
         modifier = modifier.semantics(mergeDescendants = merge) {
             contentDescription?.let { this.contentDescription = it }
+            // (Single-selected radio semantics are published per-star
+            // below: exactly the star at the rating boundary is selected.)
         },
         horizontalArrangement = Arrangement.spacedBy(Theme.spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
@@ -173,7 +186,7 @@ fun RatingBar(
                         Modifier
                             .semantics {
                                 role = Role.RadioButton
-                                selected = isFilled
+                                selected = index == filled - 1
                             }
                             .clickable(role = Role.RadioButton) { onRatingChange((index + 1).toFloat()) }
                     } else {

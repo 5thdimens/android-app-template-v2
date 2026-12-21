@@ -150,9 +150,23 @@ private fun sanitizeRange(range: ClosedFloatingPointRange<Float>): ClosedFloatin
     // MAX_VALUE; Inf + 1f == Inf): the range is still degenerate or
     // non-finite, which Material states cannot consume. Fall back to a
     // unit range so a caller bug degrades visually instead of throwing.
-    if (!lo.isFinite() || !hi.isFinite() || hi <= lo) return 0f..1f
+    // The width check matters too: -MAX..MAX has finite endpoints but an
+    // infinite width, which poisons Material's fraction math (mid-range
+    // values pin the thumb at the start edge).
+    if (!lo.isFinite() || !hi.isFinite() || hi <= lo || !(hi - lo).isFinite()) return 0f..1f
     return lo..hi
 }
+
+/**
+ * Upper bound on slider [Slider]-style discrete steps. Material builds a
+ * tick array of `steps + 1` entries: `Int.MAX_VALUE` steps overflows that
+ * size to a negative array length and crashes composition (probed), and
+ * even a merely huge count would draw thousands of ticks per frame.
+ * 1000 ticks is far beyond any real discrete slider.
+ */
+private const val MAX_SLIDER_STEPS = 1000
+
+private fun sanitizeSteps(steps: Int): Int = steps.coerceIn(0, MAX_SLIDER_STEPS)
 
 /** NaN values pass straight through coerceIn (all comparisons false) and
  * would poison the thumb fraction: degrade NaN to the range start. */
@@ -179,7 +193,7 @@ fun Slider(
     // Inverted/degenerate valueRange and negative steps are caller bugs
     // that throw inside SliderState; sanitize instead of crashing.
     val safeRange = sanitizeRange(valueRange)
-    val safeSteps = steps.coerceAtLeast(0)
+    val safeSteps = sanitizeSteps(steps)
     val sliderState = remember(safeRange, safeSteps) {
         SliderState(value.sanitizedValueIn(safeRange), safeSteps, safeRange)
     }
@@ -409,7 +423,7 @@ fun RangeSlider(
     // crash inside RangeSliderState; order the pair first, and sanitize
     // valueRange/steps the same way as [Slider].
     val safeRange = sanitizeRange(valueRange)
-    val safeSteps = steps.coerceAtLeast(0)
+    val safeSteps = sanitizeSteps(steps)
     val orderedStart = minOf(value.start, value.endInclusive).sanitizedValueIn(safeRange)
     val orderedEnd = maxOf(value.start, value.endInclusive).sanitizedValueIn(safeRange)
     val rangeState = remember(safeRange, safeSteps) {

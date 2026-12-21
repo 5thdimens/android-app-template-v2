@@ -12,7 +12,9 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -109,10 +111,22 @@ fun SwipeToDismissBox(
     // dismiss value, so capturing `onDismissed` directly could fire a
     // stale (previous item's) lambda after the row is rebound.
     val currentOnDismissed by rememberUpdatedState(onDismissed)
+    // Fire only on the Settled -> dismissed TRANSITION within this
+    // composition lifetime: entering composition already-dismissed (a
+    // saveable-state restore after rotation/process death) must not
+    // re-fire onDismissed for a dismissal the previous incarnation
+    // already reported.
+    var lastDismissValue by remember(materialState) {
+        mutableStateOf(materialState.currentValue)
+    }
     LaunchedEffect(materialState.currentValue) {
-        if (materialState.currentValue != SwipeToDismissBoxValue.Settled) {
+        val current = materialState.currentValue
+        if (lastDismissValue == SwipeToDismissBoxValue.Settled &&
+            current != SwipeToDismissBoxValue.Settled
+        ) {
             currentOnDismissed()
         }
+        lastDismissValue = current
     }
     MaterialSwipeToDismissBox(
         state = materialState,

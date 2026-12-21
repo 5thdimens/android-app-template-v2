@@ -222,7 +222,7 @@ class SpecimenComponentsTest {
                 )
             }
         }
-        composeRule.onAllNodesWithContentDescription("Remove tag")[0].performClick()
+        composeRule.onAllNodesWithContentDescription("Remove tag: Oak Canopy")[0].performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Oak Canopy").assertDoesNotExist()
         composeRule.onNodeWithText("Sector 4").assertIsDisplayed()
@@ -248,7 +248,7 @@ class SpecimenComponentsTest {
                 )
             }
         }
-        val removeTarget = hasClickAction() and hasContentDescription("Remove tag")
+        val removeTarget = hasClickAction() and hasContentDescription("Remove tag: Oak Canopy")
         assertTouchTargetsAtLeast48dp(expectedCount = 1, matcher = removeTarget)
         clickTopRing(composeRule.onAllNodes(removeTarget)[0])
         composeRule.waitForIdle()

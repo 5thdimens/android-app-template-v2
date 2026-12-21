@@ -95,6 +95,7 @@ fun Text(
     // tabular figures per the stitch screens; species names set italic.
     tabularNums: Boolean = false,
     italic: Boolean = false,
+    onTextLayout: ((androidx.compose.ui.text.TextLayoutResult) -> Unit)? = null,
 ) {
     val base = role?.toTextStyle() ?: androidx.compose.material3.LocalTextStyle.current
     MaterialText(
@@ -111,6 +112,7 @@ fun Text(
         // that renders a copy bound (e.g. ExpandableText collapsed=0).
         maxLines = maxLines.coerceAtLeast(1),
         overflow = overflow,
+        onTextLayout = onTextLayout,
     )
 }
 

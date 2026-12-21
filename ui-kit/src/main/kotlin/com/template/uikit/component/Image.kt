@@ -125,8 +125,13 @@ internal fun clampZoomOffset(
     width: Float,
     height: Float,
 ): Offset {
-    // NaN scale/offset would make coerceIn throw (min > max after NaN math).
-    if (scale.isNaN() || offset.x.isNaN() || offset.y.isNaN()) return Offset.Zero
+    // NaN scale/offset would make coerceIn throw (min > max after NaN math);
+    // non-finite values would pass Inf bounds straight through coerceIn.
+    if (!scale.isFinite() || !offset.x.isFinite() || !offset.y.isFinite() ||
+        !width.isFinite() || !height.isFinite()
+    ) {
+        return Offset.Zero
+    }
     if (scale <= 1f || width <= 0f || height <= 0f) return Offset.Zero
     val maxX = ((scale - 1f) * width / 2f).coerceAtLeast(0f)
     val maxY = ((scale - 1f) * height / 2f).coerceAtLeast(0f)
@@ -152,8 +157,11 @@ fun ZoomableImage(
 ) {
     // Keyed to model: zooming one photo must not leak into the next
     // (e.g. pages of a HorizontalPager reusing this composable).
-    var scale by remember(model) { mutableFloatStateOf(1f) }
-    var offset by remember(model) { mutableStateOf(Offset.Zero) }
+    // Saveable (as primitive floats): rotation/fold/process recreation
+    // restores the user's zoom instead of snapping back to fit.
+    var scale by androidx.compose.runtime.saveable.rememberSaveable(model) { mutableFloatStateOf(1f) }
+    var offsetX by androidx.compose.runtime.saveable.rememberSaveable(model) { mutableFloatStateOf(0f) }
+    var offsetY by androidx.compose.runtime.saveable.rememberSaveable(model) { mutableFloatStateOf(0f) }
     // coerceIn(1f, maxScale) throws when maxScale < 1 (or NaN): sanitize
     // at entry so a bad caller value degrades to non-zoomable, not a crash.
     // +Infinity passes the NaN/<1 checks but would put a non-finite scale
@@ -174,7 +182,8 @@ fun ZoomableImage(
         if (scale.isNaN() || scale < 1f) scale = 1f
         if (scale > safeMaxScale) {
             scale = safeMaxScale
-            offset = Offset.Zero
+            offsetX = 0f
+            offsetY = 0f
         }
     }
     Box(
@@ -186,23 +195,25 @@ fun ZoomableImage(
                     if (zoom.isNaN()) return@detectTransformGestures
                     val newScale = (scale * zoom).coerceIn(1f, safeMaxScale)
                     scale = newScale
-                    offset = clampZoomOffset(
-                        offset = offset + pan,
+                    val clamped = clampZoomOffset(
+                        offset = Offset(offsetX, offsetY) + pan,
                         scale = newScale,
                         width = size.width.toFloat(),
                         height = size.height.toFloat(),
                     )
+                    offsetX = clamped.x
+                    offsetY = clamped.y
                 }
             }
             .pointerInput(model, safeMaxScale, safeDoubleTapScale) {
                 detectTapGestures(onDoubleTap = {
                     if (scale > 1f) {
                         scale = 1f
-                        offset = Offset.Zero
                     } else {
                         scale = safeDoubleTapScale
-                        offset = Offset.Zero
                     }
+                    offsetX = 0f
+                    offsetY = 0f
                 })
             },
     ) {
@@ -211,8 +222,8 @@ fun ZoomableImage(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                translationX = offset.x
-                translationY = offset.y
+                translationX = offsetX
+                translationY = offsetY
             }
         when (model) {
             is ImageBitmap -> FoundationImage(

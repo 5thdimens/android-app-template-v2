@@ -65,12 +65,17 @@ class CarouselState internal constructor(
 @Composable
 fun rememberCarouselState(itemCount: () -> Int): CarouselState {
     val scope = rememberCoroutineScope()
-    val delegate = MaterialRememberCarouselState(itemCount = itemCount)
+    // Foundation pager/lazy-layout counts must be >= 0 (probed:
+    // IllegalArgumentException "size should be >=0" at measure).
+    val delegate = MaterialRememberCarouselState(itemCount = { itemCount().coerceAtLeast(0) })
     return remember(delegate, scope) { CarouselState(delegate, scope) }
 }
 
 /**
  * Multi-browse horizontal carousel (large hero item + peeking next items).
+ * When [state] is supplied, ITS item-count lambda governs the carousel
+ * and [itemCount] is ignored (the count lives with the remembered state)
+ * — pass the same count to both or omit [state].
  *
  * The [content] receiver (`CarouselItemScope`) is the one deliberate
  * Material-type exposure in this library — like `LazyListScope`, items
@@ -99,7 +104,10 @@ fun HorizontalMultiBrowseCarousel(
     }
 }
 
-/** Uncontained horizontal carousel (items size to [itemWidth], edge-to-edge bleed). */
+/**
+ * Uncontained horizontal carousel (items size to [itemWidth], edge-to-edge bleed).
+ * When [state] is supplied, its item-count lambda governs and [itemCount]
+ * is ignored (see [HorizontalMultiBrowseCarousel]). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HorizontalUncontainedCarousel(
@@ -157,7 +165,9 @@ fun rememberPagerState(
 ): PagerState {
     val scope = rememberCoroutineScope()
     val delegate = FoundationRememberPagerState(
-        initialPage = initialPage,
+        // Foundation throws IndexOutOfBounds on a negative initial page
+        // (probed); over-large pages are coerced by the foundation itself.
+        initialPage = initialPage.coerceAtLeast(0),
         // Foundation pager crashes on a negative count (interval list
         // size >= 0): clamp at the wrapper seam so a caller-computed
         // count (e.g. items.size - 1 gone wrong) degrades to empty.
@@ -166,7 +176,10 @@ fun rememberPagerState(
     return remember(delegate, scope) { PagerState(delegate, scope) }
 }
 
-/** Full-bleed horizontal pager (the stitch Submission Detail hero gallery). */
+/**
+ * Full-bleed horizontal pager (the stitch Submission Detail hero gallery).
+ * When [state] is supplied, its page-count lambda governs and [pageCount]
+ * is ignored. */
 @Composable
 fun HorizontalPager(
     pageCount: Int,
@@ -187,7 +200,9 @@ fun HorizontalPager(
     }
 }
 
-/** Full-bleed vertical pager (top-to-bottom page flow); same state contract as [HorizontalPager]. */
+/**
+ * Full-bleed vertical pager (top-to-bottom page flow); same state contract
+ * as [HorizontalPager] (a supplied [state]'s count lambda governs). */
 @Composable
 fun VerticalPager(
     pageCount: Int,
@@ -223,6 +238,11 @@ fun CarouselDots(
     modifier: Modifier = Modifier,
 ) {
     val spacing = Theme.spacing
+    // Zero/negative pages render nothing (no empty pill); an out-of-range
+    // selection highlights the nearest real dot instead of none.
+    val safeCount = pageCount.coerceIn(0, MAX_CAROUSEL_DOTS)
+    if (safeCount == 0) return
+    val safeSelected = selectedIndex.coerceIn(0, safeCount - 1)
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(50))
@@ -234,14 +254,14 @@ fun CarouselDots(
         ) {
             // Dots compose eagerly in a Row: clamp absurd counts (e.g. a
             // server total passed by mistake) so they cannot hang/OOM.
-            repeat(pageCount.coerceIn(0, MAX_CAROUSEL_DOTS)) { index ->
+            repeat(safeCount) { index ->
                 Box(
                     modifier = Modifier
                         .size(spacing.gapXs)
                         .clip(CircleShape)
                         .background(
                             Theme.colors.onPrimary.copy(
-                                alpha = if (index == selectedIndex) 1f else 0.45f,
+                                alpha = if (index == safeSelected) 1f else 0.45f,
                             ),
                         ),
                 )

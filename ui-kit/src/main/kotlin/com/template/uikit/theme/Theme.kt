@@ -216,7 +216,15 @@ data class Motion(
     val stateChangeMs: Int = 120,
     val surfaceEnterMs: Int = 220,
     val surfaceExitMs: Int = 150,
-)
+) {
+    init {
+        // Negative durations surface later as tween() IAEs deep inside
+        // components (LoadingOverlay et al.): reject at the token seam.
+        require(stateChangeMs >= 0 && surfaceEnterMs >= 0 && surfaceExitMs >= 0) {
+            "Motion durations must be non-negative"
+        }
+    }
+}
 
 internal val LocalMotion = staticCompositionLocalOf { Motion() }
 

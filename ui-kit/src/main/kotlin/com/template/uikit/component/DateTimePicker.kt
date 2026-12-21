@@ -207,8 +207,16 @@ fun DatePickerDialog(
 /**
  * Ui-kit-owned date-range picker state (wraps Material
  * `MaterialDateRangePickerState`). Dates cross as epoch millis; null
- * endpoints mean "not chosen yet". Selection is coerced start<=end by
- * Material itself.
+ * endpoints mean "not chosen yet".
+ *
+ * Per-endpoint setters preserve the other endpoint: Material's
+ * `setSelection` drops the end whenever start is null or start > end
+ * (verified against the Material3 bytecode), so a naive pass-through
+ * silently wiped a valid end on every start-only write (probed). The
+ * wrapper instead extends the other endpoint to the written value
+ * (single-day range) when the pair would cross or the other side is
+ * unset; writing null to either end clears the whole selection, since
+ * Material has no representable half-open range.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 class DateRangePickerState internal constructor(
@@ -219,19 +227,25 @@ class DateRangePickerState internal constructor(
     var selectedStartDateMillis: Long?
         get() = delegate.selectedStartDateMillis
         set(value) {
-            delegate.setSelection(
-                value.clampedTo(safeBounds),
-                delegate.selectedEndDateMillis.clampedTo(safeBounds),
-            )
+            val start = value.clampedTo(safeBounds)
+            if (start == null) {
+                delegate.setSelection(null, null)
+            } else {
+                val end = delegate.selectedEndDateMillis.clampedTo(safeBounds)
+                delegate.setSelection(start, if (end == null || end < start) start else end)
+            }
         }
 
     var selectedEndDateMillis: Long?
         get() = delegate.selectedEndDateMillis
         set(value) {
-            delegate.setSelection(
-                delegate.selectedStartDateMillis.clampedTo(safeBounds),
-                value.clampedTo(safeBounds),
-            )
+            val end = value.clampedTo(safeBounds)
+            if (end == null) {
+                delegate.setSelection(null, null)
+            } else {
+                val start = delegate.selectedStartDateMillis.clampedTo(safeBounds)
+                delegate.setSelection(if (start == null || start > end) end else start, end)
+            }
         }
 
     val yearRange: IntRange get() = delegate.yearRange
@@ -397,7 +411,11 @@ fun TimePickerDialog(
     val effective = state ?: internalState
     Dialog(onDismissRequest = onDismiss, modifier = modifier) {
         Column(
-            modifier = Modifier.padding(Theme.spacing.xl),
+            // Scrollable so small/landscape windows (or large font
+            // scales) cannot push the confirm row off-window.
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(Theme.spacing.xl),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (title != null) {

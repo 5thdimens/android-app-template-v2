@@ -372,9 +372,13 @@ fun SearchBar(
     if (searchBarState.currentValue == SearchBarValue.Expanded ||
         searchBarState.targetValue == SearchBarValue.Expanded
     ) {
+        // The caller's modifier (testTag, width, padding…) belongs to the
+        // collapsed bar only: applying it to BOTH surfaces duplicated
+        // testTags (probed: 2 tagged nodes after expand) and constrained
+        // the full-screen surface with collapsed-bar intent.
         ExpandedFullScreenSearchBar(
             state = searchBarState,
-            modifier = modifier,
+            modifier = Modifier,
             collapsedShape = ShapeToken.FULL.resolve(),
             colors = SearchBarDefaults.colors(containerColor = Theme.statusColors.surface3),
             inputField = inputField,
@@ -443,9 +447,10 @@ fun DockedSearchBar(
     if (searchBarState.currentValue == SearchBarValue.Expanded ||
         searchBarState.targetValue == SearchBarValue.Expanded
     ) {
+        // Caller modifier stays on the collapsed bar only (see SearchBar).
         ExpandedDockedSearchBar(
             state = searchBarState,
-            modifier = modifier,
+            modifier = Modifier,
             shape = ShapeToken.FULL.resolve(),
             colors = SearchBarDefaults.colors(containerColor = Theme.statusColors.surface3),
             inputField = inputField,

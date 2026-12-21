@@ -108,6 +108,16 @@ class PatternComponentsTest {
     }
 
     @Test
+    fun avatar_emojiInitial_keepsCodePointIntact() {
+        // Initials must be taken per code point: a first-UTF-16-unit slice
+        // of an emoji-led name leaves a lone surrogate (replacement glyph).
+        composeRule.setContent {
+            Theme { Avatar(name = "😀 Vega") }
+        }
+        composeRule.onNodeWithText("😀V").assertIsDisplayed()
+    }
+
+    @Test
     fun avatarStack_showsOverflowCount() {
         composeRule.setContent {
             Theme {
@@ -215,7 +225,7 @@ class PatternComponentsTest {
         composeRule.setContent {
             Theme {
                 ExpandableText(
-                    text = "One two three four five six seven eight nine ten eleven twelve.",
+                    text = "One two three four five six seven eight nine ten eleven twelve. ".repeat(30),
                     expandLabel = "Read more",
                     collapseLabel = "Show less",
                 )

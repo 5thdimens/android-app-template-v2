@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -28,7 +29,14 @@ fun ExpandableText(
     color: TextColor = TextColor.DEFAULT,
     initiallyExpanded: Boolean = false,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
+    // Keyed by the text itself: a rebound slot (list recycling, a new
+    // record in the same position) must not inherit the previous
+    // record's expanded state.
+    var expanded by rememberSaveable(text, collapsedMaxLines) { mutableStateOf(initiallyExpanded) }
+    // The toggle only makes sense when the collapsed layout actually
+    // ellipsizes (or the text is currently expanded): short text that
+    // fits showed a no-op "Read more" that merely flipped its label.
+    var showToggle by remember(text, collapsedMaxLines) { mutableStateOf(initiallyExpanded) }
     Column(modifier = modifier.testTag("expandable_text")) {
         Text(
             text = text,
@@ -40,15 +48,21 @@ fun ExpandableText(
             } else {
                 androidx.compose.ui.text.style.TextOverflow.Ellipsis
             },
+            onTextLayout = { layout ->
+                showToggle = expanded || layout.didOverflowHeight ||
+                    layout.lineCount > collapsedMaxLines
+            },
         )
-        // The button label itself is the accessible name — no extra
-        // semantics node (that read the label twice to screen readers).
-        Button(
-            text = if (expanded) collapseLabel else expandLabel,
-            onClick = { expanded = !expanded },
-            variant = ButtonVariant.TEXT,
-            modifier = Modifier.padding(top = Theme.spacing.xs),
-        )
+        if (showToggle) {
+            // The button label itself is the accessible name — no extra
+            // semantics node (that read the label twice to screen readers).
+            Button(
+                text = if (expanded) collapseLabel else expandLabel,
+                onClick = { expanded = !expanded },
+                variant = ButtonVariant.TEXT,
+                modifier = Modifier.padding(top = Theme.spacing.xs),
+            )
+        }
     }
 }
 

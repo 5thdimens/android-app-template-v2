@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -110,6 +112,7 @@ private fun DialogVariant.heroColor(): Color = when (this) {
  * Render conditionally (`if (show) ConfirmDialog(...)`) as with the
  * Material original so exit animations run on dismissal.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConfirmDialog(
     title: String,
@@ -156,12 +159,24 @@ fun ConfirmDialog(
                 if (glyph != null) {
                     DialogHero(variant = variant, glyph = glyph, customIcon = icon != null)
                 }
+                // Title/message/extras scroll within the window height and
+                // the button row stays pinned below them: a long message
+                // (or large font scale / landscape) previously pushed the
+                // buttons past the dialog window edge — unreachable, and
+                // with dismissal disabled the only exit was stranded.
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(Theme.spacing.md),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(Theme.spacing.xl),
+                        .weight(1f, fill = false)
+                        .verticalScroll(androidx.compose.foundation.rememberScrollState())
+                        .padding(
+                            start = Theme.spacing.xl,
+                            end = Theme.spacing.xl,
+                            top = Theme.spacing.xl,
+                            bottom = Theme.spacing.md,
+                        ),
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -181,11 +196,14 @@ fun ConfirmDialog(
                         )
                     }
                     if (extraActions.isNotEmpty()) {
-                        Row(
+                        // FlowRow: many/long extra actions wrap instead of
+                        // clipping past the card edge.
+                        androidx.compose.foundation.layout.FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(
                                 Theme.spacing.sm,
                                 Alignment.End,
                             ),
+                            verticalArrangement = Arrangement.spacedBy(Theme.spacing.xs),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             extraActions.forEach { extra ->
@@ -208,33 +226,38 @@ fun ConfirmDialog(
                             }
                         }
                     }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(Theme.spacing.sm),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = Theme.spacing.xs),
-                    ) {
-                        if (dismissLabel != null) {
-                            Button(
-                                text = dismissLabel,
-                                onClick = onDismiss,
-                                variant = ButtonVariant.SURFACE,
-                                enabled = dismissEnabled,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(Theme.spacing.sm),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = Theme.spacing.xl,
+                            end = Theme.spacing.xl,
+                            top = Theme.spacing.xs,
+                            bottom = Theme.spacing.xl,
+                        ),
+                ) {
+                    if (dismissLabel != null) {
                         Button(
-                            text = confirmLabel,
-                            onClick = onConfirm,
-                            variant = if (variant == DialogVariant.ERROR) {
-                                ButtonVariant.DESTRUCTIVE
-                            } else {
-                                ButtonVariant.PRIMARY
-                            },
-                            enabled = confirmEnabled,
+                            text = dismissLabel,
+                            onClick = onDismiss,
+                            variant = ButtonVariant.SURFACE,
+                            enabled = dismissEnabled,
                             modifier = Modifier.weight(1f),
                         )
                     }
+                    Button(
+                        text = confirmLabel,
+                        onClick = onConfirm,
+                        variant = if (variant == DialogVariant.ERROR) {
+                            ButtonVariant.DESTRUCTIVE
+                        } else {
+                            ButtonVariant.PRIMARY
+                        },
+                        enabled = confirmEnabled,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
@@ -459,7 +482,7 @@ private fun DialogBackdropBlur() {
     val view = LocalView.current
     val density = LocalDensity.current
     val blurRadius = Theme.spacing.dialogBackdropBlur
-    DisposableEffect(view, blurRadius) {
+    DisposableEffect(view, blurRadius, density) {
         val provider = (view as? DialogWindowProvider)
             ?: (view.parent as? DialogWindowProvider)
         val window = provider?.window
@@ -481,7 +504,10 @@ internal class DialogBackdropHandle(
     fun restore() {
         try {
             val attrs = window.attributes
-            attrs.flags = originalFlags
+            // Clear ONLY the blur flag we added: wholesale-restoring the
+            // original flags would discard flags other code set on the
+            // window while the dialog was showing.
+            attrs.flags = attrs.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 attrs.blurBehindRadius = 0
             }
