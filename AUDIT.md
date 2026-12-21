@@ -3976,3 +3976,32 @@ re-verification, and the consciously-deferred list above).
   `:ui-kit` (per component), `:feature:media`,
   `:feature:fieldsync`, `:feature:settings`, `:app`. Automation
   stays active until this cycle's full clean pass completes.
+
+## Fifty-first-pass audit — Dec 21, 2026 (automation run 9: `:core:network`)
+
+- RAM gate: 7.4 GiB MemAvailable at start, no stale daemons;
+  combined gate green first attempt, daemons stopped after.
+- Deep-read the single main source (329 lines): default-network
+  callback flow with tracker/gate ordering, IO-confined snapshots,
+  exceptional-close registration failure (retry-budget honesty),
+  unlimited downstream buffer, containment to OFFLINE, VPN-first
+  transport mapping. No changes — verified clean. Notes: the gate
+  marks a generation emitted before `trySend` runs; a failed send
+  would consume the generation, but the `Channel.UNLIMITED` buffer
+  forwarder drains the 64-slot producer channel eagerly (the
+  pass-38 burst-drop fix), so the residual is theoretical;
+  `openNetworkSettings` from a background context is platform-
+  blocked silently and contained per-intent (callers are foreground
+  UI actions; the no-op is the honest outcome).
+- Verification: `:core:network:testDebugUnitTest` forced
+  `--no-build-cache` **14/14** XML-counted (port + tracker + gate
+  suites); `:core:network:lintDebug` clean.
+- Progress: `:core:foundation` PASS, `:domain` PASS,
+  `:core:permissions` PASS, `:core:files` PASS,
+  `:core:persistence` PASS, `:core:camera` PASS,
+  `:core:notifications` PASS, `:core:clipboard` PASS,
+  `:core:network` PASS. Next: `:core:location`. Remaining queue:
+  `:core:location`, `:core:telemetry`, `:core:remote`, `:data`,
+  `:ui-kit` (per component), `:feature:media`,
+  `:feature:fieldsync`, `:feature:settings`, `:app`. Automation
+  stays active until this cycle's full clean pass completes.

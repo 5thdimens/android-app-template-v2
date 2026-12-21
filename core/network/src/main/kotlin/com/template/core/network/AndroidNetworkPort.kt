@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import com.template.core.foundation.dispatch.DispatcherProvider
+import com.template.core.foundation.error.typeDisplayName
 import com.template.core.foundation.log.Logger
 import com.template.domain.network.model.NetworkState
 import com.template.domain.network.model.NetworkTransport
@@ -199,7 +200,7 @@ class AndroidNetworkPort(
         // Fixed message + class name only via the logger's release gating:
         // binder failures must not embed platform detail in permanent logs
         // beyond the exception type. Degrades to OFFLINE per contract.
-        logger?.warn(TAG, "Network snapshot failed (${t.javaClass.simpleName})")
+        logger?.warn(TAG, "Network snapshot failed (${t.typeDisplayName()})")
         NetworkState.OFFLINE
     }
 
