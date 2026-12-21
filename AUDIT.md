@@ -4120,3 +4120,34 @@ re-verification, and the consciously-deferred list above).
   `:feature:media`, `:feature:fieldsync`, `:feature:settings`,
   `:app`. Automation stays active until this cycle's full clean
   pass completes.
+
+## Fifty-fifth-pass audit — Dec 21, 2026 (automation run 13: `:data`)
+
+- RAM gate: 7.5 GiB MemAvailable at start, no stale daemons;
+  separate test/lint invocations with `--stop` between, ≥6.2 GiB.
+- Deep-read all 6 main sources (1,435 lines): media repository
+  (sweep mutex state machine, cancel-transaction rollback protocol,
+  mass-orphan guard, corrupt-row quarantine), token refresh
+  orchestration, remote file transfer + bounded error parse,
+  in-memory survey/session fakes. No code changes — verified clean.
+  Investigated, accepted: the demo survey store's check-then-set in
+  `downloadTemplates`/`clearAllSurveys` is not atomic against a
+  concurrent save (unreachable from the UI flows that gate download
+  vs. form entry; idempotent seeding); `InMemorySession` publishes
+  signed-in before email (StateFlow conflation hides the transient
+  in practice; both fields are fakes behind the port seam);
+  `failure()`'s byte-at-a-time fill is bounded by its 5 s deadline
+  checks between reads and ultimately by the socket read timeout —
+  the documented pass-38 posture.
+- Verification: `:data:testDebugUnitTest` forced `--no-build-cache`
+  **75/75** XML-counted; `:data:lintDebug` clean standalone.
+- Progress: `:core:foundation` PASS, `:domain` PASS,
+  `:core:permissions` PASS, `:core:files` PASS,
+  `:core:persistence` PASS, `:core:camera` PASS,
+  `:core:notifications` PASS, `:core:clipboard` PASS,
+  `:core:network` PASS, `:core:location` PASS,
+  `:core:telemetry` PASS, `:core:remote` PASS, `:data` PASS. Next:
+  `:ui-kit` per component. Remaining queue: `:ui-kit` (per
+  component), `:feature:media`, `:feature:fieldsync`,
+  `:feature:settings`, `:app`. Automation stays active until this
+  cycle's full clean pass completes.

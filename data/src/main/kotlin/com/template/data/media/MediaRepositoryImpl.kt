@@ -1,6 +1,7 @@
 package com.template.data.media
 
 import com.template.core.foundation.dispatch.DispatcherProvider
+import com.template.core.foundation.error.typeDisplayName
 import com.template.core.foundation.error.AppError
 import com.template.core.foundation.log.Logger
 import com.template.core.foundation.result.AppResult
@@ -116,7 +117,7 @@ class MediaRepositoryImpl(
                         logger?.warn(
                             TAG,
                             "Retrying media library observation (attempt ${attempt + 1}) " +
-                                "after ${cause.javaClass.simpleName}",
+                                "after ${cause.typeDisplayName()}",
                         )
                         delay(OBSERVE_RETRY_BASE_DELAY_MS * (1L shl attempt.toInt()) + attempt * 13)
                         true
@@ -153,7 +154,7 @@ class MediaRepositoryImpl(
                         logger?.warn(
                             TAG,
                             "Retrying media item observation (attempt ${attempt + 1}) " +
-                                "after ${cause.javaClass.simpleName}",
+                                "after ${cause.typeDisplayName()}",
                         )
                         delay(OBSERVE_RETRY_BASE_DELAY_MS * (1L shl attempt.toInt()) + attempt * 13)
                         true
@@ -360,7 +361,7 @@ class MediaRepositoryImpl(
                                     logger?.warn(
                                         TAG,
                                         "Register rollback delete failed " +
-                                            "(attempt $rollbackAttempt): ${t.javaClass.simpleName}",
+                                            "(attempt $rollbackAttempt): ${t.typeDisplayName()}",
                                     )
                                     if (rollbackAttempt < MAX_ROLLBACK_ATTEMPTS) {
                                         delay(ROLLBACK_BASE_DELAY_MS * (1L shl rollbackAttempt))
@@ -417,7 +418,7 @@ class MediaRepositoryImpl(
         } catch (t: CancellationException) {
             throw t
         } catch (t: Exception) {
-            logger?.warn(TAG, "Temp cleanup threw: ${t.javaClass.simpleName}")
+            logger?.warn(TAG, "Temp cleanup threw: ${t.typeDisplayName()}")
             success = false
         }
 
@@ -435,7 +436,7 @@ class MediaRepositoryImpl(
             } catch (t: CancellationException) {
                 throw t
             } catch (t: Exception) {
-                logger?.warn(TAG, "Orphan sweep listing threw: ${t.javaClass.simpleName}")
+                logger?.warn(TAG, "Orphan sweep listing threw: ${t.typeDisplayName()}")
                 success = false
                 null
             }
@@ -451,7 +452,7 @@ class MediaRepositoryImpl(
                     } catch (t: CancellationException) {
                         throw t
                     } catch (t: Exception) {
-                        logger?.warn(TAG, "Orphan sweep row snapshot threw: ${t.javaClass.simpleName}")
+                        logger?.warn(TAG, "Orphan sweep row snapshot threw: ${t.typeDisplayName()}")
                         success = false
                         null
                     }
@@ -517,7 +518,7 @@ class MediaRepositoryImpl(
                                 success = false
                                 logger?.warn(
                                     TAG,
-                                    "Orphan sweep delete threw: ${t.javaClass.simpleName}",
+                                    "Orphan sweep delete threw: ${t.typeDisplayName()}",
                                 )
                             }
                         }
@@ -549,7 +550,7 @@ class MediaRepositoryImpl(
                                 success = false
                                 logger?.warn(
                                     TAG,
-                                    "Dangling-row existence check failed: ${t.javaClass.simpleName}",
+                                    "Dangling-row existence check failed: ${t.typeDisplayName()}",
                                 )
                                 continue
                             }
@@ -566,7 +567,7 @@ class MediaRepositoryImpl(
                                 success = false
                                 logger?.warn(
                                     TAG,
-                                    "Dangling-row reconcile failed: ${t.javaClass.simpleName}",
+                                    "Dangling-row reconcile failed: ${t.typeDisplayName()}",
                                 )
                             }
                         }
@@ -610,10 +611,10 @@ class MediaRepositoryImpl(
             }
         } catch (t: Error) {
             // Errors propagate per the kernel contract (logged first).
-            logger?.error(TAG, "$operation file cleanup threw Error: ${t.javaClass.simpleName}", t)
+            logger?.error(TAG, "$operation file cleanup threw Error: ${t.typeDisplayName()}", t)
             throw t
         } catch (t: Exception) {
-            logger?.warn(TAG, "$operation file cleanup threw: ${t.javaClass.simpleName}")
+            logger?.warn(TAG, "$operation file cleanup threw: ${t.typeDisplayName()}")
         }
     }
 
@@ -625,10 +626,10 @@ class MediaRepositoryImpl(
                 logger?.warn(TAG, "Promoted-file cleanup failed: ${deleted.error.code}")
             }
         } catch (t: Error) {
-            logger?.error(TAG, "Promoted-file cleanup threw Error: ${t.javaClass.simpleName}", t)
+            logger?.error(TAG, "Promoted-file cleanup threw Error: ${t.typeDisplayName()}", t)
             throw t
         } catch (t: Exception) {
-            logger?.warn(TAG, "Promoted-file cleanup threw: ${t.javaClass.simpleName}")
+            logger?.warn(TAG, "Promoted-file cleanup threw: ${t.typeDisplayName()}")
         }
     }
 
@@ -640,7 +641,7 @@ class MediaRepositoryImpl(
     private fun MediaEntity.toDomainOrNull(): MediaItem? = try {
         toDomain()
     } catch (t: Exception) {
-        logger?.warn(TAG, "Skipping corrupt media row $id: ${t.javaClass.simpleName}")
+        logger?.warn(TAG, "Skipping corrupt media row $id: ${t.typeDisplayName()}")
         null
     }
 
@@ -663,7 +664,7 @@ class MediaRepositoryImpl(
         // Class name only (mirrors AppError.fromThrowable): Room/SQLite
         // throwable messages can embed paths/SQL and AppError.message is
         // documented PII-free.
-        message = t.javaClass.simpleName,
+        message = t.typeDisplayName(),
         subsystem = AppError.Subsystem.MEDIA,
         cause = t,
     )

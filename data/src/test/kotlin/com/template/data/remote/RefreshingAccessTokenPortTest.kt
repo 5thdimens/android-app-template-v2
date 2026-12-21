@@ -28,11 +28,13 @@ private class FakeSessionTokenStore : SessionTokenStore {
     @Volatile var refreshToken: String? = null
     @Volatile var saveResult: Boolean = true
     var clearCalls: Int = 0
+    var throwOnReadAccess: Boolean = false
     var throwOnReadRefresh: Boolean = false
     var throwOnSave: Boolean = false
     var throwOnClear: Boolean = false
 
-    override suspend fun readAccessToken(): String? = accessToken
+    override suspend fun readAccessToken(): String? =
+        if (throwOnReadAccess) throw IllegalStateException("store exploded") else accessToken
     override suspend fun readRefreshToken(): String? =
         if (throwOnReadRefresh) throw IllegalStateException("store exploded") else refreshToken
 
@@ -76,6 +78,7 @@ class RefreshingAccessTokenPortTest {
         store.refreshToken = null
         store.saveResult = true
         store.clearCalls = 0
+        store.throwOnReadAccess = false
         store.throwOnReadRefresh = false
         store.throwOnSave = false
         store.throwOnClear = false
@@ -108,6 +111,14 @@ class RefreshingAccessTokenPortTest {
 
         assertEquals("stored-access", port().accessToken())
         assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun accessToken_throwingStore_degradesToNullNotThrow() = runBlocking {
+        // The per-request path must degrade to anonymous (null), not fail
+        // every call, when the local store throws.
+        store.throwOnReadAccess = true
+        assertNull(port().accessToken())
     }
 
     @Test

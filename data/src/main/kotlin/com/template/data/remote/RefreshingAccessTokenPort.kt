@@ -1,6 +1,7 @@
 package com.template.data.remote
 
 import com.template.core.foundation.log.Logger
+import com.template.core.foundation.error.typeDisplayName
 import com.template.domain.remote.port.AccessTokenPort
 import com.template.domain.remote.port.SessionTokenStore
 import kotlinx.coroutines.CancellationException
@@ -32,8 +33,17 @@ class RefreshingAccessTokenPort(
     private val logger: Logger? = null,
 ) : AccessTokenPort {
 
-    override suspend fun accessToken(): String? =
+    override suspend fun accessToken(): String? = try {
         store.readAccessToken()?.takeIf { it.isNotBlank() }
+    } catch (t: CancellationException) {
+        throw t
+    } catch (t: Exception) {
+        // Same failure posture as the refresh path: a throwing local store
+        // degrades to anonymous (null) instead of failing every request
+        // through the auth interceptor.
+        logger?.warn(TAG, "Token read failed (${t.typeDisplayName()})")
+        null
+    }
 
     override suspend fun refreshAccessToken(): String? {
         // The port owns its "failure -> null" contract: a throwing store
@@ -44,7 +54,7 @@ class RefreshingAccessTokenPort(
         } catch (t: CancellationException) {
             throw t
         } catch (t: Exception) {
-            logger?.warn(TAG, "Token refresh failed (${t.javaClass.simpleName})")
+            logger?.warn(TAG, "Token refresh failed (${t.typeDisplayName()})")
             null
         } ?: return null
         val response = try {
@@ -52,7 +62,7 @@ class RefreshingAccessTokenPort(
         } catch (t: CancellationException) {
             throw t
         } catch (t: Exception) {
-            logger?.warn(TAG, "Token refresh failed (${t.javaClass.simpleName})")
+            logger?.warn(TAG, "Token refresh failed (${t.typeDisplayName()})")
             return null
         }
         if (!response.isSuccessful) {
@@ -66,7 +76,7 @@ class RefreshingAccessTokenPort(
                     } catch (t: CancellationException) {
                         throw t
                     } catch (t: Exception) {
-                        logger?.warn(TAG, "Clearing rejected tokens failed (${t.javaClass.simpleName})")
+                        logger?.warn(TAG, "Clearing rejected tokens failed (${t.typeDisplayName()})")
                     }
                 } else {
                     logger?.warn(TAG, "Token refresh rejected (HTTP ${response.code()})")
@@ -87,7 +97,7 @@ class RefreshingAccessTokenPort(
         } catch (t: CancellationException) {
             throw t
         } catch (t: Exception) {
-            logger?.warn(TAG, "Generated token could not be persisted locally (${t.javaClass.simpleName})")
+            logger?.warn(TAG, "Generated token could not be persisted locally (${t.typeDisplayName()})")
             false
         }
         if (!persisted) {
