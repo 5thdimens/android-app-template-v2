@@ -3828,3 +3828,49 @@ re-verification, and the consciously-deferred list above).
   `:feature:media`, `:feature:fieldsync`, `:feature:settings`,
   `:app`. Automation stays active until this cycle's full clean
   pass completes.
+
+## Forty-seventh-pass audit — Dec 21, 2026 (automation run 5: `:core:persistence`)
+
+- RAM gate: 7.8 GiB MemAvailable at start, no stale daemons (nothing
+  killed); ≥6.7 GiB before every run, daemons stopped after. One
+  combined test+lint invocation failed on first attempt (the
+  recorded host metaspace flake — lint standalone clean, combined
+  re-run green; no code change).
+- Deep-read all 6 main sources (815 lines): both DataStore prefs
+  sources (per-collection retry/degrade loops with exception
+  transparency, bounded `editBounded` with late-commit verification),
+  `SessionTokenDataSource` (mutex-serialized cache, blank-refresh
+  preservation, invalidate-on-failed-write), `MediaDatabase`
+  (header probe + corruption flag), DAO/entity. No code changes —
+  module verified clean. Existing resilience suites already cover
+  the sharp edges (hung write → typed failure, late-commit verify,
+  caller cancellation, transient/persistent read failure recovering
+  on the same collection, downstream exception/operator transparency,
+  `Error` propagation, corrupt-header loud log + file preservation).
+- Investigated, accepted as-is: `editBounded` executes its transform
+  twice (expected-value computation + the real edit) — all internal
+  transforms are pure assignments, so this is inert; its key-wise
+  late-commit verification can false-fail only under a concurrent
+  same-key writer landing inside the verify window (typed Failure
+  while the value applied — the production writers are serialized
+  upstream: the camera conflated config worker, the settings VM);
+  session-cache fields are individually `@Volatile` (a reader can
+  observe new-access/old-refresh across two separate read calls
+  during a concurrent save — the refresh path that cares is
+  single-flight serialized in `:data`, and no stale-forever state is
+  reachable); the 16-byte header probe's single `read()` can only
+  short-read on a concurrently shrinking file, which fails in the
+  conservative direction (corruption flag set, sweep refuses).
+  Grep sweep: no `require`/`!!`/TODO/`simpleName` in main sources.
+- Verification: `:core:persistence:testDebugUnitTest` forced
+  `--no-build-cache` **34/34** XML-counted; `:core:persistence:
+  lintDebug` clean (`abortOnError=true`).
+- Progress: `:core:foundation` PASS, `:domain` PASS,
+  `:core:permissions` PASS, `:core:files` PASS,
+  `:core:persistence` PASS. Next: `:core:camera`. Remaining queue:
+  `:core:camera`, `:core:notifications`, `:core:clipboard`,
+  `:core:network`, `:core:location`, `:core:telemetry`,
+  `:core:remote`, `:data`, `:ui-kit` (per component),
+  `:feature:media`, `:feature:fieldsync`, `:feature:settings`,
+  `:app`. Automation stays active until this cycle's full clean
+  pass completes.
