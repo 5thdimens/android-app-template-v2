@@ -4258,3 +4258,19 @@ re-verification, and the consciously-deferred list above).
   Next: `:feature:settings`. Remaining queue:
   `:feature:settings`, `:app`. Automation stays active until this
   cycle's full clean pass completes.
+
+## Fifty-ninth-pass audit — Dec 21, 2026 (automation run 17: `:feature:settings`)
+
+- RAM gate: 11.8 GiB MemAvailable at start, no stale daemons;
+  separate test/lint invocations, daemons stopped between.
+- Deep-read all 3 main sources (308 lines): restart-loop collector
+  with capped backoff (CE/Error propagate), VM-owned one-shot
+  save-error consumption (rotation/process-death safe), entries-
+  derived segmented options (index safety by construction). No
+  changes — verified clean.
+- Verification: `:feature:settings:testDebugUnitTest` forced
+  `--no-build-cache` **14/14** XML-counted;
+  `:feature:settings:lintDebug` clean standalone.
+- Progress: all PASS through `:feature:settings`. Next: `:app`.
+  Remaining queue: `:app`. Automation stays active until this
+  cycle's full clean pass completes.
