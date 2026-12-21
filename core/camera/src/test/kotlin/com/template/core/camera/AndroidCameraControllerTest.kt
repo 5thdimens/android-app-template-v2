@@ -226,6 +226,71 @@ class AndroidCameraControllerTest {
             mainDispatcher.close()
         }
     }
+
+    /**
+     * Never-attached capture (no preview ever attached): the bind-if-needed
+     * no-ops, the missing use case fails typed `ERR_CAMERA_NOT_BOUND`, and
+     * the failure is published as the state (the busy flag is released —
+     * a second capture is rejected nowhere). A background main dispatcher
+     * mirrors the race-loop harness so the main-confined bind dispatch is
+     * real. (Pass-46 probe: behaviour was implicit in the race loop but
+     * never asserted.)
+     */
+    @Test
+    fun capture_beforeAnyAttach_failsNotBound() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val mainDispatcher = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "NotBoundMain").apply { isDaemon = true }
+        }.asCoroutineDispatcher()
+        val controller = AndroidCameraController(
+            context,
+            FakeFileStore(context.cacheDir),
+            TestDispatcherProvider(mainDispatcher),
+        )
+        try {
+            val result = runBlocking { controller.capture(CameraConfig()) }
+            assertTrue("expected typed failure, was $result", result is Result.Failure)
+            assertEquals("ERR_CAMERA_NOT_BOUND", (result as Result.Failure).error.code)
+            val state = controller.state.value
+            assertTrue("expected Failed state, was $state", state is CameraState.Failed)
+            assertEquals(
+                "ERR_CAMERA_NOT_BOUND",
+                (state as CameraState.Failed).error.code,
+            )
+
+            // Busy flag released by the finally: a repeat capture reaches
+            // the same typed failure instead of ERR_CAMERA_BUSY.
+            val again = runBlocking { controller.capture(CameraConfig()) }
+            assertTrue(again is Result.Failure)
+            assertEquals("ERR_CAMERA_NOT_BOUND", (again as Result.Failure).error.code)
+        } finally {
+            controller.close()
+            mainDispatcher.close()
+        }
+    }
+
+    /**
+     * updateConfig before any attach records the desired config and
+     * succeeds without touching CameraX (attach applies it later); the
+     * state stays Unbound — nothing is spuriously published.
+     */
+    @Test
+    fun updateConfig_beforeAnyAttach_succeedsAndStaysUnbound() = runTest {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val controller = AndroidCameraController(context, FakeFileStore(context.cacheDir))
+        try {
+            val result = controller.updateConfig(
+                CameraConfig(
+                    lensFacing = com.template.domain.camera.model.LensFacing.FRONT,
+                    flashMode = com.template.domain.camera.model.FlashMode.AUTO,
+                ),
+            )
+            assertTrue(result is Result.Success)
+            assertEquals(CameraState.Unbound, controller.state.value)
+        } finally {
+            controller.close()
+        }
+    }
 }
 
 /** [DispatcherProvider] fake whose [main] runs on a controllable dispatcher. */

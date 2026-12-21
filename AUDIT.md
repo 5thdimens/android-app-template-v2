@@ -3874,3 +3874,41 @@ re-verification, and the consciously-deferred list above).
   `:feature:media`, `:feature:fieldsync`, `:feature:settings`,
   `:app`. Automation stays active until this cycle's full clean
   pass completes.
+
+## Forty-eighth-pass audit — Dec 21, 2026 (automation run 6: `:core:camera`)
+
+- RAM gate: 7.6 GiB MemAvailable at start, no stale daemons;
+  daemons stopped after every run, no emulator. First combined
+  test+lint invocation failed with tests already 24/24 green and
+  lint clean standalone — the recorded combined-run host flake
+  again (pass 47 saw it too); combined re-run green, exit 0.
+- Deep-read all 5 main sources (1,083 lines): controller (bindMutex
+  capture atomicity, generation identity re-validation after every
+  suspension, arbiter-funneled publications, executor replace-vs-
+  close lock, capture timeout with drain-then-delete daemon),
+  `CameraBindArbiter` (two-slot/busy-CAS/close-atomic contracts),
+  mappings, preview composable, port interface. No production
+  changes — module verified clean. Investigated and accepted:
+  close() during an in-flight `takePicture` can leave the caller
+  waiting bounded by the 30 s capture timeout (shutdownNow discards
+  the queued write task so no callback fires; the timeout branch
+  types the failure and owns cleanup) — bounded and typed, the
+  documented protocol; `bindLockedBody` no-op Success on a null
+  view is the queued-config contract (attach binds it).
+- New probes (+2 tests): capture before any attach fails typed
+  `ERR_CAMERA_NOT_BOUND` and publishes `Failed` (busy flag released
+  — a repeat capture reaches the same failure, not BUSY);
+  updateConfig before attach succeeds, records desired, publishes
+  nothing (state stays Unbound). Both were previously only implicit.
+- Verification: `:core:camera:testDebugUnitTest` forced
+  `--no-build-cache` **24/24** XML-counted (22 prior + 2 new);
+  `:core:camera:lintDebug` clean (`abortOnError=true`).
+- Progress: `:core:foundation` PASS, `:domain` PASS,
+  `:core:permissions` PASS, `:core:files` PASS,
+  `:core:persistence` PASS, `:core:camera` PASS. Next:
+  `:core:notifications`. Remaining queue: `:core:notifications`,
+  `:core:clipboard`, `:core:network`, `:core:location`,
+  `:core:telemetry`, `:core:remote`, `:data`, `:ui-kit` (per
+  component), `:feature:media`, `:feature:fieldsync`,
+  `:feature:settings`, `:app`. Automation stays active until this
+  cycle's full clean pass completes.

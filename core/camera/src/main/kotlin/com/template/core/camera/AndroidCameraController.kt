@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.template.core.foundation.dispatch.DispatcherProvider
 import com.template.core.foundation.error.AppError
+import com.template.core.foundation.error.typeDisplayName
 import com.template.core.foundation.log.Logger
 import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
@@ -178,7 +179,7 @@ class AndroidCameraController(
             try {
                 old.shutdownNow()
             } catch (t: Throwable) {
-                logger?.warn(TAG, "Wedged executor shutdown threw: ${t.javaClass.simpleName}")
+                logger?.warn(TAG, "Wedged executor shutdown threw: ${t.typeDisplayName()}")
             }
         }
         logger?.warn(TAG, reason)
@@ -261,7 +262,7 @@ class AndroidCameraController(
                 } catch (t: CancellationException) {
                     throw t
                 } catch (t: Throwable) {
-                    logger?.warn(TAG, "unbindAll during detach failed: ${t.javaClass.simpleName}")
+                    logger?.warn(TAG, "unbindAll during detach failed: ${t.typeDisplayName()}")
                 }
                 clearBinding()
                 previewView = null
@@ -462,7 +463,7 @@ class AndroidCameraController(
                     logger?.warn(TAG, "Temp cleanup failed: ${result.error.code}")
             }
         } catch (t: Throwable) {
-            logger?.warn(TAG, "Temp cleanup threw: ${t.javaClass.simpleName}")
+            logger?.warn(TAG, "Temp cleanup threw: ${t.typeDisplayName()}")
         }
     }
 
@@ -581,7 +582,7 @@ class AndroidCameraController(
                 try {
                     provider.unbindAll()
                 } catch (t: Throwable) {
-                    logger?.warn(TAG, "unbindAll after unavailable lens failed: ${t.javaClass.simpleName}")
+                    logger?.warn(TAG, "unbindAll after unavailable lens failed: ${t.typeDisplayName()}")
                 }
                 clearBinding()
                 // Close-aware: skip the Failed write when closed.
@@ -627,7 +628,7 @@ class AndroidCameraController(
                 try {
                     provider.unbindAll()
                 } catch (t: Throwable) {
-                    logger?.warn(TAG, "unbindAll after close-during-bind failed: ${t.javaClass.simpleName}")
+                    logger?.warn(TAG, "unbindAll after close-during-bind failed: ${t.typeDisplayName()}")
                 }
                 clearBinding()
                 return closedFailure()
@@ -779,7 +780,7 @@ class AndroidCameraController(
         // Class name only (mirrors AppError.fromThrowable): CameraX/HAL
         // throwable messages can embed paths and must never surface in the
         // documented PII-free message field.
-        message = t.javaClass.simpleName,
+        message = t.typeDisplayName(),
         subsystem = AppError.Subsystem.CAMERA,
         cause = t,
     )
