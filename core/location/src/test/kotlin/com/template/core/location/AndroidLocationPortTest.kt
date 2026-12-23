@@ -46,8 +46,14 @@ class AndroidLocationPortTest {
     private val port = AndroidLocationPort(ApplicationProvider.getApplicationContext())
 
     @Test
-    fun isEnabled_doesNotThrow() {
-        runBlocking { port.isEnabled() } // any boolean is a correct answer here
+    fun isEnabled_matchesPlatformMasterSwitch() {
+        // Oracle: the platform LocationManager master switch (API 28+ path
+        // the port uses). A port that always returned true/false, or read
+        // the wrong provider, fails here instead of passing on non-throw.
+        val locationManager = ApplicationProvider.getApplicationContext<Context>()
+            .getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val expected = locationManager.isLocationEnabled
+        assertEquals(expected, runBlocking { port.isEnabled() })
     }
 
     @Test

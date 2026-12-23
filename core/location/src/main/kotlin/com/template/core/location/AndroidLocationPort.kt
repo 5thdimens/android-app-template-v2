@@ -87,6 +87,18 @@ class AndroidLocationPort(
     private val logger: Logger? = null,
 ) : LocationPort {
 
+    private var preflightInterceptor: (suspend () -> Unit)? = null
+
+    /** Internal test seam run on IO immediately before [current]'s platform preflight. */
+    internal constructor(
+        context: Context,
+        dispatchers: DispatcherProvider,
+        clock: Clock,
+        preflightInterceptor: suspend () -> Unit,
+    ) : this(context, dispatchers, clock) {
+        this.preflightInterceptor = preflightInterceptor
+    }
+
     private val appContext = context.applicationContext
     private val locationManager: LocationManager? =
         appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
@@ -101,14 +113,18 @@ class AndroidLocationPort(
     override suspend fun current(request: LocationRequest): AppResult<LocationFix> {
         val manager = locationManager ?: return Result.Failure(systemErrorUnavailable())
         return try {
-            // Binder-backed platform checks run off the caller's thread so a
-            // slow LocationManager cannot jank the UI or contribute to an ANR.
-            withContext(dispatchers.io) { preflight(manager) }?.let { return it }
+            // Start the deadline before the IO handoff: dispatcher queueing and
+            // permission/provider preflight consume the same budget as the fetch.
+            // Binder-backed platform checks still run off the caller's thread.
             val result = withTimeoutOrNull(request.timeoutMs) {
-                fetchFirstFix(manager, request)
+                val preflightFailure = withContext(dispatchers.io) {
+                    preflightInterceptor?.invoke()
+                    preflight(manager)
+                }
+                preflightFailure ?: fetchFirstFix(manager, request)
             }
-            // A null here is the outer timeout firing before the provider race
-            // settled (fetchFirstFix itself returns a typed result otherwise).
+            // Null means the deadline fired before preflight or the provider race
+            // settled; both otherwise return their typed result above.
             result ?: Result.Failure(timeoutError())
         } catch (t: CancellationException) {
             throw t

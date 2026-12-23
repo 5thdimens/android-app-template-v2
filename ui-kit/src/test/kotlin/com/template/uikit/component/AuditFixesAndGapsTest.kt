@@ -1345,7 +1345,11 @@ class AuditFixesAndGapsTest {
     @Test
     fun ratingBar_interactive_publishesSingleSelectedRadio() {
         setContent {
-            RatingBar(rating = 4f, onRatingChange = {})
+            RatingBar(
+                rating = 4f,
+                onRatingChange = {},
+                contentDescription = "Rated 4 of 5",
+            )
         }
         val radios = composeRule.onAllNodes(
             SemanticsMatcher("radio") {
@@ -1357,8 +1361,17 @@ class AuditFixesAndGapsTest {
         val selectedFlags = radios.map {
             it.config[SemanticsProperties.Selected]
         }
+        val labels = radios.map {
+            it.config[SemanticsProperties.ContentDescription].single()
+        }
         assertEquals(5, radios.size)
         assertEquals(listOf(false, false, false, true, false), selectedFlags)
+        assertEquals(
+            listOf("Rate 1 of 5", "Rate 2 of 5", "Rate 3 of 5", "Rate 4 of 5", "Rate 5 of 5"),
+            labels,
+        )
+        // The per-star names must not replace or merge away the parent summary.
+        composeRule.onNodeWithContentDescription("Rated 4 of 5").assertExists()
     }
 
     @Test

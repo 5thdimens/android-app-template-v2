@@ -81,7 +81,7 @@ class UserPreferencesDataSource(
         while (true) {
             try {
                 emitAll(
-                    dataStore.data
+                    flow { emitAll(dataStore.data) }
                         .onEach {
                             consecutiveFailures = 0
                             degraded = false
@@ -181,7 +181,19 @@ class UserPreferencesDataSource(
         val before = withTimeoutOrNull(WRITE_TIMEOUT_MS) { dataStore.data.first() }
             ?: throw PrefsWriteTimeoutException(WRITE_TIMEOUT_MS)
         val expected = before.toMutablePreferences().apply { transform(this) }.toPreferences()
-        val written = withTimeoutOrNull(WRITE_TIMEOUT_MS) { dataStore.edit(transform) }
+        // A commit-then-throw (lost ack) must go through the same late-commit
+        // verification as a timeout — the camera-prefs/token stores already
+        // do this; without it this setter returned Failure while the flow
+        // emitted the new value (error shown, theme flips anyway).
+        var editFailure: Throwable? = null
+        val written = try {
+            withTimeoutOrNull(WRITE_TIMEOUT_MS) { dataStore.edit(transform) }
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Exception) {
+            editFailure = t
+            null
+        }
         if (written != null) return
         // Late-commit reconciliation: the DataStore actor may still apply
         // the edit after our bounded wait expires (the session-token store
@@ -198,7 +210,12 @@ class UserPreferencesDataSource(
                 touchedKeys.all { current[it] == expectedMap[it] }
             }
         }
-        if (landed == null) throw PrefsWriteTimeoutException(WRITE_TIMEOUT_MS)
+        if (landed == null) {
+            // Unconfirmed: surface the original edit failure when there is
+            // one (typed mapping upstream), else the timeout.
+            editFailure?.let { throw it }
+            throw PrefsWriteTimeoutException(WRITE_TIMEOUT_MS)
+        }
     }
 
     /** Exponential backoff with a cap, so a dead store is retried at a bounded rate forever. */

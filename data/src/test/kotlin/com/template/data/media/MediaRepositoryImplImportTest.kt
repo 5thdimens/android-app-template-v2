@@ -14,6 +14,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -60,14 +62,17 @@ private class FakeDao : MediaDao {
 
     var insertThrowable: Throwable? = null
 
-    /** When true, the insert commits the row and then throws CancellationException. */
-    var commitThenCancelInsert = false
+    /** When set, runs after a successful insert commit (cancellation races). */
+    var afterInsert: (() -> Unit)? = null
+
+    /** When set, the insert commits the row and then throws this throwable. */
+    var postCommitInsertThrowable: Throwable? = null
 
     /** When set, [deleteById] throws this once (then clears) — failure injection. */
     var deleteThrowable: Throwable? = null
 
-    /** When true, [deleteById] removes the row and then throws CancellationException. */
-    var commitThenCancelDelete = false
+    /** When set, [deleteById] removes the row and then throws this throwable. */
+    var postCommitDeleteThrowable: Throwable? = null
 
     /** When set, [observeAll] returns this flow instead (failure injection). */
     var observeAllOverride: Flow<List<MediaEntity>>? = null
@@ -85,12 +90,10 @@ private class FakeDao : MediaDao {
     override suspend fun selectAllRefs(): List<String> = rows.map { it.ref }
 
     override suspend fun insert(entity: MediaEntity) {
-        if (commitThenCancelInsert) {
-            addRow(entity)
-            throw CancellationException("cancelled after commit")
-        }
         insertThrowable?.let { throw it }
         addRow(entity)
+        afterInsert?.invoke()
+        postCommitInsertThrowable?.let { throw it }
     }
 
     override suspend fun deleteById(id: String) {
@@ -99,7 +102,7 @@ private class FakeDao : MediaDao {
             throw t
         }
         removeRow(id)
-        if (commitThenCancelDelete) throw CancellationException("cancelled after commit")
+        postCommitDeleteThrowable?.let { throw it }
     }
 }
 
@@ -169,6 +172,40 @@ private class FakeFileStore : FileStorePort {
     /** Hook invoked inside [listMediaRefs] (race simulation). */
     var onListMediaRefs: (() -> Unit)? = null
 
+    var existenceCalls = 0
+    var existenceResult: AppResult<Boolean>? = null
+    var existenceThrowable: Throwable? = null
+
+    var sameFileResult: AppResult<Boolean>? = null
+    var sameFileThrowable: Throwable? = null
+    val sameFileCalls = mutableListOf<Pair<String, String>>()
+
+    override suspend fun existsResult(ref: String): AppResult<Boolean> {
+        existenceCalls++
+        existenceThrowable?.let { t ->
+            existenceThrowable = null
+            throw t
+        }
+        existenceResult?.let { return it }
+        // Unlike the conservative port default, this fake's listing is
+        // deliberately unfiltered, so absence from it is a proven absence.
+        return when (val listed = listMediaRefs()) {
+            is Result.Success -> Result.Success(listed.value.contains(ref))
+            is Result.Failure -> listed
+        }
+    }
+
+    /** This fake's distinct refs are canonical identities; real aliases are covered by AppFileStore tests. */
+    override suspend fun sameFile(firstRef: String, secondRef: String): AppResult<Boolean> {
+        sameFileCalls += firstRef to secondRef
+        sameFileThrowable?.let { t ->
+            sameFileThrowable = null
+            throw t
+        }
+        if (firstRef == secondRef) return Result.Success(true)
+        return sameFileResult ?: Result.Success(false)
+    }
+
     // Remote blob APIs are unused by this fake's suites; fail loudly if hit.
     override suspend fun openReadStream(ref: String): AppResult<InputStream> =
         throw UnsupportedOperationException("openReadStream not in this fake")
@@ -198,6 +235,7 @@ private class FakeClock(var nowMs: Long = 0L) : Clock {
     override fun now(): Instant = Instant.ofEpochMilli(nowMs)
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MediaRepositoryImplImportTest {
 
     private fun repository(
@@ -247,6 +285,54 @@ class MediaRepositoryImplImportTest {
         val fetched = repository.getById(dao.rows.single().id)
         assertTrue(fetched is Result.Success)
         assertEquals(files.stored.ref, (fetched as Result.Success).value.ref)
+    }
+
+    @Test
+    fun import_closeThrowsAfterSave_successIsNotMaskedAndRowIsRegistered() = runTest {
+        val dao = FakeDao()
+        val files = FakeFileStore()
+        val repository = repository(dao, files)
+
+        val result = repository.importPicked(
+            openStream = {
+                object : ByteArrayInputStream(byteArrayOf(1, 2, 3)) {
+                    override fun close() {
+                        throw IOException("provider close failed")
+                    }
+                }
+            },
+            mimeType = "image/jpeg",
+        )
+
+        assertTrue("a close failure after a successful save must not lose the result", result is Result.Success)
+        assertEquals(1, dao.rows.size)
+        assertEquals(files.stored.ref, dao.rows.single().ref)
+        assertTrue(files.deletedRefs.isEmpty())
+    }
+
+    @Test
+    fun import_closeThrowsErrorAfterSave_successIsNotMaskedAndRowIsRegistered() = runTest {
+        // Pass-63 S2: an Error from close() after a completed save must not
+        // discard the promoted file's only handle (orphan leak + lost row).
+        val dao = FakeDao()
+        val files = FakeFileStore()
+        val repository = repository(dao, files)
+
+        val result = repository.importPicked(
+            openStream = {
+                object : ByteArrayInputStream(byteArrayOf(1, 2, 3)) {
+                    override fun close() {
+                        throw AssertionError("provider close boom")
+                    }
+                }
+            },
+            mimeType = "image/jpeg",
+        )
+
+        assertTrue("a close Error after a successful save must not lose the result", result is Result.Success)
+        assertEquals(1, dao.rows.size)
+        assertEquals(files.stored.ref, dao.rows.single().ref)
+        assertTrue(files.deletedRefs.isEmpty())
     }
 
     @Test
@@ -309,7 +395,9 @@ class MediaRepositoryImplImportTest {
         // Regression: insertedId must be recorded before dao.insert, otherwise
         // a cancellation landing as the transaction commits leaves a row
         // pointing at the file the caller deletes during cleanup.
-        val dao = FakeDao().apply { commitThenCancelInsert = true }
+        val dao = FakeDao().apply {
+            postCommitInsertThrowable = CancellationException("cancelled after commit")
+        }
         val files = FakeFileStore()
         val repository = repository(dao, files)
 
@@ -329,6 +417,106 @@ class MediaRepositoryImplImportTest {
     }
 
     @Test
+    fun registerCaptured_cancellationAtIoBoundary_rollsBackCommittedRow() = runTest {
+        val dao = FakeDao()
+        val files = FakeFileStore()
+        val repository = repository(dao, files)
+        val stored = StoredFile("private://media/camera.jpg", "image/jpeg", 10, 2, 2)
+        var propagated = false
+        lateinit var job: Job
+        dao.afterInsert = { job.cancel() }
+
+        job = launch {
+            try {
+                repository.registerCaptured(stored)
+            } catch (t: CancellationException) {
+                propagated = true
+                throw t
+            }
+        }
+        job.join()
+        runCurrent()
+
+        assertTrue("cancellation must propagate", propagated)
+        assertTrue("a row committed before boundary cancellation must be rolled back", dao.rows.isEmpty())
+    }
+
+    @Test
+    fun importPicked_cancellationAtIoBoundary_rollsBackRowAndDeletesFile() = runTest {
+        val dao = FakeDao()
+        val files = FakeFileStore()
+        val repository = repository(dao, files)
+        var propagated = false
+        lateinit var job: Job
+        dao.afterInsert = { job.cancel() }
+
+        job = launch {
+            try {
+                repository.importPicked(
+                    openStream = { ByteArrayInputStream(byteArrayOf(1)) },
+                    mimeType = "image/jpeg",
+                )
+            } catch (t: CancellationException) {
+                propagated = true
+                throw t
+            }
+        }
+        job.join()
+        runCurrent()
+
+        assertTrue("cancellation must propagate", propagated)
+        assertTrue("a row committed before boundary cancellation must be rolled back", dao.rows.isEmpty())
+        assertEquals(
+            "the promoted file must be cleaned up on boundary cancellation",
+            listOf(files.stored.ref),
+            files.deletedRefs,
+        )
+    }
+
+    @Test
+    fun import_postCommitInsertException_rollsBackRowAndPreservesTypedFailure() = runTest {
+        val failure = IOException("insert committed then failed")
+        val dao = FakeDao().apply { postCommitInsertThrowable = failure }
+        val files = FakeFileStore()
+        val repository = repository(dao, files)
+
+        val result = repository.importPicked(
+            openStream = { ByteArrayInputStream(byteArrayOf(1)) },
+            mimeType = "image/jpeg",
+        )
+
+        assertTrue(result is Result.Failure)
+        val typedFailure = result as Result.Failure
+        assertEquals("ERR_MEDIA_DB_FAILED", typedFailure.error.code)
+        assertTrue("the original insert failure must remain the cause", typedFailure.error.cause === failure)
+        assertTrue("a committed row must be rolled back before caller cleanup", dao.rows.isEmpty())
+        assertEquals(listOf(files.stored.ref), files.deletedRefs)
+    }
+
+    @Test
+    fun import_postCommitInsertError_rollsBackRowAndPropagatesOriginalError() = runTest {
+        val failure = AssertionError("insert committed then failed")
+        val dao = FakeDao().apply { postCommitInsertThrowable = failure }
+        val files = FakeFileStore()
+        val repository = repository(dao, files)
+
+        var propagated: Throwable? = null
+        try {
+            repository.importPicked(
+                openStream = { ByteArrayInputStream(byteArrayOf(1)) },
+                mimeType = "image/jpeg",
+            )
+        } catch (t: Throwable) {
+            propagated = t
+        }
+
+        assertTrue("the original Error type must propagate", propagated is AssertionError)
+        assertEquals("insert committed then failed", propagated?.message)
+        assertTrue("a committed row must be rolled back before caller cleanup", dao.rows.isEmpty())
+        assertEquals(listOf(files.stored.ref), files.deletedRefs)
+    }
+
+    @Test
     fun delete_cancellation_after_row_commit_still_cleans_up_file() = runTest {
         // Regression: CancellationException from dao.deleteById propagated
         // out of runCatchingAppErrorAsync and skipped the file cleanup when
@@ -341,7 +529,7 @@ class MediaRepositoryImplImportTest {
             mimeType = "image/jpeg",
         ) as Result.Success).value
         check(dao.rows.size == 1)
-        dao.commitThenCancelDelete = true
+        dao.postCommitDeleteThrowable = CancellationException("cancelled after commit")
 
         var propagated = false
         try {
@@ -353,6 +541,52 @@ class MediaRepositoryImplImportTest {
         assertTrue("cancellation must propagate to the caller", propagated)
         assertTrue("committed row deletion stays", dao.rows.isEmpty())
         assertEquals("file cleanup must not be skipped", listOf(item.ref), files.deletedRefs)
+    }
+
+    @Test
+    fun delete_postCommitException_cleansUpFileAndPreservesTypedFailure() = runTest {
+        val failure = IOException("delete committed then failed")
+        val dao = FakeDao()
+        val files = FakeFileStore()
+        val repository = repository(dao, files)
+        val item = (repository.importPicked(
+            openStream = { ByteArrayInputStream(byteArrayOf(1)) },
+            mimeType = "image/jpeg",
+        ) as Result.Success).value
+        dao.postCommitDeleteThrowable = failure
+
+        val result = repository.delete(item.id)
+
+        assertTrue(result is Result.Failure)
+        val typedFailure = result as Result.Failure
+        assertEquals("ERR_MEDIA_DB_FAILED", typedFailure.error.code)
+        assertTrue(typedFailure.error.cause === failure)
+        assertTrue(dao.rows.isEmpty())
+        assertEquals("a committed row deletion must still clean up its file", listOf(item.ref), files.deletedRefs)
+    }
+
+    @Test
+    fun delete_postCommitError_cleansUpFileAndPropagatesOriginalError() = runTest {
+        val failure = AssertionError("delete committed then failed")
+        val dao = FakeDao()
+        val files = FakeFileStore()
+        val repository = repository(dao, files)
+        val item = (repository.importPicked(
+            openStream = { ByteArrayInputStream(byteArrayOf(1)) },
+            mimeType = "image/jpeg",
+        ) as Result.Success).value
+        dao.postCommitDeleteThrowable = failure
+
+        var propagated: Throwable? = null
+        try {
+            repository.delete(item.id)
+        } catch (t: Throwable) {
+            propagated = t
+        }
+
+        assertTrue(propagated === failure)
+        assertTrue(dao.rows.isEmpty())
+        assertEquals(listOf(item.ref), files.deletedRefs)
     }
 
     @Test
@@ -373,7 +607,7 @@ class MediaRepositoryImplImportTest {
         // Distinct refs per save: the cleanup assertion below identifies the
         // EXACT file (the oldest), not just "some import".
         assertTrue("fake hands out distinct refs per save", first.ref != second.ref)
-        dao.commitThenCancelDelete = true
+        dao.postCommitDeleteThrowable = CancellationException("cancelled after commit")
 
         var propagated = false
         try {
@@ -387,6 +621,60 @@ class MediaRepositoryImplImportTest {
         // row is gone and its file cleanup ran before the rethrow.
         assertEquals(listOf(second.id), dao.rows.map { it.id })
         assertEquals("the OLDEST file's cleanup must not be skipped", listOf(first.ref), files.deletedRefs)
+    }
+
+    @Test
+    fun prune_postCommitException_cleansUpFileAndPreservesTypedFailure() = runTest {
+        val failure = IOException("prune committed then failed")
+        val dao = FakeDao()
+        val files = FakeFileStore()
+        val repository = repository(dao, files)
+        val first = (repository.importPicked(
+            openStream = { ByteArrayInputStream(byteArrayOf(1)) },
+            mimeType = "image/jpeg",
+        ) as Result.Success).value
+        val second = (repository.importPicked(
+            openStream = { ByteArrayInputStream(byteArrayOf(2)) },
+            mimeType = "image/jpeg",
+        ) as Result.Success).value
+        dao.postCommitDeleteThrowable = failure
+
+        val result = repository.pruneLibrary(maxBytes = Long.MAX_VALUE, maxCount = 1)
+
+        assertTrue(result is Result.Failure)
+        val typedFailure = result as Result.Failure
+        assertEquals("ERR_MEDIA_DB_FAILED", typedFailure.error.code)
+        assertTrue(typedFailure.error.cause === failure)
+        assertEquals(listOf(second.id), dao.rows.map { it.id })
+        assertEquals(listOf(first.ref), files.deletedRefs)
+    }
+
+    @Test
+    fun prune_postCommitError_cleansUpFileAndPropagatesOriginalError() = runTest {
+        val failure = AssertionError("prune committed then failed")
+        val dao = FakeDao()
+        val files = FakeFileStore()
+        val repository = repository(dao, files)
+        val first = (repository.importPicked(
+            openStream = { ByteArrayInputStream(byteArrayOf(1)) },
+            mimeType = "image/jpeg",
+        ) as Result.Success).value
+        val second = (repository.importPicked(
+            openStream = { ByteArrayInputStream(byteArrayOf(2)) },
+            mimeType = "image/jpeg",
+        ) as Result.Success).value
+        dao.postCommitDeleteThrowable = failure
+
+        var propagated: Throwable? = null
+        try {
+            repository.pruneLibrary(maxBytes = Long.MAX_VALUE, maxCount = 1)
+        } catch (t: Throwable) {
+            propagated = t
+        }
+
+        assertTrue(propagated === failure)
+        assertEquals(listOf(second.id), dao.rows.map { it.id })
+        assertEquals(listOf(first.ref), files.deletedRefs)
     }
 
     @Test
@@ -548,6 +836,52 @@ class MediaRepositoryImplImportTest {
         repository.observeLibrary().first()
         assertEquals(2, files.cleanupCalls)
         assertTrue("retried sweep reconciles the dangling row", dao.rows.isEmpty())
+    }
+
+    @Test
+    fun observeLibrary_sweep_existence_failure_preserves_row_and_retries() = runTest {
+        val clock = FakeClock(nowMs = 1_000_000L)
+        val dao = FakeDao()
+        dao.addRow(entity(id = "old", createdAtEpochMs = 1_000_000L - 120_000L))
+        val files = FakeFileStore().apply {
+            existenceResult = ioFailure("ERR_FILE_IO_FAILED")
+        }
+        val repository = repository(dao, files, clock)
+
+        repository.observeLibrary().first()
+
+        assertEquals("uncertain existence must retain the row", 1, dao.rows.size)
+        assertEquals(1, files.existenceCalls)
+
+        files.existenceResult = Result.Success(false)
+        repository.observeLibrary().first()
+
+        assertTrue("a later proven-absent check reconciles the row", dao.rows.isEmpty())
+        assertEquals("the failed sweep must be retried", 2, files.existenceCalls)
+    }
+
+    @Test
+    fun observeLibrary_sweep_identity_failure_preserves_files_and_retries() = runTest {
+        val dao = FakeDao()
+        dao.addRow(entity(id = "owner", ref = "private://media/owner.jpg"))
+        val files = FakeFileStore().apply {
+            listResult = Result.Success(
+                listOf("private://media/owner.jpg", "private://media/orphan.jpg"),
+            )
+            sameFileResult = ioFailure("ERR_FILE_IDENTITY_UNKNOWN")
+        }
+        val repository = repository(dao, files)
+
+        repository.observeLibrary().first()
+
+        assertTrue("uncertain identity must not delete an orphan", files.deletedRefs.isEmpty())
+        assertEquals("uncertain identity must not reconcile rows", 1, dao.rows.size)
+
+        files.sameFileResult = null
+        repository.observeLibrary().first()
+
+        assertEquals(listOf("private://media/orphan.jpg"), files.deletedRefs)
+        assertEquals("the uncertain sweep must be retried", 2, files.cleanupCalls)
     }
 
     @Test

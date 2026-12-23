@@ -138,11 +138,18 @@ class SnackbarHostState internal constructor(
     var currentSeverity: SnackbarSeverity by mutableStateOf(SnackbarSeverity.DEFAULT)
         internal set
 
+    /**
+     * Shows a snackbar and suspends until it is dismissed or its action runs.
+     * [withDismissAction] is `null` by default: indefinite snackbars without
+     * an action automatically get a dismiss control, while explicit true/false
+     * always wins. The host labels that control with `uikit_dismiss`.
+     */
     suspend fun show(
         message: String,
         actionLabel: String? = null,
         duration: SnackbarDuration = SnackbarDuration.SHORT,
         severity: SnackbarSeverity = SnackbarSeverity.DEFAULT,
+        withDismissAction: Boolean? = null,
     ): SnackbarResult {
         synchronized(pendingLock) {
             if (pendingShows >= MAX_PENDING_SHOWS) return SnackbarResult.DISMISSED
@@ -155,6 +162,8 @@ class SnackbarHostState internal constructor(
                     delegate.showSnackbar(
                         message = message,
                         actionLabel = actionLabel,
+                        withDismissAction = withDismissAction
+                            ?: (duration == SnackbarDuration.INDEFINITE && actionLabel == null),
                         duration = duration.toMaterial(),
                     ).toApp()
                 } finally {

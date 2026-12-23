@@ -10,11 +10,18 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -24,10 +31,14 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
+import com.template.app.diagnostics.DiagnosticsScreen
+import com.template.app.diagnostics.DiagnosticsViewModel
 import com.template.app.notification.NotificationHost
 import com.template.core.foundation.log.Logger
 import com.template.core.notifications.NotificationCenter
 import com.template.core.notifications.ToastPresenter
+import com.template.domain.network.model.NetworkState
+import com.template.domain.network.usecase.ObserveNetworkUseCase
 import com.template.domain.settings.model.ThemeMode
 import com.template.domain.settings.model.UserPreferences
 import com.template.domain.settings.port.UserPreferencesPort
@@ -51,6 +62,8 @@ import com.template.feature.media.home.MediaHomeScreen
 import com.template.feature.settings.SettingsRoute
 import com.template.feature.settings.SettingsScreen
 import com.template.app.theme.AppThemeDefinitions
+import com.template.uikit.component.NetworkStatusBanner
+import com.template.uikit.component.NetworkStatusKind
 import com.template.uikit.component.Text
 import com.template.uikit.theme.Theme
 import kotlinx.coroutines.Dispatchers
@@ -106,6 +119,7 @@ class MainActivity : ComponentActivity(), KoinComponent {
     private val toastPresenter: ToastPresenter by inject()
     private val notificationLogger: Logger by inject()
     private val userPreferences: UserPreferencesPort by inject()
+    private val observeNetwork: ObserveNetworkUseCase by inject()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -161,6 +175,46 @@ class MainActivity : ComponentActivity(), KoinComponent {
                     toastPresenter = toastPresenter,
                     logger = notificationLogger,
                 ) {
+                val networkFlow = remember(observeNetwork) { observeNetwork() }
+                val networkState by networkFlow.collectAsStateWithLifecycle(
+                    initialValue = null,
+                )
+                val bannerKind = networkState?.toBannerKind()
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (bannerKind != null) Modifier.statusBarsPadding() else Modifier,
+                        ),
+                ) {
+                    if (bannerKind != null) {
+                        val showSettingsAction = bannerKind == NetworkStatusKind.OFFLINE ||
+                            bannerKind == NetworkStatusKind.NO_INTERNET
+                        NetworkStatusBanner(
+                            status = bannerKind,
+                            message = when (bannerKind) {
+                                NetworkStatusKind.OFFLINE ->
+                                    stringResource(R.string.network_banner_offline)
+                                NetworkStatusKind.NO_INTERNET ->
+                                    stringResource(R.string.network_banner_no_internet)
+                                else -> stringResource(R.string.network_banner_metered)
+                            },
+                            actionLabel = if (showSettingsAction) {
+                                stringResource(R.string.network_action_settings)
+                            } else {
+                                null
+                            },
+                            onAction = if (showSettingsAction) {
+                                { observeNetwork.openNetworkSettings() }
+                            } else {
+                                null
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("app_network_banner"),
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 val startAtMedia = BuildConfig.DEBUG &&
                     intent?.getBooleanExtra(EXTRA_START_AT_MEDIA, false) == true
                 val backStack = rememberNavBackStack(
@@ -242,7 +296,22 @@ class MainActivity : ComponentActivity(), KoinComponent {
                                 onBack = {
                                     popIfTop { it is SettingsRoute }
                                 },
+                                onOpenDiagnostics = if (BuildConfig.DEBUG) {
+                                    { push(DiagnosticsRoute) }
+                                } else {
+                                    null
+                                },
                             )
+                        }
+                        if (BuildConfig.DEBUG) {
+                            entry<DiagnosticsRoute> {
+                                DiagnosticsScreen(
+                                    viewModel = koinViewModel<DiagnosticsViewModel>(),
+                                    onBack = {
+                                        popIfTop { it is DiagnosticsRoute }
+                                    },
+                                )
+                            }
                         }
                         entry<NewSurveyRoute> { route ->
                             NewSurveyScreen(
@@ -322,10 +391,23 @@ class MainActivity : ComponentActivity(), KoinComponent {
                         }
                     },
                 )
+                    } // Box
+                } // Column
                 }
             }
         }
     }
+}
+
+/**
+ * Maps the domain connectivity snapshot onto the ui-kit banner vocabulary;
+ * healthy online states return null (no banner rendered).
+ */
+private fun NetworkState.toBannerKind(): NetworkStatusKind? = when {
+    !isConnected -> NetworkStatusKind.OFFLINE
+    !isOnline -> NetworkStatusKind.NO_INTERNET
+    isMetered -> NetworkStatusKind.METERED
+    else -> null
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

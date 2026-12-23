@@ -28,10 +28,10 @@ private val Context.sessionTokensDataStore: DataStore<Preferences> by preference
  * [SessionTokenStore] backed by Preferences DataStore in private internal
  * storage (`filesDir/datastore/session_tokens.preferences_pb`), excluded
  * from backup like every other app domain. Reads are served from an
- * in-memory cache after a one-time bounded load, so the per-request
- * `accessToken()` path performs no disk IO; writes update the cache only
- * after the DataStore edit succeeds, so a token the caller was handed
- * is always one a later process will also read.
+ * in-memory cache after a bounded load while no write outcome is uncertain,
+ * so the per-request `accessToken()` path normally performs no disk IO;
+ * writes update the cache only after the DataStore edit succeeds, so a token
+ * the caller was handed is always one a later process will also read.
  *
  * Failure posture: ordinary storage failures degrade (reads -> null,
  * saves -> false) with the throwable *class name* logged — token values
@@ -59,6 +59,15 @@ class SessionTokenDataSource(
     private val loadMutex = Mutex()
 
     @Volatile private var loaded = false
+
+    // An edit whose outcome is unknown may still commit on DataStore's actor
+    // after this call has failed, timed out, or been cancelled. Reads can
+    // refresh the visible snapshot, but cannot clear this flag: no particular
+    // read proves that an arbitrarily late commit will not follow it. Only a
+    // later successful edit, serialized behind the uncertain one, can make
+    // the cache authoritative again.
+    @Volatile private var hasUncertainWrite = false
+
     @Volatile private var cachedAccessToken: String? = null
     @Volatile private var cachedRefreshToken: String? = null
 
@@ -82,7 +91,7 @@ class SessionTokenDataSource(
         // Serialized with loads/clears under loadMutex: a load in flight
         // with a pre-write snapshot must never overwrite a fresher save.
         return loadMutex.withLock {
-            val written = try {
+            val writtenPrefs = try {
                 withTimeoutOrNull(WRITE_TIMEOUT_MS) {
                     dataStore.edit { prefs ->
                         prefs[ACCESS_TOKEN_KEY] = accessToken
@@ -90,25 +99,29 @@ class SessionTokenDataSource(
                             prefs[REFRESH_TOKEN_KEY] = rotatedRefreshToken
                         }
                     }
-                } != null
+                }
             } catch (t: CancellationException) {
+                // Cancellation does not prove that the actor did not commit.
+                invalidateCacheAfterUncertainWrite()
                 throw t
             } catch (t: Exception) {
                 logger?.warn(TAG, "Saving session tokens failed (${t.typeDisplayName()})")
-                false
+                null
             }
-            if (!written) {
+            if (writtenPrefs == null) {
                 // The bounded wait expired or the edit failed: the edit may
                 // still commit late on the DataStore actor, so cache and
-                // disk can diverge. Invalidate the cache and force the next
-                // read to reload from disk rather than trust either side.
-                cachedAccessToken = null
-                cachedRefreshToken = null
-                loaded = false
+                // disk can diverge. Keep reloading until a later successful
+                // serialized write supplies an authoritative snapshot.
+                invalidateCacheAfterUncertainWrite()
                 return@withLock false
             }
-            cachedAccessToken = accessToken
-            if (rotatedRefreshToken != null) cachedRefreshToken = rotatedRefreshToken
+            // Seed the cache from the state the edit actually persisted:
+            // a null refresh means "keep the stored refresh", which on a
+            // fresh instance (cache not yet loaded) lives only on disk.
+            cachedAccessToken = writtenPrefs[ACCESS_TOKEN_KEY] ?: accessToken
+            cachedRefreshToken = writtenPrefs[REFRESH_TOKEN_KEY]
+            hasUncertainWrite = false
             loaded = true
             true
         }
@@ -124,6 +137,8 @@ class SessionTokenDataSource(
                     }
                 } != null
             } catch (t: CancellationException) {
+                // The clear may already have committed before cancellation.
+                invalidateCacheAfterUncertainWrite()
                 throw t
             } catch (t: Exception) {
                 logger?.warn(TAG, "Clearing session tokens failed (${t.typeDisplayName()})")
@@ -132,22 +147,22 @@ class SessionTokenDataSource(
             if (cleared) {
                 cachedAccessToken = null
                 cachedRefreshToken = null
+                hasUncertainWrite = false
                 loaded = true
             } else {
                 // Disk may still hold the tokens (the edit failed or is
                 // committing late): do NOT present a signed-out cache the
-                // next process would contradict. Force a disk reload.
-                cachedAccessToken = null
-                cachedRefreshToken = null
-                loaded = false
+                // next process would contradict. Keep reloading until a
+                // later successful serialized write is authoritative.
+                invalidateCacheAfterUncertainWrite()
             }
         }
     }
 
     private suspend fun ensureLoaded() {
-        if (loaded) return
+        if (loaded && !hasUncertainWrite) return
         loadMutex.withLock {
-            if (loaded) return@withLock
+            if (loaded && !hasUncertainWrite) return@withLock
             val prefs = try {
                 withTimeoutOrNull(READ_TIMEOUT_MS) { dataStore.data.first() }
             } catch (t: CancellationException) {
@@ -159,7 +174,11 @@ class SessionTokenDataSource(
             if (prefs != null) {
                 cachedAccessToken = prefs.get(ACCESS_TOKEN_KEY)
                 cachedRefreshToken = prefs.get(REFRESH_TOKEN_KEY)
-                loaded = true
+                // This snapshot is usable for the current read, but while an
+                // earlier write is uncertain it is not a stable cache: that
+                // write may commit immediately after this read. Stay unloaded
+                // so every later read reloads until a successful write.
+                loaded = !hasUncertainWrite
             } else {
                 // Timed-out/failed load: present signed-out for THIS read
                 // but leave loaded=false so the next read retries against
@@ -168,8 +187,16 @@ class SessionTokenDataSource(
                 // 5s bound keeps a wedged store from pinning callers.
                 cachedAccessToken = null
                 cachedRefreshToken = null
+                loaded = false
             }
         }
+    }
+
+    private fun invalidateCacheAfterUncertainWrite() {
+        cachedAccessToken = null
+        cachedRefreshToken = null
+        hasUncertainWrite = true
+        loaded = false
     }
 
     private companion object {

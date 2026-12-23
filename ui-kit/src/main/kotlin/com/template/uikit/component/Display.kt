@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -176,6 +177,15 @@ fun RatingBar(
     ) {
         repeat(safeMaxStars) { index ->
             val isFilled = index < filled
+            val starLabel = if (onRatingChange != null) {
+                stringResource(
+                    com.template.uikit.R.string.uikit_rating_star,
+                    index + 1,
+                    safeMaxStars,
+                )
+            } else {
+                null
+            }
             // 48dp touch target (design-system minimum); the 24dp glyph
             // stays optically centred inside it.
             val starModifier = Modifier
@@ -185,6 +195,7 @@ fun RatingBar(
                     if (onRatingChange != null) {
                         Modifier
                             .semantics {
+                                starLabel?.let { label -> this.contentDescription = label }
                                 role = Role.RadioButton
                                 selected = index == filled - 1
                             }

@@ -33,6 +33,7 @@ class TemplateApplication : Application() {
     lateinit var telemetryLogger: TelemetryLogger
         private set
 
+    @OptIn(coil3.annotation.DelicateCoilApi::class)
     override fun onCreate() {
         super.onCreate()
 
@@ -135,19 +136,20 @@ internal fun createUncaughtExceptionTrap(
             "Uncaught exception on ${thread.name}",
             throwable,
         )
-    } catch (_: Exception) {
-        // Swallowed: the crash path continues below regardless.
+    } catch (_: Throwable) {
+        // Swallowed (including Error): the crash path continues below.
+        // There is no suspending cancellation to preserve on this path.
     }
     try {
         logger.breadcrumb("uncaught exception on ${thread.name}")
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         // Swallowed: flush + delegation below still run.
     }
     try {
         flush()
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         // flush() already maps its own failures to false; belt and
-        // braces so delegation below always runs.
+        // braces so delegation below always runs, even for an Error.
     }
     if (previous != null) {
         previous.uncaughtException(thread, throwable)

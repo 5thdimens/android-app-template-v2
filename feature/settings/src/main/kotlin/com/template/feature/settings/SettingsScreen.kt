@@ -30,6 +30,7 @@ import com.template.uikit.component.SectionHeader
 import com.template.uikit.component.Text
 import com.template.uikit.component.TextColor
 import com.template.uikit.component.TextRole
+import com.template.uikit.theme.Icons
 import com.template.uikit.theme.Theme
 
 /**
@@ -42,6 +43,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenDiagnostics: (() -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val spacing = Theme.spacing
@@ -145,6 +147,30 @@ fun SettingsScreen(
                                     .padding(top = spacing.md)
                                     .testTag("restart_onboarding_button"),
                             )
+                        }
+                    }
+                }
+
+                if (onOpenDiagnostics != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
+                        SectionHeader(title = stringResource(R.string.settings_diagnostics_title))
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(spacing.md)) {
+                                Text(
+                                    text = stringResource(R.string.settings_diagnostics_supporting),
+                                    role = TextRole.BODY_MEDIUM,
+                                    color = TextColor.ON_SURFACE_VARIANT,
+                                )
+                                Button(
+                                    text = stringResource(R.string.settings_diagnostics_open),
+                                    onClick = onOpenDiagnostics,
+                                    variant = ButtonVariant.OUTLINED,
+                                    icon = Icons.Build,
+                                    modifier = Modifier
+                                        .padding(top = spacing.md)
+                                        .testTag("open_diagnostics_button"),
+                                )
+                            }
                         }
                     }
                 }

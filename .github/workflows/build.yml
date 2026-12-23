@@ -39,6 +39,7 @@ jobs:
           TEMPLATE_KEY_ALIAS: ${{ secrets.TEMPLATE_KEY_ALIAS }}
           TEMPLATE_KEY_PASSWORD: ${{ secrets.TEMPLATE_KEY_PASSWORD }}
           TEMPLATE_API_BASE_URL: ${{ secrets.TEMPLATE_API_BASE_URL }}
+          TEMPLATE_CERT_PINS: ${{ secrets.TEMPLATE_CERT_PINS }}
         run: |
           printf '%s' "$TEMPLATE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
           if [ ! -s "$RUNNER_TEMP/release.jks" ]; then
@@ -47,18 +48,34 @@ jobs:
           fi
           # GitHub step env: is scoped to ONE step, so export everything the
           # later assemble step needs into GITHUB_ENV (subsequent steps).
+          # TEMPLATE_REQUIRE_RELEASE_SIGNING makes the Gradle gate fail on
+          # missing credentials/pins even with no storeFile configured.
           {
             echo "TEMPLATE_KEYSTORE=$RUNNER_TEMP/release.jks"
             echo "TEMPLATE_KEYSTORE_PASSWORD=$TEMPLATE_KEYSTORE_PASSWORD"
             echo "TEMPLATE_KEY_ALIAS=$TEMPLATE_KEY_ALIAS"
             echo "TEMPLATE_KEY_PASSWORD=$TEMPLATE_KEY_PASSWORD"
             echo "TEMPLATE_API_BASE_URL=$TEMPLATE_API_BASE_URL"
+            echo "TEMPLATE_CERT_PINS=$TEMPLATE_CERT_PINS"
+            echo "TEMPLATE_REQUIRE_RELEASE_SIGNING=true"
           } >> "$GITHUB_ENV"
       - name: Verify release signing + API URL (tags only)
         if: startsWith(github.ref, 'refs/tags/')
         run: ./gradlew :app:verifyReleaseSigning --console=plain
       - name: DAG + lint + JVM tests + debug/release assemble (R8 included)
         run: ./gradlew verifyModuleDag verifyUiKitOnly verifyDesignTokens lintDebug testDebugUnitTest :domain:test :core:foundation:test assembleDebug assembleRelease --console=plain
+      - name: Bundle release AAB (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        run: ./gradlew :app:bundleRelease --console=plain
+      - name: Upload release artifacts (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ github.ref_name }}
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
 
   connected:
     runs-on: ubuntu-latest

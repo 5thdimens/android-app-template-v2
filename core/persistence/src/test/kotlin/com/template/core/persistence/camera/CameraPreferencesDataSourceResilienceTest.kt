@@ -1,13 +1,20 @@
 package com.template.core.persistence.camera
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
 import com.template.core.persistence.FakePreferencesDataStore
+import com.template.core.persistence.GetterFailingDataStore
 import com.template.domain.camera.model.CameraConfig
 import com.template.domain.camera.model.FlashMode
 import com.template.domain.camera.model.LensFacing
+import com.template.domain.camera.port.CameraPreferencesPort
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -29,6 +36,7 @@ import java.io.IOException
  * read-retry loop (transient retry, terminal degradation to defaults without
  * completing the flow, and recovery on the same collection).
  */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class CameraPreferencesDataSourceResilienceTest {
 
     @Test
@@ -43,7 +51,66 @@ class CameraPreferencesDataSourceResilienceTest {
         val result = dataSource.updateConfig(CameraConfig(LensFacing.FRONT, FlashMode.ON))
 
         assertTrue("a wedged write must fail typed, not hang: $result", result is Result.Failure)
-        assertEquals("ERR_PREFS_CAMERA_UPDATE_FAILED", (result as Result.Failure).error.code)
+        val failure = (result as Result.Failure).error
+        assertEquals("ERR_PREFS_CAMERA_UPDATE_FAILED", failure.code)
+        assertEquals(
+            "a timed-out submitted edit may still commit late",
+            true,
+            failure.metadata[CameraPreferencesPort.METADATA_WRITE_UNCERTAIN],
+        )
+    }
+
+    @Test
+    fun updateConfig_verificationReadFailure_isMarkedWriteUncertain() = runTest {
+        val delegate = FakePreferencesDataStore().apply { hangWrites = true }
+        val store = VerificationFailingDataStore(delegate)
+
+        val result = CameraPreferencesDataSource(store)
+            .updateConfig(CameraConfig(LensFacing.FRONT, FlashMode.ON))
+
+        assertTrue("verification failure must map typed, was $result", result is Result.Failure)
+        val error = (result as Result.Failure).error
+        assertEquals("ERR_PREFS_CAMERA_UPDATE_FAILED", error.code)
+        assertEquals(
+            "a timed-out edit whose verification read failed remains uncertain",
+            true,
+            error.metadata[CameraPreferencesPort.METADATA_WRITE_UNCERTAIN],
+        )
+    }
+
+    @Test
+    fun updateConfig_postCommitException_isMarkedWriteUncertain() = runTest {
+        val delegate = FakePreferencesDataStore()
+        val expected = CameraConfig(LensFacing.FRONT, FlashMode.ON)
+
+        val result = CameraPreferencesDataSource(CommitThenThrowDataStore(delegate))
+            .updateConfig(expected)
+
+        assertTrue("lost write acknowledgement must map typed, was $result", result is Result.Failure)
+        val error = (result as Result.Failure).error
+        assertEquals("ERR_PREFS_CAMERA_UPDATE_FAILED", error.code)
+        assertEquals(
+            "a committed edit whose acknowledgement threw remains uncertain",
+            true,
+            error.metadata[CameraPreferencesPort.METADATA_WRITE_UNCERTAIN],
+        )
+        assertEquals(
+            "the fake must have actually committed before the throw",
+            expected,
+            CameraPreferencesDataSource(delegate).config.first(),
+        )
+    }
+
+    @Test
+    fun updateConfig_delayedWriteWithinVerifyWindow_returnsSuccess() = runTest {
+        val store = FakePreferencesDataStore().apply { writeDelayMillis = 11_000 }
+        val dataSource = CameraPreferencesDataSource(store)
+        val expected = CameraConfig(LensFacing.FRONT, FlashMode.ON)
+
+        val result = dataSource.updateConfig(expected)
+
+        assertTrue("late-committed write must verify, was $result", result is Result.Success)
+        assertEquals(expected, dataSource.config.first())
     }
 
     @Test
@@ -73,6 +140,19 @@ class CameraPreferencesDataSourceResilienceTest {
         assertEquals(expected, config)
         // +1: the write's late-commit verification pre-reads the store once.
         assertEquals("write pre-read + two failed collections retried, then succeeds", 4, store.dataCollections)
+    }
+
+    @Test
+    fun config_synchronousDataGetterFailure_retriesAndReacquires() = runTest {
+        val delegate = FakePreferencesDataStore()
+        val expected = CameraConfig(lensFacing = LensFacing.FRONT, flashMode = FlashMode.ON)
+        assertTrue(CameraPreferencesDataSource(delegate).updateConfig(expected) is Result.Success)
+        val store = GetterFailingDataStore(delegate).apply { failuresBeforeSuccess = 1 }
+
+        val config = CameraPreferencesDataSource(store).config.first()
+
+        assertEquals(expected, config)
+        assertEquals(2, store.acquisitions)
     }
 
     @Test
@@ -126,6 +206,29 @@ class CameraPreferencesDataSourceResilienceTest {
             1,
             store.dataCollections,
         )
+    }
+
+    private class CommitThenThrowDataStore(
+        private val delegate: DataStore<Preferences>,
+    ) : DataStore<Preferences> by delegate {
+        override suspend fun updateData(
+            transform: suspend (Preferences) -> Preferences,
+        ): Preferences {
+            delegate.updateData(transform)
+            throw IOException("write acknowledgement failed")
+        }
+    }
+
+    private class VerificationFailingDataStore(
+        private val delegate: DataStore<Preferences>,
+    ) : DataStore<Preferences> by delegate {
+        private var reads = 0
+
+        override val data: Flow<Preferences> = flow {
+            reads++
+            if (reads >= 2) throw IOException("verification read failed")
+            emitAll(delegate.data)
+        }
     }
 
     @Test

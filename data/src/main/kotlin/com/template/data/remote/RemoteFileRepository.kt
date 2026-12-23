@@ -14,9 +14,13 @@ import com.template.domain.remote.model.RemoteFileInfo
 import com.template.domain.remote.port.RemoteFilePort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import retrofit2.Response
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * [RemoteFilePort] implementation: private-store bytes ↔ backend via
@@ -47,82 +51,153 @@ class RemoteFileRepository(
             ?: return Result.Failure((opened as Result.Failure).error)
 
         // openReadStream's contract: caller owns (and closes) the stream.
-        // `use` closes it on every path incl. cancellation.
-        return input.use { stream ->
-            apiCall(endpoint = UPLOAD_ENDPOINT) {
-                val parts = fields.mapValues { (_, value) -> textPart(value) }
-                val response = uploadApi.uploadFile(
-                    file = filePart(
-                        name = FILE_PART_NAME,
-                        filename = ref,
-                        input = stream,
+        // Keep closure inside apiCall so a close IOException is contained,
+        // while remembering a completed Result before close() runs: the
+        // upload outcome must remain the primary Success/Failure.
+        return apiCall(endpoint = UPLOAD_ENDPOINT) {
+            var primaryResult: AppResult<RemoteFileInfo>? = null
+            try {
+                input.use { stream ->
+                    val result = uploadStream(
+                        stream = stream,
+                        ref = ref,
                         mimeType = mimeType,
                         sizeBytes = sizeBytes,
+                        fields = fields,
                         onProgress = onProgress,
-                    ),
-                    fields = parts,
-                )
-                if (!response.isSuccessful) {
-                    return@apiCall Result.Failure(response.failure(UPLOAD_ENDPOINT))
-                }
-                val dto = response.body() ?: return@apiCall Result.Failure(
-                    NetworkErrorMapper.fromThrowable(
-                        java.io.IOException("Empty upload response body"),
-                        UPLOAD_ENDPOINT,
-                    ),
-                )
-                val info = try {
-                    dto.toDomain()
-                } catch (t: CancellationException) {
-                    throw t
-                } catch (t: Exception) {
-                    // A syntactically valid 2xx payload whose fields violate
-                    // the domain contract is a malformed server response, not
-                    // an invalid client request.
-                    return@apiCall Result.Failure(
-                        NetworkErrorMapper.fromThrowable(
-                            kotlinx.serialization.SerializationException(
-                                "Invalid upload response",
-                                t,
-                            ),
-                            UPLOAD_ENDPOINT,
-                        ),
                     )
+                    primaryResult = result
+                    result
                 }
-                Result.Success(info)
+            } catch (t: CancellationException) {
+                // Real job cancellation remains primary, including when
+                // close throws. A CE from close() while the job is still
+                // ACTIVE is a stream defect: the completed upload result
+                // (a server-side file may already exist) stays primary.
+                if (primaryResult == null || !currentCoroutineContext().isActive) throw t
+                primaryResult!!
+            } catch (t: Error) {
+                // close() Error after a completed upload: keep the primary
+                // result; with none recorded, Errors still propagate.
+                primaryResult ?: throw t
+            } catch (t: Exception) {
+                // If the upload block threw, `use` has already preserved that
+                // throwable (with any close failure suppressed), so map it.
+                // If it returned a Result, only close() can have thrown here;
+                // return the original Result instead of masking it.
+                primaryResult ?: throw t
             }
         }
+    }
+
+    /** Runs the request while [upload] owns the stream and its closure. */
+    private suspend fun uploadStream(
+        stream: java.io.InputStream,
+        ref: String,
+        mimeType: String,
+        sizeBytes: Long,
+        fields: Map<String, String>,
+        onProgress: (bytesSent: Long, totalBytes: Long) -> Unit,
+    ): AppResult<RemoteFileInfo> {
+        val parts = fields.mapValues { (_, value) -> textPart(value) }
+        val response = uploadApi.uploadFile(
+            file = filePart(
+                name = FILE_PART_NAME,
+                filename = ref,
+                input = stream,
+                mimeType = mimeType,
+                sizeBytes = sizeBytes,
+                onProgress = onProgress,
+            ),
+            fields = parts,
+        )
+        if (!response.isSuccessful) {
+            return Result.Failure(response.failure(UPLOAD_ENDPOINT))
+        }
+        val dto = response.body() ?: return Result.Failure(
+            NetworkErrorMapper.fromThrowable(
+                java.io.IOException("Empty upload response body"),
+                UPLOAD_ENDPOINT,
+            ),
+        )
+        val info = try {
+            dto.toDomain()
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Exception) {
+            // A syntactically valid 2xx payload whose fields violate the
+            // domain contract is a malformed server response, not an invalid
+            // client request.
+            return Result.Failure(
+                NetworkErrorMapper.fromThrowable(
+                    kotlinx.serialization.SerializationException(
+                        "Invalid upload response",
+                        t,
+                    ),
+                    UPLOAD_ENDPOINT,
+                ),
+            )
+        }
+        return Result.Success(info)
     }
 
     override suspend fun download(
         url: String,
         maxBytes: Long,
         onProgress: (bytesReceived: Long, totalBytes: Long?) -> Unit,
-    ): AppResult<StoredBlob> = withContext(ioDispatcher) {
-        // IO-confined: @Streaming error bodies are network-backed and
-        // failure() performs a bounded blocking fill on them; running
-        // on the caller's dispatcher (main, per the README pattern)
-        // against a trickling error body would ANR.
-        if (url.isBlank()) {
-            return@withContext Result.Failure(
-                NetworkErrorMapper.fromThrowable(
-                    IllegalArgumentException("Blank download URL"),
-                    endpoint = null,
-                ),
-            )
-        }
-        val endpoint = NetworkErrorMapper.sanitizeEndpoint(url)
-        apiCall(endpoint = endpoint) {
-            val response = api.downloadFile(url)
-            if (!response.isSuccessful) {
-                return@apiCall Result.Failure(response.failure(endpoint))
+    ): AppResult<StoredBlob> {
+        // The store transfers ownership when saveStreamToTemp returns Success;
+        // keep the ref outside the IO withContext so prompt cancellation at
+        // that boundary cannot discard the only handle and leak the temp file.
+        val produced = AtomicReference<StoredBlob?>(null)
+        return try {
+            val result = withContext(ioDispatcher) {
+                // IO-confined: @Streaming error bodies are network-backed and
+                // failure() performs a bounded blocking fill on them; running
+                // on the caller's dispatcher (main, per the README pattern)
+                // against a trickling error body would ANR.
+                if (url.isBlank()) {
+                    return@withContext Result.Failure(
+                        NetworkErrorMapper.fromThrowable(
+                            IllegalArgumentException("Blank download URL"),
+                            endpoint = null,
+                        ),
+                    )
+                }
+                val endpoint = NetworkErrorMapper.sanitizeEndpoint(url)
+                apiCall(endpoint = endpoint) {
+                    val response = api.downloadFile(url)
+                    if (!response.isSuccessful) {
+                        return@apiCall Result.Failure(response.failure(endpoint))
+                    }
+                    response.saveToTemp(
+                        fileStore = fileStore,
+                        maxBytes = maxBytes,
+                        endpoint = endpoint,
+                        onProgress = onProgress,
+                    ).also { saved ->
+                        if (saved is Result.Success) produced.set(saved.value)
+                    }
+                }
             }
-            response.saveToTemp(
-                fileStore = fileStore,
-                maxBytes = maxBytes,
-                endpoint = endpoint,
-                onProgress = onProgress,
-            )
+            if (result is Result.Success) {
+                produced.set(null)
+                result
+            } else {
+                result
+            }
+        } catch (t: Throwable) {
+            produced.getAndSet(null)?.let { deleteTempBlobQuietly(it.ref) }
+            throw t
+        }
+    }
+
+    /** Best-effort cleanup for a temp blob whose caller was cancelled. */
+    private suspend fun deleteTempBlobQuietly(ref: String) {
+        try {
+            withContext(NonCancellable) { fileStore.delete(ref) }
+        } catch (_: Throwable) {
+            // Preserve the primary cancellation/error outcome.
         }
     }
 

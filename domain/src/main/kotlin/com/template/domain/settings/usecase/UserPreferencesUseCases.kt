@@ -40,7 +40,7 @@ class ObserveUserPreferencesUseCase(
         var attempt = 0
         while (true) {
             emitAll(
-                port.preferences
+                flow { emitAll(port.preferences) }
                     .onEach { attempt = 0 }
                     .catch { cause ->
                         if (cause is CancellationException || cause is Error) throw cause

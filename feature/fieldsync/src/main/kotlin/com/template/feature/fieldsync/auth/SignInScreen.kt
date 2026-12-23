@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -139,6 +140,12 @@ private fun SignInContent(
         modifier = modifier
             .background(Theme.colors.background)
             .safeDrawingPadding()
+            // Shrink the viewport above the IME (pass 65, API 37 E2E):
+            // safeDrawing excludes the IME inset, so without this the
+            // card's lower half (Sign in button) sits under the keyboard
+            // and outside the visible scroll region. The content remains
+            // scrollable within the shrunken viewport.
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = spacing.pageMargin, vertical = spacing.xl),
         contentAlignment = Alignment.Center,

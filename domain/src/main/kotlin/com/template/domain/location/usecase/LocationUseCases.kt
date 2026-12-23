@@ -104,7 +104,7 @@ class ObserveLocationUpdatesUseCase(
     ): Flow<AppResult<LocationFix>> = flow {
         val retryAttempts = AtomicLong(0)
         emitAll(
-            locationPort.updates(request)
+            flow { emitAll(locationPort.updates(request)) }
                 .onEach { retryAttempts.set(0) }
                 .retryWhen { cause, _ ->
                     if (cause is CancellationException || cause is Error) throw cause

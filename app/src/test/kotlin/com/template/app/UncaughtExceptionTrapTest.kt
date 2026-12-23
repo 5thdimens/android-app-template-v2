@@ -17,8 +17,8 @@ import java.util.concurrent.atomic.AtomicReference
 class UncaughtExceptionTrapTest {
 
     private class RecordingLogger(
-        private val throwOnError: Boolean = false,
-        private val throwOnBreadcrumb: Boolean = false,
+        private val errorFailure: Throwable? = null,
+        private val breadcrumbFailure: Throwable? = null,
     ) : Logger {
         val errors = AtomicInteger(0)
         val breadcrumbs = AtomicInteger(0)
@@ -30,12 +30,12 @@ class UncaughtExceptionTrapTest {
 
         override fun error(tag: String, message: String, throwable: Throwable?) {
             errors.incrementAndGet()
-            if (throwOnError) throw IllegalStateException("sink exploded")
+            errorFailure?.let { throw it }
         }
 
         override fun breadcrumb(event: String) {
             breadcrumbs.incrementAndGet()
-            if (throwOnBreadcrumb) throw IllegalStateException("breadcrumb exploded")
+            breadcrumbFailure?.let { throw it }
         }
     }
 
@@ -75,7 +75,7 @@ class UncaughtExceptionTrapTest {
 
     @Test
     fun throwingLogger_stillDelegatesAndFlushes() {
-        val logger = RecordingLogger(throwOnError = true)
+        val logger = RecordingLogger(errorFailure = IllegalStateException("sink exploded"))
         val previous = RecordingPrevious()
         val flushed = AtomicBoolean(false)
         val trap = createUncaughtExceptionTrap(
@@ -96,7 +96,7 @@ class UncaughtExceptionTrapTest {
 
     @Test
     fun throwingBreadcrumbAndFlush_stillDelegates() {
-        val logger = RecordingLogger(throwOnBreadcrumb = true)
+        val logger = RecordingLogger(breadcrumbFailure = IllegalStateException("breadcrumb exploded"))
         val previous = RecordingPrevious()
         val trap = createUncaughtExceptionTrap(
             logger = logger,
@@ -114,7 +114,7 @@ class UncaughtExceptionTrapTest {
     fun noPrevious_throwingLoggerStillTerminates() {
         var terminations = 0
         val trap = createUncaughtExceptionTrap(
-            logger = RecordingLogger(throwOnError = true),
+            logger = RecordingLogger(errorFailure = IllegalStateException("sink exploded")),
             flush = { throw IllegalStateException("flush exploded") },
             previous = null,
             onNoPrevious = { terminations++ },
@@ -122,6 +122,36 @@ class UncaughtExceptionTrapTest {
 
         trap.uncaughtException(Thread("main"), RuntimeException("boom"))
 
+        assertEquals(1, terminations)
+    }
+
+    @Test
+    fun assertionErrorsAtEveryTelemetryPoint_stillDelegateAndTerminate() {
+        val logger = RecordingLogger(
+            errorFailure = AssertionError("error sink"),
+            breadcrumbFailure = AssertionError("breadcrumb sink"),
+        )
+        val previous = RecordingPrevious()
+        val trap = createUncaughtExceptionTrap(
+            logger = logger,
+            flush = { throw AssertionError("flush") },
+            previous = previous,
+            onNoPrevious = { error("must not terminate when previous exists") },
+        )
+
+        trap.uncaughtException(Thread("main"), RuntimeException("boom"))
+
+        assertEquals(1, logger.breadcrumbs.get())
+        assertEquals(1, previous.calls.get())
+
+        var terminations = 0
+        val noPrevious = createUncaughtExceptionTrap(
+            logger = logger,
+            flush = { throw AssertionError("flush") },
+            previous = null,
+            onNoPrevious = { terminations++ },
+        )
+        noPrevious.uncaughtException(Thread("main"), RuntimeException("boom"))
         assertEquals(1, terminations)
     }
 }

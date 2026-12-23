@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -38,6 +39,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import org.robolectric.RobolectricTestRunner
@@ -125,6 +127,94 @@ class FormInputsTest {
     }
 
     @Test
+    fun decimalField_typingOppositeSeparator_keepsExistingDecimal() {
+        var value by mutableStateOf("12.3")
+        setContent {
+            DecimalField(value = value, onValueChange = { value = it })
+        }
+        // Typing a comma after an existing decimal point must not re-read
+        // the dot as thousands grouping ("12.3," previously became "123.").
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("12.3,")
+        composeRule.waitForIdle()
+        assertEquals("12.3", value)
+
+        // Same for a digit typed after that stray separator.
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("12.3,4")
+        composeRule.waitForIdle()
+        assertEquals("12.34", value)
+    }
+
+    @Test
+    fun decimalField_appendAfterThreeDotFractionDigits_preservesScale() {
+        var value by mutableStateOf("1.234")
+        setContent {
+            DecimalField(value = value, onValueChange = { value = it })
+        }
+        val field = composeRule.onNode(hasSetTextAction())
+        field.performTextInputSelection(TextRange(value.length))
+        field.performTextInput(",5")
+        composeRule.waitForIdle()
+        assertEquals("1.2345", value)
+    }
+
+    @Test
+    fun decimalField_appendAfterThreeCommaFractionDigits_preservesScale() {
+        var value by mutableStateOf("1,234")
+        setContent {
+            DecimalField(value = value, onValueChange = { value = it })
+        }
+        val field = composeRule.onNode(hasSetTextAction())
+        field.performTextInputSelection(TextRange(value.length))
+        field.performTextInput(".5")
+        composeRule.waitForIdle()
+        assertEquals("1.2345", value)
+    }
+
+    @Test
+    fun decimalField_groupedPasteReplacingExistingValue_stillNormalises() {
+        var value by mutableStateOf("12.3")
+        setContent {
+            DecimalField(value = value, onValueChange = { value = it })
+        }
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("1,234.56")
+        composeRule.waitForIdle()
+        assertEquals("1234.56", value)
+    }
+
+    @Test
+    fun decimalField_euGroupedPasteIntoDotDecimal_normalises() {
+        var value by mutableStateOf("12.3")
+        setContent {
+            DecimalField(value = value, onValueChange = { value = it })
+        }
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("1.234,56")
+        composeRule.waitForIdle()
+        assertEquals("1234.56", value)
+    }
+
+    @Test
+    fun decimalField_usGroupedPasteIntoCommaDecimal_normalises() {
+        var value by mutableStateOf("12,3")
+        setContent {
+            DecimalField(value = value, onValueChange = { value = it })
+        }
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("1,234.56")
+        composeRule.waitForIdle()
+        assertEquals("1234.56", value)
+    }
+
+    @Test
+    fun decimalField_euGroupedPasteIntoCommaDecimal_normalises() {
+        var value by mutableStateOf("12,3")
+        setContent {
+            DecimalField(value = value, onValueChange = { value = it })
+        }
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("1.234,56")
+        composeRule.waitForIdle()
+        assertEquals("1234.56", value)
+    }
+
+    @Test
     fun numberField_filtersNonDigits() {
         var captured by mutableStateOf("")
         setContent {
@@ -141,6 +231,188 @@ class FormInputsTest {
         composeRule.onNode(hasSetTextAction()).performTextInput("a1b2-3")
         composeRule.waitForIdle()
         assertEquals("123", captured)
+    }
+
+    @Test
+    fun textField_defaultInputType_acceptsArbitraryText() {
+        var value by mutableStateOf("")
+        setContent {
+            TextField(value = value, onValueChange = { value = it })
+        }
+        composeRule.onNode(hasSetTextAction()).performTextInput("Hello 123!")
+        composeRule.waitForIdle()
+        assertEquals("Hello 123!", value)
+    }
+
+    @Test
+    fun textField_integerInputType_acceptsOnlyDigits() {
+        var value by mutableStateOf("")
+        setContent {
+            TextField(
+                value = value,
+                onValueChange = { value = it },
+                inputType = TextFieldInputType.INTEGER,
+            )
+        }
+        composeRule.onNode(hasSetTextAction()).performTextInput("a-12.3b4")
+        composeRule.waitForIdle()
+        assertEquals("1234", value)
+    }
+
+    @Test
+    fun textField_floatInputType_acceptsDigitsAndOneDecimalSeparator() {
+        var value by mutableStateOf("")
+        setContent {
+            TextField(
+                value = value,
+                onValueChange = { value = it },
+                inputType = TextFieldInputType.FLOAT,
+            )
+        }
+        composeRule.onNode(hasSetTextAction()).performTextInput("12a.3,4")
+        composeRule.waitForIdle()
+        assertEquals("12.34", value)
+    }
+
+    @Test
+    fun outlinedTextField_inputType_filtersIntegerAndFloatInput() {
+        var integer by mutableStateOf("")
+        var decimal by mutableStateOf("")
+        setContent {
+            Column {
+                OutlinedTextField(
+                    value = integer,
+                    onValueChange = { integer = it },
+                    inputType = TextFieldInputType.INTEGER,
+                )
+                OutlinedTextField(
+                    value = decimal,
+                    onValueChange = { decimal = it },
+                    inputType = TextFieldInputType.FLOAT,
+                )
+            }
+        }
+        val fields = composeRule.onAllNodes(hasSetTextAction())
+        fields[0].performTextInput("a12.3")
+        fields[1].performTextInput("1,234.5a")
+        composeRule.waitForIdle()
+        assertEquals("123", integer)
+        // Typing semantics only (decision a): the first separator typed is
+        // the decimal point. Grouped paste recognition needs edit metadata
+        // the value-based API cannot provide — use DecimalField for that.
+        assertEquals("1.2345", decimal)
+    }
+
+    @Test
+    fun outlinedTextField_floatInputType_isTypingSemanticsOnly() {
+        // No change metadata on the value-based API, so FLOAT cannot
+        // distinguish a select-all grouped paste from an end append that
+        // produces the same string. The contract is typing semantics:
+        // first separator is decimal, the rest are dropped.
+        var value by mutableStateOf("1,234.56")
+        setContent {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                inputType = TextFieldInputType.FLOAT,
+            )
+        }
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("1,2349.56")
+        composeRule.waitForIdle()
+        assertEquals("1.234956", value)
+    }
+
+    @Test
+    fun outlinedTextField_floatInputType_separatorReplacement_isTypingSemantics() {
+        var value by mutableStateOf("1,234.56")
+        setContent {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                inputType = TextFieldInputType.FLOAT,
+            )
+        }
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("1,234,56")
+        composeRule.waitForIdle()
+        assertEquals("1.23456", value)
+    }
+
+    @Test
+    fun outlinedTextField_floatInputType_appendedGroupedPaste_isTypingSemantics() {
+        // "1" + paste ",234.56" (identical proposed text to a select-all
+        // replacement): typing semantics keep ',' as the decimal point.
+        var value by mutableStateOf("1")
+        setContent {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                inputType = TextFieldInputType.FLOAT,
+            )
+        }
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("1,234.56")
+        composeRule.waitForIdle()
+        assertEquals("1.23456", value)
+    }
+
+    @Test
+    fun outlinedTextField_floatInputType_appendOppositeSeparatorAfterThreeFractionDigits_preservesScale() {
+        var dotTrailing by mutableStateOf("1.234")
+        var commaTrailing by mutableStateOf("1,234")
+        var dotAppend by mutableStateOf("1.234")
+        var commaAppend by mutableStateOf("1,234")
+        setContent {
+            Column {
+                OutlinedTextField(
+                    value = dotTrailing,
+                    onValueChange = { dotTrailing = it },
+                    inputType = TextFieldInputType.FLOAT,
+                )
+                OutlinedTextField(
+                    value = commaTrailing,
+                    onValueChange = { commaTrailing = it },
+                    inputType = TextFieldInputType.FLOAT,
+                )
+                OutlinedTextField(
+                    value = dotAppend,
+                    onValueChange = { dotAppend = it },
+                    inputType = TextFieldInputType.FLOAT,
+                )
+                OutlinedTextField(
+                    value = commaAppend,
+                    onValueChange = { commaAppend = it },
+                    inputType = TextFieldInputType.FLOAT,
+                )
+            }
+        }
+        val fields = composeRule.onAllNodes(hasSetTextAction())
+        fields[0].performTextReplacement("1.234,")
+        fields[1].performTextReplacement("1,234.")
+        fields[2].performTextReplacement("1.234,5")
+        fields[3].performTextReplacement("1,234.5")
+        composeRule.waitForIdle()
+
+        assertEquals("1.234", dotTrailing)
+        assertEquals("1.234", commaTrailing)
+        assertEquals("1.2345", dotAppend)
+        assertEquals("1.2345", commaAppend)
+    }
+
+    @Test
+    fun outlinedTextField_floatInputType_groupedDecimalDeleted_isTypingSemantics() {
+        // Typing-only contract: with '.' gone, the remaining ',' is the
+        // first (only) separator and becomes the decimal point. Grouped
+        // preservation on deletion is DecimalField's metadata-based job.
+        var value by mutableStateOf("1,234.56")
+        setContent {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                inputType = TextFieldInputType.FLOAT,
+            )
+        }
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("1,23456")
+        composeRule.waitForIdle()
+        assertEquals("1.23456", value)
     }
 
     @Test

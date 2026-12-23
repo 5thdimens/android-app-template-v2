@@ -306,6 +306,27 @@ class TelemetryLoggerTest {
     }
 
     @Test
+    fun tags_areScrubbedBeforeMemoryFileAndBreadcrumbSinks() {
+        val memory = RecordingSink()
+        val dir = Files.createTempDirectory("telemetry-tag-test").toFile()
+        val file = RotatingFileSink(directory = dir)
+        try {
+            val logger = TelemetryLogger(listOf(memory, file), clock = clock)
+            logger.warn("elena@field.example", "failed")
+
+            assertFalse(memory.entries.single().tag.contains("elena@"))
+            assertFalse(logger.breadcrumbs.snapshot().single().second.contains("elena@"))
+            assertTrue(file.flush(10_000))
+            val persisted = file.readAll().joinToString("") { it.readText() }
+            assertFalse(persisted.contains("elena@"))
+            assertTrue(persisted.contains("***"))
+        } finally {
+            file.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun throwingSink_doesNotBreakOtherSinksOrCaller() {
         val sink = RecordingSink()
         val bad = object : LogSink {

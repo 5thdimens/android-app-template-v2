@@ -169,7 +169,7 @@ fun ExposedDropdownMenu(
                             .defaultMinSize(minHeight = spacing.fieldHeight)
                             .padding(vertical = spacing.md),
                     ) {
-                        if (anchorValue.isEmpty() && !placeholder.isNullOrEmpty()) {
+                        if (anchorState.text.isEmpty() && !placeholder.isNullOrEmpty()) {
                             Text(
                                 text = placeholder,
                                 role = TextRole.BODY_MEDIUM,
@@ -186,7 +186,9 @@ fun ExposedDropdownMenu(
                                 color = if (enabled) colors.onSurface else colors.onSurfaceVariant,
                             ),
                             cursorBrush = SolidColor(colors.primary),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .fieldInputSemantics(label, placeholder),
                         )
                     }
                     if (showClearButton && enabled && selectedIndex in options.indices) {

@@ -2,7 +2,9 @@ package com.template.feature.fieldsync.detail
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.template.core.foundation.clipboard.ClipboardPort
 import com.template.core.foundation.result.Result
+import com.template.domain.network.usecase.ObserveNetworkUseCase
 import com.template.domain.survey.model.Survey
 import com.template.domain.survey.model.SyncStatus
 import com.template.domain.survey.usecase.ClearAllSurveysUseCase
@@ -17,6 +19,9 @@ import com.template.core.notifications.NotificationSeverity
 import com.template.core.notifications.UiText
 import com.template.domain.survey.usecase.SyncAllPendingUseCase
 import com.template.feature.fieldsync.R
+import com.template.feature.fieldsync.common.formatCoordinates
+import com.template.feature.fieldsync.common.formatDecimal
+import com.template.feature.fieldsync.common.formatDetailTimestamp
 import com.template.feature.fieldsync.common.surveyErrorKeyToUiText
 import com.template.feature.fieldsync.common.toSurveyUiText
 import kotlinx.coroutines.CancellationException
@@ -51,6 +56,8 @@ class SubmissionDetailViewModel(
     private val signOut: SignOutUseCase,
     private val deleteSurveyPhoto: DeleteSurveyPhotoUseCase,
     private val notifier: NotificationCenter,
+    private val clipboard: ClipboardPort,
+    private val observeNetwork: ObserveNetworkUseCase,
 ) : ViewModel() {
 
     /** Photo refs of all currently observed surveys (clear-all cleanup). */
@@ -61,6 +68,7 @@ class SubmissionDetailViewModel(
 
     private var observeJob: Job? = null
     private var deleteInFlight = false
+    private var syncInFlight = false
 
     init {
         startObserving()
@@ -141,10 +149,79 @@ class SubmissionDetailViewModel(
         }
     }
 
-    fun onSyncAllPending() {
+    /**
+     * Copies a compact plain-text summary of this survey (location,
+     * coordinates, timestamp, key metrics and notes) to the clipboard.
+     * Never shares files or launches an external intent; clipboard errors
+     * surface as an error snackbar.
+     */
+    fun onCopyDetailsClicked() {
+        if (_state.value.isDeleting) return
+        val survey = _state.value.survey ?: return
+        val copied = clipboard.copyText(
+            buildSurveySummary(survey),
+            label = "FieldSync survey",
+        )
         viewModelScope.launch {
-            if (syncAllPending() is Result.Failure) {
-                showGenericError()
+            notifier.snackbar(
+                UiText.Res(
+                    if (copied) R.string.fs_copy_success else R.string.fs_copy_failed,
+                ),
+                severity = if (copied) NotificationSeverity.SUCCESS else NotificationSeverity.ERROR,
+            )
+        }
+    }
+
+    private fun buildSurveySummary(survey: Survey): String = buildString {
+        appendLine(survey.locationName)
+        appendLine(survey.sector)
+        val lat = survey.latitude
+        val lng = survey.longitude
+        if (lat != null && lng != null) {
+            appendLine(formatCoordinates(lat, lng))
+        }
+        appendLine(formatDetailTimestamp(survey.collectedAt))
+        survey.canopyCoverPct?.let { appendLine("Canopy cover: ${formatDecimal(it)}%") }
+        survey.soilMoisturePct?.let { appendLine("Soil moisture: ${formatDecimal(it)}%") }
+        survey.speciesId?.let { appendLine("Species: $it") }
+        survey.collector?.let { appendLine("Collector: $it") }
+        if (survey.notes.isNotBlank()) {
+            appendLine()
+            append(survey.notes.trim())
+        }
+    }.trimEnd()
+
+    fun onSyncAllPending() {
+        if (syncInFlight) return
+        syncInFlight = true
+        viewModelScope.launch {
+            try {
+                val network = (observeNetwork.current() as? Result.Success)?.value
+                if (network == null) {
+                    showGenericError()
+                    return@launch
+                }
+                if (!network.isOnline) {
+                    notifier.snackbar(
+                        UiText.Res(R.string.fs_error_offline_sync),
+                        severity = NotificationSeverity.WARNING,
+                    )
+                    return@launch
+                }
+                if (network.isMetered) {
+                    val proceed = notifier.confirmDialog(
+                        title = UiText.Res(R.string.fs_metered_sync_title),
+                        message = UiText.Res(R.string.fs_metered_sync_message),
+                        confirmLabel = UiText.Res(R.string.fs_continue),
+                        dismissLabel = UiText.Res(R.string.fs_cancel),
+                    )
+                    if (!proceed) return@launch
+                }
+                if (syncAllPending() is Result.Failure) {
+                    showGenericError()
+                }
+            } finally {
+                syncInFlight = false
             }
         }
     }

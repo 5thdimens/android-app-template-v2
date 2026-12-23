@@ -14,4 +14,7 @@
     <string name="settings_onboarding_restart">Replay onboarding</string>
     <string name="settings_back_content_description">Back</string>
     <string name="settings_save_error">Could not save this setting. Try again.</string>
+    <string name="settings_diagnostics_title">Diagnostics</string>
+    <string name="settings_diagnostics_supporting">Inspect on-device logs and run a remote transfer check.</string>
+    <string name="settings_diagnostics_open">Open diagnostics</string>
 </resources>

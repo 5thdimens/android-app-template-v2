@@ -17,11 +17,11 @@ import com.template.domain.camera.usecase.UpdateCameraConfigUseCase
 import com.template.domain.permission.model.PermissionState
 import com.template.domain.permission.usecase.EnsureCameraPermissionUseCase
 import com.template.feature.media.R
+import com.template.feature.media.common.LatestJobOwner
 import com.template.feature.media.common.toMediaUiText
 import com.template.feature.media.common.toUiText
 import com.template.feature.media.common.userFacingKeyOrGeneric
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -140,7 +140,7 @@ class CameraViewModel(
     /** Serializes permission refreshes + state application (see class doc). */
     private val permissionMutex = Mutex()
 
-    private var permissionObserveJob: Job? = null
+    private val permissionObserveJobs = LatestJobOwner()
 
     /** Set once any authoritative check/record completed successfully. */
     private var permissionCheckCompleted = false
@@ -452,13 +452,7 @@ class CameraViewModel(
     }
 
     private fun startObservingPermission() {
-        val previous = permissionObserveJob
-        // Cancel synchronously BEFORE launch, join inside: requesting the
-        // cancel only from within the new job lets a third rapid retry
-        // cancel the second job before it cancels the first, orphaning it.
-        previous?.cancel()
-        permissionObserveJob = viewModelScope.launch {
-            previous?.join()
+        permissionObserveJobs.launch(viewModelScope) {
             try {
                 ensurePermission.observe().collect { result ->
                     permissionMutex.withLock {

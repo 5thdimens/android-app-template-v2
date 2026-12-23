@@ -90,11 +90,13 @@ class ComponentAuditTest {
 
     @Test
     fun searchBar_disabledWhileExpanded_collapsesAndReportsInactive() {
+        composeRule.mainClock.autoAdvance = false
         var active by mutableStateOf(true)
+        var enabled by mutableStateOf(true)
         var sawInactive = false
         composeRule.setContent {
             Theme {
-                SearchBar(
+                DockedSearchBar(
                     query = "",
                     onQueryChange = {},
                     onSearch = {},
@@ -103,14 +105,20 @@ class ComponentAuditTest {
                         active = it
                         if (!it) sawInactive = true
                     },
-                    enabled = false,
+                    enabled = enabled,
                     placeholder = "Search",
                 ) {
                     Text(text = "Expanded results")
                 }
             }
         }
-        composeRule.waitUntil(timeoutMillis = 5_000) { sawInactive && !active }
+        composeRule.mainClock.advanceTimeBy(1_000)
+        composeRule.onNodeWithText("Expanded results").assertIsDisplayed()
+
+        composeRule.runOnIdle { enabled = false }
+
+        composeRule.mainClock.advanceTimeBy(5_000)
+        composeRule.mainClock.advanceTimeBy(1_000)
         composeRule.waitForIdle()
         assertFalse(active)
         composeRule.onNodeWithText("Expanded results").assertDoesNotExist()

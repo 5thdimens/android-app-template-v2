@@ -5,6 +5,9 @@ import com.template.core.foundation.result.Result
 import com.template.core.remote.errors.NetworkErrorMapper
 import com.template.domain.media.model.StoredBlob
 import com.template.domain.media.port.FileStorePort
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody
@@ -166,6 +169,28 @@ suspend fun Response<ResponseBody>.saveToTemp(
         return Result.Failure(NetworkErrorMapper.fromThrowable(t, endpoint))
     }
     // saveStreamToTemp deletes its partial temp on throw (incl. cancel);
-    // the `use` only closes the network stream afterwards.
-    return counting.use { fileStore.saveStreamToTemp(it, maxBytes) }
+    // the `use` only closes the network stream afterwards. Keep the store
+    // result as primary when close() throws, so a completed temp blob is
+    // still handed to the caller instead of being masked into a failure
+    // that loses its ref.
+    var primaryResult: AppResult<StoredBlob>? = null
+    return try {
+        counting.use { stream ->
+            val result = fileStore.saveStreamToTemp(stream, maxBytes)
+            primaryResult = result
+            result
+        }
+    } catch (t: CancellationException) {
+        // Real job cancellation always wins. A CE from close() while the
+        // job is still ACTIVE is a stream defect: the completed temp blob
+        // result stays primary instead of losing its ref.
+        if (primaryResult == null || !currentCoroutineContext().isActive) throw t
+        primaryResult!!
+    } catch (t: Error) {
+        // close() Error after a completed save: keep the primary result;
+        // with none recorded, Errors still propagate.
+        primaryResult ?: throw t
+    } catch (t: Exception) {
+        primaryResult ?: throw t
+    }
 }

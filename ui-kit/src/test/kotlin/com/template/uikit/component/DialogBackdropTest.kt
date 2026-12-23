@@ -1,58 +1,96 @@
 package com.template.uikit.component
 
 import android.app.Dialog
-import android.os.Build
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.test.core.app.ActivityScenario
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
-import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
- * Verifies the alert-dialog blurred backdrop window wiring on a real
- * dialog window: FLAG_BLUR_BEHIND is applied, the API 31+ background blur
- * radius is set, and restore() returns the window to its original flags.
+ * Verifies blur-behind window wiring on a real dialog window. Window
+ * background blur is independent, setter-only state and is deliberately
+ * left untouched by [applyDialogBackdrop].
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37])
 class DialogBackdropTest {
 
     @Test
-    fun applyDialogBackdrop_setsBlurFlagAndRestores() {
+    fun restore_clearsAddedBlurButKeepsOriginalRadiusDimAndNewFlags() {
         ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
-            var flagApplied = false
-            var flagRestored = true
-            var radiusApplied = false
             scenario.onActivity { activity ->
                 val dialog = Dialog(activity)
                 dialog.setContentView(View(activity))
                 dialog.show()
                 val window = dialog.window!!
+                window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                window.setDimAmount(0.48f)
+                val originalAttrs = window.attributes
+                originalAttrs.blurBehindRadius = 5
+                window.attributes = originalAttrs
                 val originalFlags = window.attributes.flags
+
                 val handle = applyDialogBackdrop(window, 12)
 
-                flagApplied = (window.attributes.flags and
-                    WindowManager.LayoutParams.FLAG_BLUR_BEHIND) != 0
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    radiusApplied = window.attributes.blurBehindRadius == 12
-                } else {
-                    radiusApplied = true
-                }
+                assertTrue(
+                    window.attributes.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND != 0,
+                )
+                assertEquals(12, window.attributes.blurBehindRadius)
+                assertEquals(0.35f, window.attributes.dimAmount, 0.0001f)
 
+                // Simulate unrelated window configuration changed while visible.
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 handle.restore()
-                flagRestored = (window.attributes.flags and
-                    WindowManager.LayoutParams.FLAG_BLUR_BEHIND) ==
-                    (originalFlags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+
+                val restored = window.attributes
+                assertEquals(
+                    originalFlags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND,
+                    restored.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND,
+                )
+                assertFalse(restored.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND != 0)
+                assertEquals(5, restored.blurBehindRadius)
+                assertEquals(0.48f, restored.dimAmount, 0.0001f)
+                assertTrue(restored.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
                 dialog.dismiss()
             }
-            assertTrue("FLAG_BLUR_BEHIND must be applied", flagApplied)
-            assertTrue("API 31+ blur radius must be set", radiusApplied)
-            assertTrue("restore must restore original blur flag", flagRestored)
+        }
+    }
+
+    @Test
+    fun restore_preservesPreexistingBlurFlagRadiusDimAndNewFlags() {
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val dialog = Dialog(activity)
+                dialog.setContentView(View(activity))
+                dialog.show()
+                val window = dialog.window!!
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                window.setDimAmount(0.62f)
+                val originalAttrs = window.attributes
+                originalAttrs.blurBehindRadius = 7
+                window.attributes = originalAttrs
+
+                val handle = applyDialogBackdrop(window, 12)
+                assertEquals(12, window.attributes.blurBehindRadius)
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                handle.restore()
+
+                val restored = window.attributes
+                assertTrue(restored.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND != 0)
+                assertEquals(7, restored.blurBehindRadius)
+                assertEquals(0.62f, restored.dimAmount, 0.0001f)
+                assertTrue(restored.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+                dialog.dismiss()
+            }
         }
     }
 }

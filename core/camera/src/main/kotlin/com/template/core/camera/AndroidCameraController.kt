@@ -1,14 +1,6 @@
 package com.template.core.camera
 
 import android.content.Context
-import android.util.Size
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageCapture
-import androidx.camera.core.ImageCaptureException
-import androidx.camera.core.Preview
-import androidx.camera.core.resolutionselector.ResolutionSelector
-import androidx.camera.core.resolutionselector.ResolutionStrategy
-import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
@@ -23,24 +15,23 @@ import com.template.domain.camera.model.CameraState
 import com.template.domain.camera.port.CameraPort
 import com.template.domain.media.model.StoredFile
 import com.template.domain.media.port.FileStorePort
-import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.Closeable
 import java.io.File
@@ -53,6 +44,13 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+
+/** Internal deterministic timeout seam; production defaults match the former controller constants. */
+internal data class CameraControllerTimeouts(
+    val captureMs: Long = 30_000L,
+    val providerMs: Long = 10_000L,
+    val fileOpMs: Long = 15_000L,
+)
 
 /**
  * CameraX-backed [CameraPort].
@@ -67,31 +65,28 @@ import kotlin.coroutines.resumeWithException
  *  - All binding work is serialized by [bindMutex] and runs on the main
  *    dispatcher (CameraX requirement); file IO runs on the injected IO
  *    dispatcher.
- *  - [capture] CAS-acquires the busy flag FIRST (a second capture is
- *    rejected as busy without touching state or rebinding), then performs
- *    bind-if-needed + shoot while HOLDING [bindMutex]. Holding the lock for
- *    the whole capture means a concurrent detach (Back press), lens flip or
- *    config change queues behind the in-flight shot instead of unbinding
- *    the `ImageCapture` being written to or shooting with a stale config;
- *    queued config changes apply (identity-guarded) right after.
- *  - Attach/detach carry a generation counter: a detach queued by a
- *    disposed preview can never clobber a newer attach of the *same* view
- *    under a *new* owner. Identity/generation are RE-validated after every
- *    suspension (provider acquisition): `attach` mutates the volatile
- *    fields off-mutex, so a check taken before a suspend is not enough.
- *  - A failed capture restores [CameraState.Bound] when the camera is still
- *    bound (the error is returned to the caller; the preview is fine);
+ *  - [capture] acquires the busy flag FIRST (a second capture is rejected as
+ *    busy without touching state or rebinding), then performs bind-if-needed
+ *    + shoot while HOLDING [bindMutex]. A concurrent detach, lens flip or
+ *    config change queues behind the in-flight shot instead of unbinding the
+ *    `ImageCapture` being written to or shooting with a stale config.
+ *  - Attachment and binding identities are immutable tokens, not independent
+ *    view/owner reads. Every provider/file-store suspension is followed by an
+ *    identity check; the final rotation + takePicture invocation is a short
+ *    arbiter-critical-section so attach/close cannot replace the identity
+ *    between that check and the asynchronous CameraX call. Rotation is read
+ *    from the token's view, never from a newer attachment.
+ *  - A failed capture restores [CameraState.Bound] when the same camera is
+ *    still bound (the error is returned to the caller; the preview is fine);
  *    [CameraState.Failed] is reserved for bind failures / not-bound.
  *  - Config slots and close-vs-publication arbitration live in
- *    [CameraBindArbiter] (CameraX-free, JVM-tested): the desired config is
- *    written only by [updateConfig] — a one-shot capture config never
- *    clobbers it — a config requested mid-capture queues on [bindMutex] and
- *    is applied before [updateConfig] returns Success (never a false Success
- *    for a merely-deferred config), and EVERY state/bound-slot publication
- *    (bind identity/flash/full paths, capture/shoot/cancel/restore/failure
- *    paths) funnels through the arbiter's close-aware guard, so a close()
- *    racing any of them is never followed by a resurrected Bound/Capturing/
- *    Failed state or bound slot.
+ *    [CameraBindArbiter]. Attachment, desired-config mutation, bound-slot and
+ *    state publication all use its lock, so close is linearizable against
+ *    them without acquiring bindMutex or doing disk/provider waits on main.
+ *  - Timeouts have an owned wrapper. A [TimeoutCancellationException] from a
+ *    caller's parent job is rethrown before any internal-timeout cleanup,
+ *    executor replacement, or timeout error mapping/publication. The existing
+ *    ordinary-cancellation temp/Bound restoration still runs.
  *
  * This controller is a process-lifetime singleton (see `:app` wiring): in
  * production the internal scope/executor are intentionally never shut down;
@@ -108,7 +103,26 @@ class AndroidCameraController(
 ) : CameraPort, PreviewController, Closeable {
 
     private val appContext = context.applicationContext
+    private var platform: CameraPlatform = CameraXPlatform(appContext)
+    private var timeouts: CameraControllerTimeouts = CameraControllerTimeouts()
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.main)
+
+    /**
+     * Internal fake-platform seam. The public constructor always installs
+     * [CameraXPlatform]; module tests use this secondary constructor before
+     * attaching, so no CameraX shadows or final-class mocks are needed.
+     */
+    internal constructor(
+        context: Context,
+        fileStore: FileStorePort,
+        dispatchers: DispatcherProvider,
+        logger: Logger?,
+        platform: CameraPlatform,
+        timeouts: CameraControllerTimeouts = CameraControllerTimeouts(),
+    ) : this(context, fileStore, dispatchers, logger) {
+        this.platform = platform
+        this.timeouts = timeouts
+    }
 
     // Volatile + replaceable: a capture write that wedges the single thread
     // past the capture timeout is abandoned (shutdownNow) and replaced, so
@@ -137,27 +151,19 @@ class AndroidCameraController(
         // Terminal and consistent: forget the binding/state synchronously
         // and post the CameraX unbind to the main executor BEFORE cancelling
         // the scope (a launched detach would be cancelled with it). The
-        // provider future's getNow() is null when initialization never
-        // finished — then there is nothing bound to unbind.
+        // platform's isDone-only unbind never waits for provider init.
         //
-        // markClosed runs the teardown under the arbiter's publication
-        // lock, atomically against a racing bind's tryPublishBound: the
-        // bind either publishes entirely before this teardown (and is then
-        // cleared) or is refused outright — Bound can never resurrect
-        // after closed.
+        // markClosed runs teardown under the same arbiter lock as attach,
+        // config, bound and state mutations. A mutation either completes
+        // before this teardown (and is cleared) or is refused outright.
         if (!arbiter.markClosed {
             clearBinding()
-            previewView = null
-            lifecycleOwner = null
+            currentAttachment = null
             _state.value = CameraState.Unbound
         }) return
         runCatching {
             ContextCompat.getMainExecutor(appContext).execute {
-                runCatching {
-                    val future = ProcessCameraProvider.getInstance(appContext)
-                    // isDone-only: never block the main thread on init.
-                    if (future.isDone) future.get()?.unbindAll()
-                }
+                runCatching { platform.unbindAllIfReady() }
             }
         }
         scope.cancel()
@@ -191,36 +197,51 @@ class AndroidCameraController(
     private val _state = MutableStateFlow<CameraState>(CameraState.Unbound)
     override val state: StateFlow<CameraState> = _state.asStateFlow()
 
-    // Written during main-thread binds, read by capture()/updateConfig()
-    // on caller threads: volatile gives the required cross-thread visibility.
-    @Volatile
-    private var previewView: PreviewView? = null
+    /** Immutable desired attachment; one volatile read cannot mix view/owner. */
+    private data class Attachment(
+        val view: PreviewView,
+        val owner: LifecycleOwner,
+        val generation: Int,
+    )
+
+    /** Immutable identity of the use case actually bound by CameraX. */
+    private data class BoundCapture(
+        val attachment: Attachment,
+        val useCase: CameraBinding,
+    )
+
+    /** The complete identity a capture must retain across every suspension. */
+    private data class CaptureSession(
+        val attachment: Attachment,
+        val binding: BoundCapture,
+        val config: CameraConfig,
+    )
 
     @Volatile
-    private var lifecycleOwner: LifecycleOwner? = null
+    private var currentAttachment: Attachment? = null
 
     @Volatile
-    private var imageCapture: ImageCapture? = null
+    private var currentBinding: BoundCapture? = null
 
-    /** Identity of the view/owner [imageCapture] was actually bound to. */
-    @Volatile
-    private var boundView: PreviewView? = null
-
-    @Volatile
-    private var boundOwner: LifecycleOwner? = null
-
-    // The bound config and the latest requested (desired) config live in
-    // [arbiter] — see [CameraBindArbiter] for why the two slots are separate.
+    // Read-only compatibility view for the state machine below. All writes
+    // go through the immutable tokens and the arbiter lock.
+    private val imageCapture: CameraBinding?
+        get() = currentBinding?.useCase
 
     // -- preview attachment (called by CameraPreview composable) ----------
 
     override fun attach(previewView: PreviewView, lifecycleOwner: LifecycleOwner): Int {
         // Terminal after close(): recording fields / returning a generation
         // for a bind that can never run would resurrect a dead instance.
-        if (arbiter.isClosed()) return attachGeneration.get()
-        this.previewView = previewView
-        this.lifecycleOwner = lifecycleOwner
-        val generation = attachGeneration.incrementAndGet()
+        // The closed check and both identity fields + generation are one
+        // arbiter critical section, so close cannot interleave between them.
+        val generation = arbiter.tryPublishAttachment {
+            val next = attachGeneration.incrementAndGet()
+            currentAttachment = Attachment(previewView, lifecycleOwner, next)
+            next
+        } ?: return attachGeneration.get()
+        // If close wins immediately after publication, it clears the token
+        // and cancels this scope; the launched bind then fails closed.
         scope.launch { bindInternal(arbiter.desiredConfig()) }
         return generation
     }
@@ -245,189 +266,289 @@ class AndroidCameraController(
         // reached from any dispatcher (e.g. a queued detach).
         withContext(dispatchers.main) {
             bindMutex.withLock {
-                if (arbiter.isClosed()) return@withLock
-                if (generation != null && generation != attachGeneration.get()) return@withLock
-                if (detachedView != null && previewView !== detachedView) return@withLock
+                if (!detachIdentityMatches(detachedView, generation)) return@withLock
                 try {
                     val provider = cameraProvider()
-                    // RE-validate after the suspension: attach() is not
-                    // mutex-guarded and may have replaced view/owner (and
-                    // bumped the generation) while the provider awaited. A
-                    // queued detach that clobbered the newer attach here
-                    // left a permanently dead/black preview.
-                    if (arbiter.isClosed()) return@withLock
-                    if (generation != null && generation != attachGeneration.get()) return@withLock
-                    if (detachedView != null && previewView !== detachedView) return@withLock
+                    // RE-validate after the provider suspension: attach() is
+                    // not mutex-guarded and may have replaced view/owner (and
+                    // bumped the generation) while provider acquisition awaited.
+                    if (!detachIdentityMatches(detachedView, generation)) return@withLock
                     provider.unbindAll()
                 } catch (t: CancellationException) {
                     throw t
                 } catch (t: Throwable) {
+                    currentCoroutineContext().ensureActive()
                     logger?.warn(TAG, "unbindAll during detach failed: ${t.typeDisplayName()}")
                 }
-                clearBinding()
-                previewView = null
-                lifecycleOwner = null
-                // Close-aware: detach only ever publishes the terminal
-                // Unbound state, but funnel it through the guard so a close()
-                // racing the detach is never followed by any write.
-                arbiter.publishIfActive { _state.value = CameraState.Unbound }
+                currentCoroutineContext().ensureActive()
+                // The final selector check + field/state mutation is atomic
+                // against attach and close. Null selectors retain their
+                // original "detach whatever is current" meaning.
+                arbiter.tryRunIfActive {
+                    if (!detachIdentityMatches(detachedView, generation)) {
+                        return@tryRunIfActive false
+                    }
+                    clearBinding()
+                    currentAttachment = null
+                    _state.value = CameraState.Unbound
+                    true
+                }
             }
         }
     }
 
+    private fun detachIdentityMatches(detachedView: PreviewView?, generation: Int?): Boolean {
+        if (arbiter.isClosed()) return false
+        if (generation != null && generation != attachGeneration.get()) return false
+        if (detachedView != null && currentAttachment?.view !== detachedView) return false
+        return true
+    }
+
     private fun clearBinding() {
-        imageCapture = null
-        arbiter.recordBound(null)
-        boundView = null
-        boundOwner = null
+        // clearBound always clears, including during close teardown, and
+        // serializes the field write with bind publication.
+        arbiter.clearBound { currentBinding = null }
     }
 
     // -- CameraPort ----------------------------------------------------------
 
     override suspend fun updateConfig(config: CameraConfig): AppResult<Unit> {
-        if (arbiter.isClosed()) return closedFailure()
-        // The desired slot is written HERE only — never by capture() or the
-        // bind path: a one-shot shoot config must not clobber a config
-        // request that arrived mid-capture (capture() used to overwrite
-        // desiredConfig, losing the deferred request).
-        arbiter.requestConfig(config)
-        if (previewView == null || lifecycleOwner == null) {
+        currentCoroutineContext().ensureActive()
+        // Recording the desired config and snapshotting the attachment are
+        // one close/attach-linearized action. In particular, do not perform
+        // an isClosed check here and write the slot afterwards: close could
+        // win in between and this method would still return Success for a
+        // mutation on a terminal controller.
+        var snapshot: Attachment? = null
+        if (!arbiter.requestConfigAnd(config) { snapshot = currentAttachment }) {
+            return closedFailure()
+        }
+        val attachment = snapshot
+        if (attachment == null) {
             // Not attached yet: config is queued and applied by attach().
+            // Recheck close after the locked snapshot; a request starting
+            // after close is refused by requestConfigAnd above.
+            if (arbiter.isClosed()) return closedFailure()
             return Result.Success(Unit)
         }
         // No mid-capture early-Success: bindInternal queues on bindMutex
-        // behind the in-flight shot and applies the config before
-        // returning, so Success always means the config was actually
-        // applied — never merely deferred (preserving
-        // UpdateCameraConfigUseCase's persisted+applied invariant).
+        // behind the in-flight shot and applies the config before returning.
         return bindInternal(config)
     }
 
     override suspend fun capture(config: CameraConfig): AppResult<StoredFile> {
-        if (arbiter.isClosed()) {
-            return failure("ERR_CAMERA_CLOSED", "Camera controller is closed", updateState = false)
-        }
-        // Busy FIRST: a second capture must not rebind (which could queue a
-        // config change mid-shot) nor touch the state the in-flight capture
-        // owns. It is rejected immediately as ERR_CAMERA_BUSY.
+        currentCoroutineContext().ensureActive()
+        // Busy and closed are acquired in one arbiter critical section. A
+        // second capture must not rebind or touch the in-flight capture.
         if (!arbiter.beginCapture()) {
-            return failure("ERR_CAMERA_BUSY", "A capture is already in progress", updateState = false)
+            return if (arbiter.isClosed()) {
+                closedFailure()
+            } else {
+                failure("ERR_CAMERA_BUSY", "A capture is already in progress", updateState = false)
+            }
         }
         try {
             // Bind-if-needed + shoot atomically under bindMutex: no detach,
-            // flip or rebind can interleave, and the ImageCapture shot with
-            // is guaranteed to be the one bound for exactly [config].
+            // flip or rebind can interleave. Attachment itself remains
+            // off-mutex, so every later suspension revalidates its token.
             return bindMutex.withLock {
-                // NOTE: the capture config is one-shot — it is deliberately
-                // NOT written to the desired slot (see [CameraBindArbiter]);
-                // doing so used to clobber a config request that arrived
-                // mid-capture.
-                // Bind-if-needed must be identity-aware, not config-only:
-                // attach() can replace view/owner off-mutex (fast
-                // navigate-away/back) while its bind queues behind this
-                // capture — the shot must never use the use case bound to
-                // the previous preview/destroyed owner.
+                val initialAttachment = currentAttachment
+                val initialBinding = currentBinding
                 if (
-                    arbiter.boundConfig() != config || imageCapture == null ||
-                    boundView !== previewView || boundOwner !== lifecycleOwner
+                    initialAttachment == null || initialBinding == null ||
+                    arbiter.boundConfig() != config ||
+                    initialBinding.attachment !== initialAttachment
                 ) {
                     val bound = withContext(dispatchers.main) { bindLockedBody(config) }
+                    currentCoroutineContext().ensureActive()
                     if (bound is Result.Failure) {
                         return@withLock Result.Failure(bound.error)
                     }
                 }
-                val useCase = imageCapture
+
+                val attachment = currentAttachment
+                val binding = currentBinding
                 if (
-                    useCase == null ||
-                    boundView !== previewView || boundOwner !== lifecycleOwner
+                    attachment == null || binding == null ||
+                    binding.attachment !== attachment ||
+                    arbiter.boundConfig() != config
                 ) {
-                    return@withLock failure(
-                        "ERR_CAMERA_NOT_BOUND",
-                        "Camera is not bound (no preview attached)",
-                    )
+                    // Preserve the original never-attached failure/state
+                    // contract, but do not publish an old identity's failure
+                    // over a newer attach/detach.
+                    if (initialAttachment == null && currentAttachment == null && !arbiter.isClosed()) {
+                        return@withLock failure(
+                            "ERR_CAMERA_NOT_BOUND",
+                            "Camera is not bound (no preview attached)",
+                        )
+                    }
+                    return@withLock staleCaptureFailure()
                 }
-                // Close-aware: a close() racing the capture must not be
-                // followed by a Capturing resurrection — abort closed instead.
-                if (!arbiter.publishIfActive { _state.value = CameraState.Capturing(config) }) {
-                    return@withLock closedFailure()
+                val session = CaptureSession(attachment, binding, config)
+                // Capturing publication and its identity precondition are
+                // atomic against attach/close.
+                val published = arbiter.tryRunIfActive {
+                    if (!isCaptureIdentityCurrent(session)) return@tryRunIfActive false
+                    _state.value = CameraState.Capturing(config)
+                    true
                 }
-                shootLocked(config, useCase)
+                if (!published) return@withLock staleCaptureFailure()
+                shootLocked(session)
             }
         } finally {
             arbiter.endCapture()
+            // Even after caller cancellation/deadline, restore the desired
+            // config when the controller is still open and attached. The
+            // rebind runs on the controller scope and is itself guarded by
+            // closed/identity checks.
             maybeRebindAfterCapture()
         }
     }
 
+    private fun staleCaptureFailure(): AppResult<Nothing> {
+        if (arbiter.isClosed()) return closedFailure()
+        return failure(
+            "ERR_CAMERA_NOT_BOUND",
+            "Camera is not bound (no preview attached)",
+            updateState = false,
+        )
+    }
+
+    private fun isAttachmentCurrent(attachment: Attachment): Boolean =
+        !arbiter.isClosed() && currentAttachment === attachment
+
+    private fun isCaptureIdentityCurrent(session: CaptureSession): Boolean =
+        isAttachmentCurrent(session.attachment) &&
+            session.binding.attachment === session.attachment &&
+            currentBinding === session.binding
+
     /** One capture attempt; caller holds [bindMutex] and state is Capturing. */
-    private suspend fun shootLocked(config: CameraConfig, capture: ImageCapture): AppResult<StoredFile> {
+    private suspend fun shootLocked(session: CaptureSession): AppResult<StoredFile> {
+        val config = session.config
         var tempRef: String? = null
+        var promotedRef: String? = null
         try {
+            if (!isCaptureIdentityCurrent(session)) return staleCaptureFailure()
             // File-store work runs while bindMutex is held (capture atomicity);
             // bound it so one hung store call cannot wedge every later
             // bind/capture/detach behind the mutex for process life.
             val created = try {
-                withFileOpTimeout("createTempFile") { fileStore.createTempFile() }
+                withFileOpTimeout("createTempFile") {
+                    fileStore.createTempFile().also { result ->
+                        // Record ownership inside the timeout block before any
+                        // post-result cancellation check can throw.
+                        if (result is Result.Success) tempRef = result.value
+                    }
+                }
             } catch (t: FileOpTimeoutException) {
+                tempRef?.let { removeTempQuietly(it) }
+                tempRef = null
+                currentCoroutineContext().ensureActive()
+                if (!isCaptureIdentityCurrent(session)) return staleCaptureFailure()
                 val error = cameraError("ERR_CAMERA_FILE_TIMEOUT", t)
-                restoreBoundOrFailed(error)
+                restoreBoundOrFailed(error, session.attachment)
                 return Result.Failure(error)
             }
-            tempRef = when (created) {
+
+            // This check is deliberately immediately after the file-store
+            // suspension and before consuming its result or taking a picture.
+            currentCoroutineContext().ensureActive()
+            if (!isCaptureIdentityCurrent(session)) {
+                if (created is Result.Success) removeTempQuietly(created.value)
+                return staleCaptureFailure()
+            }
+            val ref = when (created) {
                 is Result.Success -> created.value
                 is Result.Failure -> {
-                    restoreBoundOrFailed(created.error)
+                    restoreBoundOrFailed(created.error, session.attachment)
                     return created
                 }
             }
+            tempRef = ref
 
-            val captured = captureToFile(capture, File(tempRef))
+            // Recheck at the shoot boundary as well; captureToFile repeats the
+            // check on main immediately before rotation and takePicture.
+            if (!isCaptureIdentityCurrent(session)) {
+                removeTempQuietly(ref)
+                return staleCaptureFailure()
+            }
+            val captured = captureToFile(session, File(ref))
             if (captured is Result.Failure) {
                 // On timeout the CameraX write may still land late; the
                 // executor-ordered delete queued in captureToFile removes
                 // the recreated file after the write. This immediate delete
                 // covers the ordinary (non-timeout) failure paths.
-                removeTempQuietly(tempRef)
-                restoreBoundOrFailed(captured.error)
+                removeTempQuietly(ref)
+                currentCoroutineContext().ensureActive()
+                restoreBoundOrFailed(captured.error, session.attachment)
                 return captured
             }
 
+            // The CameraX callback was another suspension. Do not promote or
+            // publish into a newer attachment if it changed during the write.
+            currentCoroutineContext().ensureActive()
+            if (!isCaptureIdentityCurrent(session)) {
+                removeTempQuietly(ref)
+                return staleCaptureFailure()
+            }
             val promoted = try {
-                withFileOpTimeout("promoteTempFile") { fileStore.promoteTempFile(tempRef, MIME_JPEG) }
+                withFileOpTimeout("promoteTempFile") {
+                    fileStore.promoteTempFile(ref, MIME_JPEG).also { result ->
+                        // Promotion moves the file into media storage; record
+                        // the destination before any post-result cancellation
+                        // check so cleanup can remove it if delivery is lost.
+                        if (result is Result.Success) promotedRef = result.value.ref
+                    }
+                }
             } catch (t: FileOpTimeoutException) {
-                removeTempQuietly(tempRef)
+                removeTempQuietly(ref)
+                tempRef = null
+                promotedRef?.let { removeTempQuietly(it) }
+                promotedRef = null
+                currentCoroutineContext().ensureActive()
+                if (!isAttachmentCurrent(session.attachment)) return staleCaptureFailure()
                 val error = cameraError("ERR_CAMERA_FILE_TIMEOUT", t)
-                restoreBoundOrFailed(error)
+                restoreBoundOrFailed(error, session.attachment)
                 return Result.Failure(error)
             }
+            // Revalidate after the second file-store suspension before any
+            // state publication. A genuinely promoted file is still returned
+            // if close/attach raced the already-started capture; only the stale
+            // state write is suppressed.
+            currentCoroutineContext().ensureActive()
             if (promoted is Result.Failure) {
-                removeTempQuietly(tempRef)
-                restoreBoundOrFailed(promoted.error)
+                removeTempQuietly(ref)
+                restoreBoundOrFailed(promoted.error, session.attachment)
                 return promoted
             }
-
-            // Close-aware: the capture genuinely succeeded (return the
-            // promoted file), but a close() racing it must not be followed
-            // by a Bound resurrection — skip the state write when closed.
-            arbiter.publishIfActive { _state.value = CameraState.Bound(config) }
+            arbiter.tryRunIfActive {
+                if (!isCaptureIdentityCurrent(session)) return@tryRunIfActive false
+                _state.value = CameraState.Bound(config)
+                true
+            }
             return promoted
         } catch (t: Throwable) {
             if (t is CancellationException) {
-                // The half-written temp capture must not leak until the
-                // stale-temp sweep; remove it best-effort before propagating.
-                // (captureToFile also queued an executor-ordered delete.)
+                // This is the controller's existing ordinary-cancellation
+                // path, not owned-timeout handling: owned timeouts are wrapped
+                // and returned above, while caller cancellation propagates
+                // after the established best-effort temp/Bound cleanup. No
+                // binding clear, executor replacement or timeout error mapping
+                // is performed for a caller deadline.
                 tempRef?.let { removeTempQuietly(it) }
-                if (_state.value is CameraState.Capturing) {
-                    // Close-aware restore: skip when closed (close() already
-                    // set the terminal state).
-                    arbiter.publishIfActive {
-                        _state.value = arbiter.boundConfig()?.let { CameraState.Bound(it) } ?: CameraState.Unbound
+                promotedRef?.let { removeTempQuietly(it) }
+                arbiter.tryRunIfActive {
+                    if (!isAttachmentCurrent(session.attachment)) return@tryRunIfActive false
+                    if (_state.value is CameraState.Capturing) {
+                        _state.value = arbiter.boundConfig()?.let { CameraState.Bound(it) }
+                            ?: CameraState.Unbound
                     }
+                    true
                 }
                 throw t
             }
             val error = cameraError("ERR_CAMERA_CAPTURE_FAILED", t)
-            restoreBoundOrFailed(error)
+            restoreBoundOrFailed(error, session.attachment)
             return Result.Failure(error)
         }
     }
@@ -436,29 +557,32 @@ class AndroidCameraController(
      * After a failed capture the preview is usually still bound and usable:
      * restore [CameraState.Bound] so the user can simply retake. Reserve
      * [CameraState.Failed] for cases where there is nothing bound to shoot
-     * with (bind failures set it directly in [bindLockedBody]).
+     * with (bind failures set it directly in [bindLockedBody]). If an attach
+     * replaced the token, the old capture must not publish over the new one.
      */
-    private fun restoreBoundOrFailed(error: AppError) {
-        // Close-aware: a close() racing the capture's failure must not be
-        // followed by a Bound/Failed resurrection — skip when closed.
-        arbiter.publishIfActive {
+    private fun restoreBoundOrFailed(error: AppError, attachment: Attachment) {
+        arbiter.tryRunIfActive {
+            if (!isAttachmentCurrent(attachment)) {
+                return@tryRunIfActive false
+            }
             val bound = arbiter.boundConfig()
             _state.value = if (bound != null && imageCapture != null) {
                 CameraState.Bound(bound)
             } else {
                 CameraState.Failed(error)
             }
+            true
         }
     }
 
     private suspend fun removeTempQuietly(ref: String) {
         try {
             val result = withContext(NonCancellable) {
-                withTimeoutOrNull(FILE_OP_TIMEOUT_MS) { fileStore.delete(ref) }
+                withTimeoutOrNull(timeouts.fileOpMs) { fileStore.delete(ref) }
             }
             when {
                 result == null ->
-                    logger?.warn(TAG, "Temp cleanup timed out after ${FILE_OP_TIMEOUT_MS}ms")
+                    logger?.warn(TAG, "Temp cleanup timed out after ${timeouts.fileOpMs}ms")
                 result is Result.Failure ->
                     logger?.warn(TAG, "Temp cleanup failed: ${result.error.code}")
             }
@@ -468,20 +592,66 @@ class AndroidCameraController(
     }
 
     /**
-     * Bounds one file-store call made under [bindMutex]. A deadline hit
-     * raises [FileOpTimeoutException] (a typed, retryable failure for the
-     * caller); genuine parent cancellation still propagates as
-     * [CancellationException] via the ensureActive re-check.
+     * Bounds one file-store call made under [bindMutex]. Only the timeout
+     * created by this function is converted to [FileOpTimeoutException];
+     * parent/caller cancellation is rethrown by [withOwnedTimeout].
      */
     private suspend fun <T> withFileOpTimeout(op: String, block: suspend () -> T): T = try {
-        withTimeout(FILE_OP_TIMEOUT_MS) { block() }
-    } catch (t: TimeoutCancellationException) {
+        withOwnedTimeout(timeouts.fileOpMs, block)
+    } catch (t: InternalTimeoutException) {
+        // Cancellation may have raced the internal deadline after the first
+        // ownership check. Never turn that caller cancellation into a result.
         currentCoroutineContext().ensureActive()
-        throw FileOpTimeoutException(op)
+        throw FileOpTimeoutException(op, timeouts.fileOpMs, t.cause ?: t)
     }
 
-    private class FileOpTimeoutException(op: String) :
-        IllegalStateException("$op timed out after ${FILE_OP_TIMEOUT_MS}ms")
+    /**
+     * Runs [block] under a child deadline and wraps only that child's timeout.
+     * [withTimeoutOrNull] performs the coroutine-identity check for us: it
+     * returns null for its OWN deadline but rethrows a nested/parent (or a
+     * directly thrown) [TimeoutCancellationException]. The non-null wrapper
+     * distinguishes a legitimate null result from that owned-timeout null.
+     * Parent/current-context ensureActive checks close the race where caller
+     * cancellation arrives just as the owned deadline fires.
+     */
+    private suspend fun <T> withOwnedTimeout(timeoutMs: Long, block: suspend () -> T): T {
+        val parentJob = currentCoroutineContext()[Job]
+        val observedTimeout = AtomicReference<TimeoutCancellationException?>()
+        val outcome = try {
+            withTimeoutOrNull(timeoutMs) {
+                try {
+                    OwnedTimeoutValue(block())
+                } catch (t: TimeoutCancellationException) {
+                    // Preserve the original cause for the existing typed
+                    // errors, then let withTimeoutOrNull decide ownership.
+                    observedTimeout.set(t)
+                    throw t
+                }
+            }
+        } catch (t: TimeoutCancellationException) {
+            // Not this wrapper's deadline: caller/parent cancellation (or a
+            // platform-thrown timeout) must propagate without internal cleanup.
+            throw t
+        }
+        if (outcome != null) {
+            currentCoroutineContext().ensureActive()
+            return outcome.value
+        }
+
+        parentJob?.ensureActive()
+        currentCoroutineContext().ensureActive()
+        throw InternalTimeoutException(timeoutMs, observedTimeout.get())
+    }
+
+    private class OwnedTimeoutValue<T>(val value: T)
+
+    private class InternalTimeoutException(
+        timeoutMs: Long,
+        cause: Throwable?,
+    ) : IllegalStateException("Timed out after ${timeoutMs}ms", cause)
+
+    private class FileOpTimeoutException(op: String, timeoutMs: Long, cause: Throwable) :
+        IllegalStateException("$op timed out after ${timeoutMs}ms", cause)
 
     /**
      * Re-applies the desired config after a capture: a one-shot capture may
@@ -492,24 +662,23 @@ class AndroidCameraController(
     private fun maybeRebindAfterCapture() {
         if (arbiter.isClosed()) return
         val desired = arbiter.desiredConfig()
-        // Identity, not just config: a bind requested during the capture
-        // for a NEW view/owner (same config) must not be dropped here.
-        val identityMatches = boundView === previewView && boundOwner === lifecycleOwner
-        if (desired == arbiter.boundConfig() && identityMatches && imageCapture != null) return
-        if (previewView == null || lifecycleOwner == null) return
+        val attachment = currentAttachment ?: return
+        val identityMatches = currentBinding?.attachment === attachment && imageCapture != null
+        if (desired == arbiter.boundConfig() && identityMatches) return
         scope.launch { bindInternal(desired) }
     }
 
     // -- internals ------------------------------------------------------------
 
-    private suspend fun bindInternal(config: CameraConfig): AppResult<Unit> =
+    private suspend fun bindInternal(config: CameraConfig): AppResult<Unit> {
         // bindToLifecycle must happen on the main thread, but port callers
         // may be on any dispatcher: confine the whole bind (mutex included).
-        if (arbiter.isClosed()) {
-            closedFailure()
-        } else {
-            withContext(dispatchers.main) { bindLocked(config) }
-        }
+        if (arbiter.isClosed()) return closedFailure()
+        val result = withContext(dispatchers.main) { bindLocked(config) }
+        // Do not return a bind result after the caller's cancellation won.
+        currentCoroutineContext().ensureActive()
+        return result
+    }
 
     private suspend fun bindLocked(config: CameraConfig): AppResult<Unit> =
         bindMutex.withLock {
@@ -532,31 +701,55 @@ class AndroidCameraController(
         // NOTE: no desired-slot write here — this body is also the capture
         // path's bind-if-needed, and a one-shot shoot config must not
         // clobber the user's desired config (see [CameraBindArbiter]).
-        val view = previewView
-        val owner = lifecycleOwner
-        if (view == null || owner == null) return Result.Success(Unit)
+        // Snapshot under the arbiter lock so close cannot turn the null
+        // (never-attached) shortcut into a false Success after terminal close.
+        var snapshot: Attachment? = null
+        if (!arbiter.publishIfActive { snapshot = currentAttachment }) return closedFailure()
+        val attachment = snapshot
+        if (attachment == null) {
+            // The snapshot and this decision must not straddle a terminal
+            // close: never-attached Success is only valid while still active.
+            if (arbiter.isClosed()) return closedFailure()
+            return Result.Success(Unit)
+        }
+        val view = attachment.view
+        val owner = attachment.owner
 
         val bound = arbiter.boundConfig()
-        val current = imageCapture
-        if (bound != null && current != null && boundView === view && boundOwner === owner) {
+        val current = currentBinding
+        if (bound != null && current != null && current.attachment === attachment) {
             if (bound == config) {
-                // Close-aware identity publication: a close() racing this
-                // shortcut must not be followed by a Bound resurrection.
-                if (!arbiter.publishIfActive { _state.value = CameraState.Bound(config) }) {
-                    return closedFailure()
+                val published = arbiter.tryRunIfActive {
+                    if (currentAttachment !== attachment || currentBinding !== current) {
+                        return@tryRunIfActive false
+                    }
+                    _state.value = CameraState.Bound(config)
+                    true
+                }
+                if (!published) {
+                    return if (arbiter.isClosed()) closedFailure() else Result.Success(Unit)
                 }
                 return Result.Success(Unit)
             }
             if (!CameraMappings.needsFullRebind(bound, config)) {
                 // Flash-only change: no unbind/rebind, no preview restart.
-                // The bound-slot + state publication (and the flashMode
-                // mutation) funnel through the close-aware guard so a close()
-                // racing this fast path is never followed by a resurrection.
-                val published = arbiter.tryPublishBound(config) {
-                    current.flashMode = CameraMappings.flashModeToCaptureMode(config.flashMode)
-                    _state.value = CameraState.Bound(config)
+                // Identity, bound-slot, flash mutation and state publication
+                // are one close/attach-aware critical section.
+                val published = arbiter.tryPublishBoundIf(
+                    config,
+                    { currentAttachment === attachment && currentBinding === current },
+                ) {
+                    current.useCase.setFlashMode(config)
+                    // A platform setter is external code and may re-enter
+                    // client callbacks. Do not write Bound after a re-entrant
+                    // close or attachment replacement.
+                    if (!arbiter.isClosed() && currentAttachment === attachment && currentBinding === current) {
+                        _state.value = CameraState.Bound(config)
+                    }
                 }
-                if (!published) return closedFailure()
+                if (!published || arbiter.isClosed()) {
+                    return if (arbiter.isClosed()) closedFailure() else Result.Success(Unit)
+                }
                 return Result.Success(Unit)
             }
         }
@@ -564,108 +757,124 @@ class AndroidCameraController(
         return try {
             val provider = cameraProvider()
             // Re-validate the snapshot after the suspension: attach() may
-            // have swapped view/owner meanwhile. Abort as a no-op success —
-            // the newer attach's queued bind owns the binding now. (A
-            // capture caller re-checks bound identity before shooting.)
+            // have swapped the immutable token meanwhile. Abort as a no-op
+            // success — the newer attach's queued bind owns the binding now.
             if (arbiter.isClosed()) return closedFailure()
-            if (previewView !== view || lifecycleOwner !== owner) return Result.Success(Unit)
-            val selector = CameraSelector.Builder()
-                .requireLensFacing(CameraMappings.lensFacingToSelector(config.lensFacing))
-                .build()
+            if (currentAttachment !== attachment) {
+                return if (arbiter.isClosed()) closedFailure() else Result.Success(Unit)
+            }
 
-            if (!provider.hasCamera(selector)) {
+            if (!provider.hasCamera(config)) {
                 val error = AppError.System(
                     code = "ERR_CAMERA_UNAVAILABLE",
                     message = "No camera available for lens facing ${config.lensFacing}",
                     subsystem = AppError.Subsystem.CAMERA,
                 )
+                // Do not hold the arbiter lock across a CameraX call. The
+                // bindMutex still excludes a newer platform bind; the final
+                // identity/close check below decides whether this old failure
+                // may clear state after unbindAll returns.
                 try {
                     provider.unbindAll()
                 } catch (t: Throwable) {
                     logger?.warn(TAG, "unbindAll after unavailable lens failed: ${t.typeDisplayName()}")
                 }
-                clearBinding()
-                // Close-aware: skip the Failed write when closed.
-                arbiter.publishIfActive { _state.value = CameraState.Failed(error) }
+                val handled = arbiter.tryRunIfActive {
+                    if (currentAttachment !== attachment) return@tryRunIfActive false
+                    clearBinding()
+                    _state.value = CameraState.Failed(error)
+                    true
+                }
+                if (!handled) {
+                    return if (arbiter.isClosed()) closedFailure() else Result.Success(Unit)
+                }
                 return Result.Failure(error)
             }
 
-            val preview = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
-            val capture = ImageCapture.Builder()
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                .setFlashMode(CameraMappings.flashModeToCaptureMode(config.flashMode))
-                // Cap stills at ~12 MP so files stay well under the file
-                // store's 25 MiB single-image ceiling on high-MP devices.
-                .setResolutionSelector(
-                    ResolutionSelector.Builder()
-                        .setResolutionStrategy(
-                            ResolutionStrategy(
-                                Size(MAX_CAPTURE_WIDTH_PX, MAX_CAPTURE_HEIGHT_PX),
-                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
-                            ),
-                        )
-                        .build(),
-                )
-                .build()
-
-            provider.unbindAll()
-            provider.bindToLifecycle(owner, selector, preview, capture)
-
-            // Publish atomically against close(): tryPublishBound re-checks
-            // closed under the arbiter lock and runs the field/state
-            // assignment inside it, so a close() racing the platform bind
-            // can never resurrect Bound after closed.
-            val published = arbiter.tryPublishBound(config) {
-                imageCapture = capture
-                boundView = view
-                boundOwner = owner
+            // hasCamera is external code too; do not enter bind if it
+            // re-entrantly closed or replaced the attachment.
+            if (arbiter.isClosed()) return closedFailure()
+            if (currentAttachment !== attachment) {
+                return if (arbiter.isClosed()) closedFailure() else Result.Success(Unit)
+            }
+            // Platform bind is non-suspending, but attach/close can still run
+            // on another thread. tryPublishBoundIf repeats the identity check
+            // under the arbiter lock before retaining this use case.
+            val capture = provider.bind(view, owner, config)
+            val published = arbiter.tryPublishBoundIf(
+                config,
+                { currentAttachment === attachment },
+            ) {
+                currentBinding = BoundCapture(attachment, capture)
                 _state.value = CameraState.Bound(config)
             }
             if (!published) {
-                // close() won the race: unbind what we just bound and fail
-                // closed (closedFailure does not touch the state close()
-                // already set).
+                // Close or a newer attach won: unbind what we just bound and
+                // never publish it. A newer attach's queued bind owns any
+                // subsequent binding; close has already cleared the fields.
                 try {
                     provider.unbindAll()
                 } catch (t: Throwable) {
-                    logger?.warn(TAG, "unbindAll after close-during-bind failed: ${t.typeDisplayName()}")
+                    logger?.warn(TAG, "unbindAll after stale/close-during-bind failed: ${t.typeDisplayName()}")
                 }
-                clearBinding()
-                return closedFailure()
+                if (arbiter.isClosed()) {
+                    clearBinding()
+                    return closedFailure()
+                }
+                return Result.Success(Unit)
             }
             Result.Success(Unit)
         } catch (t: Throwable) {
+            // An owned provider timeout may have been mapped just before the
+            // caller's cancellation arrived. Preserve a direct cancellation
+            // exception; for ordinary bind failures, forget any use cases that
+            // may already have been unbound before checking cancellation or
+            // identity so a cancelled/failed bind can never leave a dead
+            // binding behind.
             if (t is CancellationException) throw t
-            // A failed (re)bind may have unbound the previous use cases;
-            // forget them so state/capture never refer to dead objects
-            // and the next bind attempt is not skipped by the guard above.
             clearBinding()
             val error = cameraError("ERR_CAMERA_BIND_FAILED", t)
+            try {
+                currentCoroutineContext().ensureActive()
+            } catch (cancelled: CancellationException) {
+                // clearBinding may have cleared a previously Bound binding
+                // just as the caller was cancelled; do not leave state
+                // claiming Bound with no bound use case behind it.
+                arbiter.tryRunIfActive {
+                    if (currentAttachment !== attachment) return@tryRunIfActive false
+                    _state.value = CameraState.Failed(error)
+                    true
+                }
+                throw cancelled
+            }
+            if (arbiter.isClosed()) return closedFailure()
+            if (currentAttachment !== attachment) return Result.Success(Unit)
             logger?.error(TAG, "Camera bind failed", t)
-            // Close-aware: skip the Failed write when closed.
-            arbiter.publishIfActive { _state.value = CameraState.Failed(error) }
+            // Do not let an old identity's failure overwrite a newer attach.
+            arbiter.tryRunIfActive {
+                if (currentAttachment !== attachment) return@tryRunIfActive false
+                _state.value = CameraState.Failed(error)
+                true
+            }
             Result.Failure(error)
         }
     }
 
     private suspend fun captureToFile(
-        capture: ImageCapture,
+        session: CaptureSession,
         target: File,
     ): AppResult<Unit> {
+        val capture = session.binding.useCase
         // The executor running this capture's write: captured up front so
-        // the timeout path can own cleanup of the abandoned executor (see
-        // the TimeoutCancellationException branch below).
+        // the owned-timeout path can own cleanup of the abandoned executor.
         val captureExecutor = cameraExecutor
         return try {
-            withTimeout(CAPTURE_TIMEOUT_MS) {
+            withOwnedTimeout(timeouts.captureMs) {
                 // CameraX requires takePicture to be invoked on the main
                 // thread; the actual encoding/writing runs on cameraExecutor.
                 withContext(dispatchers.main) {
-                    // CameraX use-case configuration is main-thread confined;
-                    // set the rotation here, not on the caller's dispatcher.
-                    capture.targetRotation =
-                        previewView?.display?.rotation ?: android.view.Surface.ROTATION_0
-                    suspendCancellableCoroutine<Unit> { continuation ->
+                    val captureJob = currentCoroutineContext()[Job]
+                    suspendCancellableCoroutine<AppResult<Unit>> { continuation ->
                         continuation.invokeOnCancellation {
                             // CameraX offers no abort for an in-flight write:
                             // the temp file may be created *after* any
@@ -682,25 +891,77 @@ class AndroidCameraController(
                                 logger?.warn(TAG, "Capture executor rejected cleanup delete")
                             }
                         }
-                        val options = ImageCapture.OutputFileOptions.Builder(target).build()
-                        capture.takePicture(
-                            options,
-                            cameraExecutor,
-                            object : ImageCapture.OnImageSavedCallback {
-                                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                                    if (continuation.isActive) continuation.resume(Unit)
-                                }
 
-                                override fun onError(exception: ImageCaptureException) {
-                                    if (continuation.isActive) continuation.resumeWithException(exception)
+                        var actionError: Throwable? = null
+                        val started = try {
+                            // Check identity before rotation and again after
+                            // the setter. attach/close use the same arbiter
+                            // lock, so neither can replace the token between
+                            // the final check and the async call.
+                            arbiter.tryRunIfActive {
+                                if (
+                                    !continuation.isActive || captureJob?.isActive == false ||
+                                    !isCaptureIdentityCurrent(session)
+                                ) {
+                                    return@tryRunIfActive false
                                 }
-                            },
-                        )
+                                // Read rotation from the SAME immutable token,
+                                // never from the currently attached view.
+                                capture.targetRotation = platform.rotation(session.attachment.view)
+                                // Rotation/setter implementations can call back
+                                // into client code. Revalidate immediately before
+                                // takePicture too, so that callback cannot open a
+                                // stale-identity window.
+                                if (
+                                    !continuation.isActive || captureJob?.isActive == false ||
+                                    !isCaptureIdentityCurrent(session)
+                                ) {
+                                    return@tryRunIfActive false
+                                }
+                                capture.takePicture(
+                                    target,
+                                    captureExecutor,
+                                    object : CameraBinding.Callback {
+                                        override fun onSuccess() {
+                                            if (continuation.isActive) {
+                                                continuation.resume(Result.Success(Unit))
+                                            }
+                                        }
+
+                                        override fun onError(error: Throwable) {
+                                            if (continuation.isActive) {
+                                                continuation.resumeWithException(error)
+                                            }
+                                        }
+                                    },
+                                )
+                                true
+                            }
+                        } catch (t: Throwable) {
+                            actionError = t
+                            false
+                        }
+                        val error = actionError
+                        when {
+                            error != null -> {
+                                if (continuation.isActive) {
+                                    continuation.resumeWithException(error)
+                                }
+                            }
+                            !started -> {
+                                if (continuation.isActive) {
+                                    continuation.resume(staleCaptureFailure())
+                                }
+                            }
+                        }
                     }
                 }
             }
-            Result.Success(Unit)
-        } catch (t: TimeoutCancellationException) {
+        } catch (t: InternalTimeoutException) {
+            // Check again after ownership was established: if the caller's
+            // deadline raced us, propagate it without clearBinding, executor
+            // replacement, cleanup-thread creation, or error publication.
+            currentCoroutineContext().ensureActive()
             // The wedged write may still occupy the single capture thread:
             // abandon that executor (later captures must not queue behind
             // it forever) and forget the use cases so the next bind/capture
@@ -726,41 +987,27 @@ class AndroidCameraController(
                 },
                 "camera-temp-cleanup",
             ).apply { isDaemon = true }.start()
-            Result.Failure(cameraError("ERR_CAMERA_CAPTURE_TIMEOUT", t))
+            Result.Failure(cameraTimeoutError("ERR_CAMERA_CAPTURE_TIMEOUT", t))
         } catch (t: CancellationException) {
             throw t
         } catch (t: Throwable) {
+            if (arbiter.isClosed()) return closedFailure()
+            if (!isCaptureIdentityCurrent(session)) return staleCaptureFailure()
             Result.Failure(cameraError("ERR_CAMERA_CAPTURE_FAILED", t))
         }
     }
 
-    private suspend fun cameraProvider(): ProcessCameraProvider = try {
-        withTimeout(PROVIDER_TIMEOUT_MS) {
-            val future = ProcessCameraProvider.getInstance(appContext)
-            suspendCancellableCoroutine { continuation ->
-                // On timeout/cancel the listener stays registered on the
-                // process-lived future; clear the retained continuation so
-                // a never-completing future cannot accumulate closures.
-                val retained =
-                    AtomicReference<CancellableContinuation<ProcessCameraProvider>?>(continuation)
-                continuation.invokeOnCancellation { retained.set(null) }
-                future.addListener(
-                    {
-                        val active = retained.get()
-                        if (active != null && active.isActive) {
-                            runCatching { future.get() }
-                                .onSuccess { active.resume(it) }
-                                .onFailure { active.resumeWithException(it) }
-                        }
-                    },
-                    ContextCompat.getMainExecutor(appContext),
-                )
-            }
-        }
-    } catch (t: TimeoutCancellationException) {
+    private suspend fun cameraProvider(): CameraProvider = try {
+        withOwnedTimeout(timeouts.providerMs) { platform.provider() }
+    } catch (t: InternalTimeoutException) {
         // A hung HAL/init must fail the bind (typed, retryable) instead of
         // wedging every later bind/detach/capture behind bindMutex forever.
-        throw IllegalStateException("Camera provider timed out after ${PROVIDER_TIMEOUT_MS}ms", t)
+        // Parent cancellation was already rethrown by withOwnedTimeout.
+        currentCoroutineContext().ensureActive()
+        throw IllegalStateException(
+            "Camera provider timed out after ${timeouts.providerMs}ms",
+            t.cause ?: t,
+        )
     }
 
     private fun failure(
@@ -774,6 +1021,14 @@ class AndroidCameraController(
         if (updateState) arbiter.publishIfActive { _state.value = CameraState.Failed(error) }
         return Result.Failure(error)
     }
+
+    /** Preserve the former TimeoutCancellationException display/cause contract. */
+    private fun cameraTimeoutError(code: String, t: InternalTimeoutException): AppError = AppError.System(
+        code = code,
+        message = "TimeoutCancellationException",
+        subsystem = AppError.Subsystem.CAMERA,
+        cause = t.cause ?: t,
+    )
 
     private fun cameraError(code: String, t: Throwable): AppError = AppError.System(
         code = code,
@@ -793,18 +1048,5 @@ class AndroidCameraController(
     private companion object {
         const val TAG = "CameraController"
         const val MIME_JPEG = "image/jpeg"
-
-        /** A takePicture that never calls back must not wedge the camera busy. */
-        const val CAPTURE_TIMEOUT_MS = 30_000L
-
-        /** Provider acquisition must not hang the bind mutex forever. */
-        const val PROVIDER_TIMEOUT_MS = 10_000L
-
-        /** A file-store call under bindMutex must not wedge it forever. */
-        const val FILE_OP_TIMEOUT_MS = 15_000L
-
-        /** Still-image ceiling (~12 MP) enforced via resolution selector. */
-        const val MAX_CAPTURE_WIDTH_PX = 4032
-        const val MAX_CAPTURE_HEIGHT_PX = 3024
     }
 }

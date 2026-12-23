@@ -8,6 +8,7 @@ import com.template.domain.media.usecase.ImportPickedImageUseCase
 import com.template.core.notifications.NotificationCenter
 import com.template.core.notifications.NotificationSeverity
 import com.template.domain.media.usecase.ObserveMediaLibraryUseCase
+import com.template.feature.media.common.LatestJobOwner
 import com.template.feature.media.common.toUiText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.InputStream
 
@@ -40,18 +42,19 @@ class MediaHomeViewModel(
     private val _state = MutableStateFlow(MediaHomeUiState())
     val state: StateFlow<MediaHomeUiState> = _state.asStateFlow()
 
+    private val observeJobs = LatestJobOwner()
     private var observeJob: Job? = null
+    private var observationGeneration = 0L
 
     /** Synchronous in-flight guard (mirrors the other VMs): avoids relying on launch synchronicity. */
     private var importInFlight = false
 
     /**
      * Set by a successful import, cleared when observation (re)starts or
-     * emits Success. Closes the lost-wakeup race: if the import coroutine
-     * resumes BEFORE the collector processes the flow's terminal Failure
-     * (job still active, so the isActive check passes), the collector's
-     * Failure branch sees this flag and restarts observation itself —
-     * either resumption order now converges on a live collector.
+     * emits Success. The Failure branch consumes it when import resumes before
+     * a terminal Failure is processed; the current job's completion handler
+     * consumes it when Failure was already processed but the flow had not yet
+     * completed. Either ordering therefore converges on exactly one restart.
      */
     private var importAwaitingRestart = false
 
@@ -81,8 +84,9 @@ class MediaHomeViewModel(
                         // terminal Failure still in flight in the collector)
                         // after a load failure, a successful import must
                         // restart it — otherwise the new item never appears
-                        // until manual retry. The flag covers the
-                        // not-yet-processed-Failure ordering (see field doc).
+                        // until manual retry. The Failure/catch branches and
+                        // the current job's completion handler consume the flag
+                        // for the possible resumption orderings (see field doc).
                         importAwaitingRestart = true
                         if (observeJob?.isActive != true) startObserving()
                     }
@@ -96,19 +100,15 @@ class MediaHomeViewModel(
                 }
             } finally {
                 importInFlight = false
+                _state.update { it.copy(isImporting = false) }
             }
         }
     }
 
     private fun startObserving() {
         importAwaitingRestart = false
-        val previous = observeJob
-        // Cancel synchronously BEFORE launch, join inside (see CameraVM):
-        // requesting the cancel from within the new job lets rapid retries
-        // orphan a collector.
-        previous?.cancel()
-        observeJob = viewModelScope.launch {
-            previous?.join()
+        val generation = ++observationGeneration
+        val job = observeJobs.launch(viewModelScope) {
             try {
                 observeLibrary().collect { result ->
                     when (result) {
@@ -137,6 +137,23 @@ class MediaHomeViewModel(
                 // with the UI stuck in loading.
                 _state.update { it.copy(isLoading = false, loadFailed = true) }
                 if (importAwaitingRestart) startObserving()
+            }
+        }
+        observeJob = job
+        job.invokeOnCompletion {
+            // Completion handlers may run on an arbitrary dispatcher. The
+            // generation and restart flag are main-confined VM state, so marshal
+            // the check back onto viewModelScope before reading either.
+            viewModelScope.launch {
+                // If Failure was already processed, its branch could not see a
+                // later import. Consume that import only when this same generation
+                // actually completes; stale collectors must not restart newer work.
+                if (generation == observationGeneration &&
+                    importAwaitingRestart &&
+                    viewModelScope.isActive
+                ) {
+                    startObserving()
+                }
             }
         }
     }

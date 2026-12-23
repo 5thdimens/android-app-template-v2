@@ -1,9 +1,13 @@
 package com.template.feature.fieldsync.newsurvey
 
 import android.content.ContentResolver
-import android.graphics.Bitmap
+import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,13 +33,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.template.core.notifications.LocalNotificationCenter
+import com.template.core.notifications.NotificationSeverity
+import com.template.core.notifications.UiText
+import com.template.domain.permission.model.AppPermission
+import com.template.domain.permission.model.PermissionState
 import com.template.domain.survey.model.ExposureCondition
 import com.template.domain.survey.model.Survey
 import com.template.domain.survey.model.VegetationType
 import com.template.feature.fieldsync.R
 import com.template.feature.fieldsync.common.FieldsyncBottomBar
 import com.template.feature.fieldsync.common.TAB_SURVEYS
+import com.template.feature.fieldsync.common.formatCoordinates
 import com.template.uikit.component.Button
 import com.template.uikit.component.ButtonVariant
 import com.template.uikit.component.Card
@@ -48,6 +61,9 @@ import com.template.uikit.component.FormField
 import com.template.uikit.component.ImeAction
 import com.template.uikit.component.ImageField
 import com.template.uikit.component.LoadingState
+import com.template.uikit.component.LocationStatusCard
+import com.template.uikit.component.LocationUiState
+import com.template.uikit.component.PermissionRationaleDialog
 import com.template.uikit.component.RadioTileOption
 import com.template.uikit.component.Scaffold
 import com.template.uikit.component.Text
@@ -67,6 +83,7 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun NewSurveyScreen(
@@ -78,12 +95,78 @@ fun NewSurveyScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val notifier = LocalNotificationCenter.current
 
     // While a save is in flight, system Back is swallowed (mirrors
     // CameraScreen): popping the entry clears this entry-scoped VM and
     // cancels the save mid-flight with no feedback. The toolbar back
     // and tab bar are disabled by the same flag below.
     BackHandler(enabled = state.isSaving) { }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.onScreenResumed()
+    }
+
+    var showLocationRationale by rememberSaveable { mutableStateOf(false) }
+    var locationLaunchInFlight by remember { mutableStateOf(false) }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        locationLaunchInFlight = false
+        val granted = results[AppPermission.LOCATION_FINE.androidName] == true ||
+            results[AppPermission.LOCATION_COARSE.androidName] == true
+        viewModel.onLocationPermissionResult(granted)
+    }
+
+    fun requestLocationPermission() {
+        if (locationLaunchInFlight) return
+        locationLaunchInFlight = true
+        try {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    AppPermission.LOCATION_FINE.androidName,
+                    AppPermission.LOCATION_COARSE.androidName,
+                ),
+            )
+        } catch (t: Exception) {
+            locationLaunchInFlight = false
+            notifier?.snackbar(
+                UiText.Res(R.string.fs_error_generic),
+                severity = NotificationSeverity.ERROR,
+            )
+        }
+    }
+
+    fun openAppSettings() {
+        try {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.packageName, null),
+                ),
+            )
+        } catch (t: Exception) {
+            notifier?.snackbar(
+                UiText.Res(R.string.fs_error_generic),
+                severity = NotificationSeverity.ERROR,
+            )
+        }
+    }
+
+    fun onLocationPrimaryAction() {
+        val location = state.location
+        val denied = location.permission as? PermissionState.Denied
+        when {
+            denied != null && !denied.canAskAgain -> openAppSettings()
+            location.error == SurveyLocationError.PROVIDER_OFF ->
+                viewModel.openLocationSettings()
+            location.permission is PermissionState.Granted ->
+                viewModel.fetchCurrentLocation()
+            else -> showLocationRationale = true
+        }
+    }
 
     LaunchedEffect(state.savedSurveyId) {
         if (state.savedSurveyId != null) onSaved()
@@ -114,6 +197,7 @@ fun NewSurveyScreen(
             onDateSelected = viewModel::onDateSelected,
             onTimeSelected = viewModel::onTimeSelected,
             onGpsChange = viewModel::onGpsChange,
+            onLocationAction = ::onLocationPrimaryAction,
             onNotesChange = viewModel::onNotesChange,
             onPhotoBytesPicked = viewModel::onPhotoBytesPicked,
             onPhotoPickFailed = viewModel::onPhotoPickFailed,
@@ -124,6 +208,20 @@ fun NewSurveyScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
+        )
+    }
+
+    if (showLocationRationale) {
+        PermissionRationaleDialog(
+            title = stringResource(R.string.fs_gps_rationale_title),
+            message = stringResource(R.string.fs_gps_rationale_message),
+            confirmLabel = stringResource(R.string.fs_continue),
+            onConfirm = {
+                showLocationRationale = false
+                requestLocationPermission()
+            },
+            onDismiss = { showLocationRationale = false },
+            dismissLabel = stringResource(R.string.fs_gps_not_now),
         )
     }
 }
@@ -144,6 +242,7 @@ private fun NewSurveyContent(
     onDateSelected: (Long?) -> Unit,
     onTimeSelected: (Int?, Int?) -> Unit,
     onGpsChange: (String) -> Unit,
+    onLocationAction: () -> Unit,
     onNotesChange: (String) -> Unit,
     onPhotoBytesPicked: (ByteArray) -> Unit,
     onPhotoPickFailed: () -> Unit,
@@ -387,6 +486,11 @@ private fun NewSurveyContent(
                         leadingIcon = Icons.Location,
                     )
                 }
+                GpsLocationCard(
+                    location = state.location,
+                    enabled = formEnabled,
+                    onAction = onLocationAction,
+                )
             }
 
             // --- Card 4: Media & Field Notes ---
@@ -483,6 +587,58 @@ private fun NewSurveyContent(
 }
 
 @Composable
+private fun GpsLocationCard(
+    location: SurveyLocationState,
+    enabled: Boolean,
+    onAction: () -> Unit,
+) {
+    val permission = location.permission
+    val permanentDenial = permission is PermissionState.Denied && !permission.canAskAgain
+    val uiState: LocationUiState = when {
+        location.isLocating -> LocationUiState.Loading
+        permanentDenial -> LocationUiState.PermissionDenied
+        location.error == SurveyLocationError.PROVIDER_OFF -> LocationUiState.ProviderOff
+        permission is PermissionState.Denied -> LocationUiState.PermissionDenied
+        location.error == SurveyLocationError.PERMISSION_DENIED -> LocationUiState.PermissionDenied
+        location.fix != null -> LocationUiState.Available(
+            coordinateText = formatCoordinates(location.fix.latitude, location.fix.longitude),
+            accuracyText = location.fix.accuracyMeters?.takeIf { it.isFinite() && it >= 0f }
+                ?.let { accuracy ->
+                    stringResource(R.string.fs_gps_card_accuracy, accuracy.roundToInt())
+                },
+        )
+        else -> LocationUiState.NoFix
+    }
+    val supportingText = when {
+        location.isLocating -> stringResource(R.string.fs_gps_card_idle)
+        permanentDenial -> stringResource(R.string.fs_gps_card_denied_permanent)
+        location.error == SurveyLocationError.PROVIDER_OFF ->
+            stringResource(R.string.fs_gps_card_provider_off)
+        permission is PermissionState.Denied || location.error == SurveyLocationError.PERMISSION_DENIED ->
+            stringResource(R.string.fs_gps_card_denied_retry)
+        location.fix != null -> null
+        location.error != null -> stringResource(R.string.fs_gps_card_retry_error)
+        else -> stringResource(R.string.fs_gps_card_idle)
+    }
+    val actionLabel = when {
+        permanentDenial || location.error == SurveyLocationError.PROVIDER_OFF ->
+            stringResource(R.string.fs_gps_open_settings)
+        location.fix != null -> stringResource(R.string.fs_gps_update)
+        else -> stringResource(R.string.fs_gps_use_current)
+    }
+    LocationStatusCard(
+        title = stringResource(R.string.fs_gps_card_title),
+        state = uiState,
+        supportingText = supportingText,
+        iconContentDescription = null,
+        primaryActionLabel = actionLabel,
+        onPrimaryAction = onAction,
+        actionsEnabled = enabled,
+        modifier = Modifier.testTag("survey_location_card"),
+    )
+}
+
+@Composable
 private fun SectionCard(titleRes: Int?, content: @Composable ColumnScope.() -> Unit) {
     val spacing = Theme.spacing
     Card(
@@ -554,6 +710,7 @@ private fun NewSurveyPreview() {
             onDateSelected = {},
             onTimeSelected = { _, _ -> },
             onGpsChange = {},
+            onLocationAction = {},
             onNotesChange = {},
             onPhotoBytesPicked = {},
             onPhotoPickFailed = {},

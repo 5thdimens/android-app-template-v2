@@ -15,14 +15,21 @@ import com.template.domain.network.model.NetworkState
 import com.template.domain.network.model.NetworkTransport
 import com.template.domain.network.port.NetworkPort
 import com.template.domain.remote.port.NoOpAccessTokenPort
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody
 import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okio.Buffer
@@ -54,11 +61,14 @@ private class FakeFileStore(
 ) : FileStorePort {
     var savedBytes: ByteArray? = null
     var openedRef: String? = null
+    var uploadStream: InputStream? = null
+    var onSaved: (() -> Unit)? = null
+    val deletedRefs = mutableListOf<String>()
 
     override suspend fun openReadStream(ref: String): AppResult<InputStream> {
         openedRef = ref
         openFailure?.let { return it }
-        return Result.Success(ByteArrayInputStream(uploadBytes))
+        return Result.Success(uploadStream ?: ByteArrayInputStream(uploadBytes))
     }
 
     override suspend fun saveStreamToTemp(input: InputStream, maxBytes: Long): AppResult<StoredBlob> {
@@ -73,13 +83,13 @@ private class FakeFileStore(
             )
         }
         savedBytes = bytes
-        return Result.Success(
-            StoredBlob(
-                ref = "private://tmp/blob_${bytes.size}.bin",
-                mimeType = "application/octet-stream",
-                sizeBytes = bytes.size.toLong(),
-            ),
+        val blob = StoredBlob(
+            ref = "private://tmp/blob_${bytes.size}.bin",
+            mimeType = "application/octet-stream",
+            sizeBytes = bytes.size.toLong(),
         )
+        onSaved?.invoke()
+        return Result.Success(blob)
     }
 
     override suspend fun saveImageStream(input: InputStream, mimeType: String?, maxBytes: Long): AppResult<StoredFile> =
@@ -95,9 +105,25 @@ private class FakeFileStore(
     override suspend fun promoteTempBlob(tempRef: String, mimeType: String): AppResult<StoredBlob> =
         throw UnsupportedOperationException()
 
-    override suspend fun delete(ref: String): AppResult<Unit> = Result.Success(Unit)
+    override suspend fun delete(ref: String): AppResult<Unit> {
+        deletedRefs += ref
+        return Result.Success(Unit)
+    }
     override suspend fun cleanupTempFiles(olderThan: Instant): AppResult<Unit> = Result.Success(Unit)
     override suspend fun listMediaRefs(): AppResult<List<String>> = Result.Success(emptyList())
+}
+
+private class CloseThrowingInputStream(
+    bytes: ByteArray = "hello".toByteArray(),
+    private val failure: Throwable = java.io.IOException("input close failed"),
+) : ByteArrayInputStream(bytes) {
+    var closed: Boolean = false
+        private set
+
+    override fun close() {
+        closed = true
+        throw failure
+    }
 }
 
 private val ONLINE = NetworkState(
@@ -162,6 +188,7 @@ private class TrackingErrorBody(
 /** [TemplateApi]/[TemplateUploadApi] fake returning a prebuilt upload response (no Retrofit). */
 private class FakeApi(
     private val uploadResponse: Response<FileDto>,
+    private val downloadResponse: Response<ResponseBody>? = null,
 ) : TemplateApi, TemplateUploadApi {
     override suspend fun health(): Response<HealthDto> = throw UnsupportedOperationException()
 
@@ -171,9 +198,10 @@ private class FakeApi(
     ): Response<FileDto> = uploadResponse
 
     override suspend fun downloadFile(url: String): Response<ResponseBody> =
-        throw UnsupportedOperationException()
+        downloadResponse ?: throw UnsupportedOperationException()
 }
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class RemoteFileRepositoryTest {
 
     private lateinit var server: MockWebServer
@@ -295,6 +323,76 @@ class RemoteFileRepositoryTest {
         assertEquals("UPSTREAM_UNAVAILABLE", error.metadata["server_code"])
         assertFalse(error.message.contains("secret"))
         assertFalse(error.message.contains("/data/"))
+    }
+
+    @Test
+    fun upload_inputCloseThrows_successIsNotMasked() = runBlocking {
+        val stream = CloseThrowingInputStream()
+        store.uploadStream = stream
+        val fake = FakeApi(
+            Response.success(
+                FileDto(
+                    id = "f1",
+                    name = "report.bin",
+                    sizeBytes = 5,
+                    mimeType = "text/plain",
+                    downloadUrl = "https://example.invalid/files/f1",
+                ),
+            ),
+        )
+        val repo = RemoteFileRepository(api = fake, uploadApi = fake, fileStore = store)
+
+        val result = repo.upload(ref = "/files/report.bin", mimeType = "text/plain", sizeBytes = 5)
+
+        assertTrue(result is Result.Success)
+        assertEquals("f1", (result as Result.Success).value.id)
+        assertTrue("the stream must still be closed", stream.closed)
+    }
+
+    @Test
+    fun upload_inputCloseThrowsError_successIsNotMasked() = runBlocking {
+        // Pass-63 S2: an Error from close() after a completed upload must
+        // not discard the result (the server-side file already exists).
+        val stream = CloseThrowingInputStream(failure = AssertionError("close boom"))
+        store.uploadStream = stream
+        val fake = FakeApi(
+            Response.success(
+                FileDto(
+                    id = "f1",
+                    name = "report.bin",
+                    sizeBytes = 5,
+                    mimeType = "text/plain",
+                    downloadUrl = "https://example.invalid/files/f1",
+                ),
+            ),
+        )
+        val repo = RemoteFileRepository(api = fake, uploadApi = fake, fileStore = store)
+
+        val result = repo.upload(ref = "/files/report.bin", mimeType = "text/plain", sizeBytes = 5)
+
+        assertTrue(result is Result.Success)
+        assertEquals("f1", (result as Result.Success).value.id)
+        assertTrue("the stream must still be closed", stream.closed)
+    }
+
+    @Test
+    fun upload_inputCloseThrows_httpFailureIsNotMasked() = runBlocking {
+        val stream = CloseThrowingInputStream()
+        store.uploadStream = stream
+        val body = TrackingErrorBody(
+            """{"code":"FILE_NOT_FOUND"}""".toByteArray(),
+            declaredLength = -1L,
+        )
+        val fake = FakeApi(Response.error(404, body))
+        val repo = RemoteFileRepository(api = fake, uploadApi = fake, fileStore = store)
+
+        val result = repo.upload(ref = "/files/report.bin", mimeType = "text/plain", sizeBytes = 5)
+
+        val error = (result as Result.Failure).error as AppError.Network
+        assertEquals("ERR_HTTP_404", error.code)
+        assertEquals("FILE_NOT_FOUND", error.metadata["server_code"])
+        assertTrue("the stream must still be closed", stream.closed)
+        assertTrue(body.closed)
     }
 
     @Test
@@ -524,6 +622,50 @@ class RemoteFileRepositoryTest {
             assertEquals(code, error.httpStatus)
             assertEquals("redirect $code must not be followed", before + 1, server.requestCount)
         }
+    }
+
+    @Test
+    fun download_cancellationAtTempBoundary_deletesProducedBlob() = runTest {
+        val fake = FakeApi(
+            uploadResponse = Response.success(
+                FileDto(
+                    id = "f1",
+                    name = "report.bin",
+                    sizeBytes = 5,
+                    mimeType = "text/plain",
+                    downloadUrl = "https://example.invalid/files/f1",
+                ),
+            ),
+            downloadResponse = Response.success(
+                "downloaded".toResponseBody("application/octet-stream".toMediaType()),
+            ),
+        )
+        val repo = RemoteFileRepository(
+            api = fake,
+            uploadApi = fake,
+            fileStore = store,
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        var propagated = false
+        lateinit var job: Job
+        store.onSaved = { job.cancel() }
+        job = launch {
+            try {
+                repo.download(url = "https://example.invalid/files/f1") { _, _ -> }
+            } catch (t: CancellationException) {
+                propagated = true
+                throw t
+            }
+        }
+        job.join()
+        runCurrent()
+
+        assertTrue("cancellation must propagate", propagated)
+        assertEquals(
+            "a temp blob produced at the cancelled boundary must be deleted",
+            listOf("private://tmp/blob_10.bin"),
+            store.deletedRefs,
+        )
     }
 
     @Test

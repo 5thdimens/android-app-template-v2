@@ -38,7 +38,7 @@ class ObserveNetworkUseCase(
         // throws on registration loop forever: seed -> reset -> throw.)
         var lastEmitted: NetworkState? = null
         emitAll(
-            networkPort.state
+            flow { emitAll(networkPort.state) }
                 .onEach { state ->
                     if (state != lastEmitted) {
                         lastEmitted = state

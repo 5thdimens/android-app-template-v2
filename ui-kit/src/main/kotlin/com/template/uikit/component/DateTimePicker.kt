@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -39,8 +40,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hintText
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
@@ -92,6 +96,13 @@ private fun Long?.clampedTo(bounds: LongRange): Long? = this?.coerceIn(bounds.fi
 
 private fun Long.clampedTo(bounds: LongRange): Long = coerceIn(bounds.first, bounds.last)
 
+/** Current-month seed for empty pickers; factories remember it per bounds. */
+private fun currentUtcMonthStartMillis(): Long = java.time.LocalDate.now(java.time.ZoneOffset.UTC)
+    .withDayOfMonth(1)
+    .atStartOfDay(java.time.ZoneOffset.UTC)
+    .toInstant()
+    .toEpochMilli()
+
 /**
  * Ui-kit-owned date picker state (wraps Material `MaterialDatePickerState`).
  * Dates cross the ui-kit boundary as epoch millis — no date library types.
@@ -137,9 +148,18 @@ fun rememberDatePickerState(
 ): DatePickerState {
     val safeRange = sanitizeYearRange(yearRange)
     val bounds = yearRangeBounds(safeRange)
+    val selectedDateMillis = initialSelectedDateMillis.clampedTo(bounds)
+    val fallbackDisplayedMonthMillis = remember(bounds) {
+        currentUtcMonthStartMillis().clampedTo(bounds)
+    }
+    val displayedMonthMillis = initialDisplayedMonthMillis.clampedTo(bounds)
+        ?: selectedDateMillis
+        // Preserve Material's current-month default when it is navigable;
+        // otherwise choose the nearest month inside the supplied range.
+        ?: fallbackDisplayedMonthMillis
     val delegate = MaterialRememberDatePickerState(
-        initialSelectedDateMillis = initialSelectedDateMillis.clampedTo(bounds),
-        initialDisplayedMonthMillis = initialDisplayedMonthMillis.clampedTo(bounds),
+        initialSelectedDateMillis = selectedDateMillis,
+        initialDisplayedMonthMillis = displayedMonthMillis,
         initialDisplayMode = initialDisplayMode.toMaterial(),
         yearRange = safeRange,
     )
@@ -261,10 +281,19 @@ fun rememberDateRangePickerState(
 ): DateRangePickerState {
     val safeRange = sanitizeYearRange(yearRange)
     val bounds = yearRangeBounds(safeRange)
+    val selectedStartDateMillis = initialStartDateMillis.clampedTo(bounds)
+    val selectedEndDateMillis = initialEndDateMillis.clampedTo(bounds)
+    val fallbackDisplayedMonthMillis = remember(bounds) {
+        currentUtcMonthStartMillis().clampedTo(bounds)
+    }
+    val displayedMonthMillis = initialDisplayedMonthMillis.clampedTo(bounds)
+        ?: selectedStartDateMillis
+        ?: selectedEndDateMillis
+        ?: fallbackDisplayedMonthMillis
     val delegate = MaterialRememberDateRangePickerState(
-        initialSelectedStartDateMillis = initialStartDateMillis.clampedTo(bounds),
-        initialSelectedEndDateMillis = initialEndDateMillis.clampedTo(bounds),
-        initialDisplayedMonthMillis = initialDisplayedMonthMillis.clampedTo(bounds),
+        initialSelectedStartDateMillis = selectedStartDateMillis,
+        initialSelectedEndDateMillis = selectedEndDateMillis,
+        initialDisplayedMonthMillis = displayedMonthMillis,
         yearRange = safeRange,
     )
     return remember(delegate) { DateRangePickerState(delegate) }
@@ -449,6 +478,39 @@ fun TimePickerDialog(
     }
 }
 
+/** Keeps an existing field value navigable instead of clamping it to 1900..2100. */
+private fun dateFieldYearRange(valueMillis: Long?): IntRange {
+    if (valueMillis == null) return DEFAULT_PICKER_YEAR_RANGE
+    val year = java.time.Instant.ofEpochMilli(valueMillis)
+        .atZone(java.time.ZoneOffset.UTC)
+        .year
+    return minOf(DEFAULT_PICKER_YEAR_RANGE.first, year)..
+        maxOf(DEFAULT_PICKER_YEAR_RANGE.last, year)
+}
+
+/** Associates the visible external label and empty-state hint with the button. */
+private fun SemanticsPropertyReceiver.fieldButtonSemantics(
+    label: String?,
+    placeholder: String?,
+    text: String?,
+) {
+    role = Role.Button
+    val accessibleLabel = label?.takeIf { it.isNotBlank() }
+    if (accessibleLabel != null) {
+        val accessibleValue = text?.takeIf { it.isNotBlank() }
+        contentDescription = if (accessibleValue == null) {
+            accessibleLabel
+        } else {
+            "$accessibleLabel, $accessibleValue"
+        }
+    }
+    // The placeholder remains merged Text (and therefore an accessible name
+    // when no label exists); HintText also identifies it specifically as a hint.
+    if (text == null) {
+        placeholder?.takeIf { it.isNotBlank() }?.let { hintText = it }
+    }
+}
+
 /**
  * Form date input: a Breeze field showing the formatted date (tabular)
  * with a leading calendar glyph; tapping the glyph or the field opens
@@ -483,7 +545,7 @@ fun DateField(
     LaunchedEffect(enabled) {
         if (!enabled) showPicker = false
     }
-    val colors = Theme.colors
+    val text = valueMillis?.let(formatValue)
     Column(modifier = modifier) {
         if (label != null) {
             Text(
@@ -511,7 +573,9 @@ fun DateField(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .weight(1f)
-                        .semantics(mergeDescendants = true) { role = Role.Button }
+                        .semantics(mergeDescendants = true) {
+                            fieldButtonSemantics(label, placeholder, text)
+                        }
                         .clickable(enabled = enabled, role = Role.Button) { showPicker = true }
                         .padding(start = Theme.spacing.micro, end = Theme.spacing.gapSm),
                 ) {
@@ -532,7 +596,6 @@ fun DateField(
                             .weight(1f)
                             .padding(vertical = Theme.spacing.md),
                     ) {
-                        val text = valueMillis?.let(formatValue)
                         Text(
                             text = text ?: placeholder ?: "",
                             role = TextRole.BODY_MEDIUM,
@@ -558,7 +621,8 @@ fun DateField(
                     ) {
                         Icon(
                             icon = Icons.Close,
-                            contentDescription = clearLabel,
+                            contentDescription = clearLabel?.takeIf { it.isNotBlank() }
+                                ?: stringResource(com.template.uikit.R.string.uikit_clear),
                             tint = IconTint.ON_SURFACE_VARIANT,
                             modifier = Modifier.size(Theme.spacing.iconSm),
                         )
@@ -576,11 +640,39 @@ fun DateField(
         }
     }
     if (showPicker && enabled) {
-        val dateState = rememberDatePickerState(initialSelectedDateMillis = valueMillis)
+        val dateState = rememberDatePickerState(
+            initialSelectedDateMillis = valueMillis,
+            yearRange = dateFieldYearRange(valueMillis),
+        )
+        // Material canonicalizes dates to UTC midnight. Save the opening pair
+        // so Confirm without an edit round-trips the caller's exact value (also
+        // across recreation), while a real selection returns canonical millis.
+        val originalHolder = rememberSaveable(dateState) { mutableStateOf(valueMillis) }
+        val initialHolder = rememberSaveable(dateState) {
+            mutableStateOf(dateState.selectedDateMillis)
+        }
+        val originalValue by originalHolder
+        val initialMillis by initialHolder
+        // External value changes while the picker is open: reseed ONLY when
+        // the user has not diverged from the opening selection. Confirming
+        // an untouched dialog then round-trips the NEW caller value instead
+        // of overwriting it with the stale opening one; a diverged (edited)
+        // dialog keeps the user's in-flight selection.
+        LaunchedEffect(valueMillis) {
+            if (valueMillis != originalHolder.value &&
+                dateState.selectedDateMillis == initialHolder.value
+            ) {
+                // rememberDatePickerState keys on the initial value, so a
+                // changed valueMillis alone never reseeds the state.
+                dateState.selectedDateMillis = valueMillis
+                originalHolder.value = valueMillis
+                initialHolder.value = dateState.selectedDateMillis
+            }
+        }
         DatePickerDialog(
             confirmLabel = confirmLabel,
             onConfirm = { millis ->
-                onValueChange(millis)
+                onValueChange(if (millis == initialMillis) originalValue else millis)
                 showPicker = false
             },
             onDismiss = { showPicker = false },
@@ -627,12 +719,27 @@ fun TimeField(
         if (!enabled) showPicker = false
     }
     val context = LocalContext.current
-    val systemIs24Hour = remember(context) { DateFormat.is24HourFormat(context) }
+    // Read the current setting on every recomposition; remember(context) would
+    // pin the initial 12/24-hour choice even after Settings.System changes.
+    val systemIs24Hour = DateFormat.is24HourFormat(context)
     val use24Hour = is24Hour ?: systemIs24Hour
     // Observable locale (configuration change recomposes with the new one).
     val configuration = LocalConfiguration.current
     val locale = remember(configuration) {
         configuration.locales.get(0) ?: java.util.Locale.US
+    }
+    // Out-of-range caller values render the placeholder instead of crashing;
+    // the picker seeds below are clamped independently.
+    val text = if (hour != null && minute != null && hour in 0..23 && minute in 0..59) {
+        if (use24Hour) {
+            String.format(java.util.Locale.US, "%02d:%02d", hour, minute)
+        } else {
+            java.time.format.DateTimeFormatter
+                .ofPattern("h:mm a", locale)
+                .format(java.time.LocalTime.of(hour, minute))
+        }
+    } else {
+        null
     }
     Column(modifier = modifier) {
         if (label != null) {
@@ -662,7 +769,9 @@ fun TimeField(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .weight(1f)
-                        .semantics(mergeDescendants = true) { role = Role.Button }
+                        .semantics(mergeDescendants = true) {
+                            fieldButtonSemantics(label, placeholder, text)
+                        }
                         .clickable(enabled = enabled, role = Role.Button) { showPicker = true }
                         .padding(start = Theme.spacing.micro, end = Theme.spacing.gapSm),
                 ) {
@@ -683,21 +792,6 @@ fun TimeField(
                         .weight(1f)
                         .padding(vertical = Theme.spacing.md),
                 ) {
-                    // Out-of-range caller values must never crash composition:
-                    // render the placeholder instead and clamp the picker seed.
-                    val validTime = hour != null && minute != null &&
-                        hour in 0..23 && minute in 0..59
-                    val text = if (validTime && hour != null && minute != null) {
-                        if (use24Hour) {
-                            String.format(java.util.Locale.US, "%02d:%02d", hour, minute)
-                        } else {
-                            java.time.format.DateTimeFormatter
-                                .ofPattern("h:mm a", locale)
-                                .format(java.time.LocalTime.of(hour, minute))
-                        }
-                    } else {
-                        null
-                    }
                     Text(
                         text = text ?: placeholder ?: "",
                         role = TextRole.BODY_MEDIUM,
@@ -728,22 +822,29 @@ fun TimeField(
         }
     }
     if (showPicker && enabled) {
-        val timeState = rememberTimePickerState(
-            initialHour = (hour ?: 12).coerceIn(0, 23),
-            initialMinute = (minute ?: 0).coerceIn(0, 59),
-            is24Hour = use24Hour,
-        )
-        TimePickerDialog(
-            confirmLabel = confirmLabel,
-            onConfirm = { selectedHour, selectedMinute ->
-                onTimeChange(selectedHour, selectedMinute)
-                showPicker = false
-            },
-            onDismiss = { showPicker = false },
-            state = timeState,
-            title = dialogTitle,
-            dismissLabel = dismissLabel,
-        )
+        // rememberTimePickerState is initial-only: toggling the system
+        // 12/24-hour setting while the dialog is open would leave the dial
+        // in the opening format. Keying on the format recreates the state
+        // (seeded from the current hour/minute params) so the dial always
+        // matches the setting the field behind it is rendering.
+        key(use24Hour) {
+            val timeState = rememberTimePickerState(
+                initialHour = (hour ?: 12).coerceIn(0, 23),
+                initialMinute = (minute ?: 0).coerceIn(0, 59),
+                is24Hour = use24Hour,
+            )
+            TimePickerDialog(
+                confirmLabel = confirmLabel,
+                onConfirm = { selectedHour, selectedMinute ->
+                    onTimeChange(selectedHour, selectedMinute)
+                    showPicker = false
+                },
+                onDismiss = { showPicker = false },
+                state = timeState,
+                title = dialogTitle,
+                dismissLabel = dismissLabel,
+            )
+        }
     }
 }
 

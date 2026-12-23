@@ -3,6 +3,7 @@ package com.template.core.persistence.settings
 import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
 import com.template.core.persistence.FakePreferencesDataStore
+import com.template.core.persistence.GetterFailingDataStore
 import com.template.domain.settings.model.ThemeMode
 import com.template.domain.settings.model.UserPreferences
 import kotlinx.coroutines.cancelAndJoin
@@ -29,6 +30,7 @@ import java.io.IOException
  * read-retry loop (transient retry, terminal degradation to defaults without
  * completing the flow, and recovery on the same collection).
  */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class UserPreferencesDataSourceResilienceTest {
 
     @Test
@@ -86,6 +88,18 @@ class UserPreferencesDataSourceResilienceTest {
         assertEquals(ThemeMode.DARK, prefs.themeMode)
         // +1: the write's late-commit verification pre-reads the store once.
         assertEquals("write pre-read + two failed collections retried, then succeeds", 4, store.dataCollections)
+    }
+
+    @Test
+    fun preferences_synchronousDataGetterFailure_retriesAndReacquires() = runTest {
+        val delegate = FakePreferencesDataStore()
+        assertTrue(UserPreferencesDataSource(delegate).setThemeMode(ThemeMode.DARK) is Result.Success)
+        val store = GetterFailingDataStore(delegate).apply { failuresBeforeSuccess = 1 }
+
+        val prefs = UserPreferencesDataSource(store).preferences.first()
+
+        assertEquals(ThemeMode.DARK, prefs.themeMode)
+        assertEquals(2, store.acquisitions)
     }
 
     @Test
@@ -186,6 +200,20 @@ class UserPreferencesDataSourceResilienceTest {
             1,
             store.dataCollections,
         )
+    }
+
+    @Test
+    fun setThemeMode_commitThenThrowWrite_verifiesAndSucceeds() = runTest {
+        // Regression (pass 63): editBounded caught only timeouts. A commit
+        // followed by a throwing ack escaped as Failure while the flow
+        // emitted the new value — the UI contradicted itself.
+        val store = FakePreferencesDataStore().apply { commitThenThrowWrites = true }
+        val dataSource = UserPreferencesDataSource(store)
+
+        val result = dataSource.setThemeMode(ThemeMode.DARK)
+
+        assertTrue("lost-ack commit must verify and succeed", result is Result.Success)
+        assertEquals(ThemeMode.DARK, dataSource.preferences.first().themeMode)
     }
 
     @Test

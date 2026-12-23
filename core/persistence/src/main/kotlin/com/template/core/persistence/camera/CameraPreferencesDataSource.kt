@@ -86,7 +86,7 @@ class CameraPreferencesDataSource(
         while (true) {
             try {
                 emitAll(
-                    dataStore.data
+                    flow { emitAll(dataStore.data) }
                         .onEach {
                             consecutiveFailures = 0
                             degraded = false
@@ -139,6 +139,11 @@ class CameraPreferencesDataSource(
                     message = "Saving camera prefs failed",
                     subsystem = AppError.Subsystem.PERSISTENCE,
                     cause = t,
+                    metadata = if (t is PrefsWriteFailureException && t.writeUncertain) {
+                        mapOf(CameraPreferencesPort.METADATA_WRITE_UNCERTAIN to true)
+                    } else {
+                        emptyMap()
+                    },
                 )
             },
         ) {
@@ -152,17 +157,30 @@ class CameraPreferencesDataSource(
      * Bounded [DataStore.edit]: a wedged write (locked file, deadlocked
      * actor) must not suspend the caller forever. A timeout first runs a
      * short late-commit verification (the actor may still apply the edit);
-     * only an unconfirmed write throws [PrefsWriteTimeoutException] — an
+     * only an unconfirmed write throws [PrefsWriteFailureException] — an
      * ORDINARY exception, so it maps to the typed failure instead of
      * escaping as caller cancellation (a raw TimeoutCancellationException
      * would be rethrown by runCatchingAppErrorAsync). Caller cancellation
      * still propagates: withTimeoutOrNull only converts its OWN timeout.
+     * Any non-cancellation exception from the submitted edit is likewise
+     * marked uncertain because the write may have committed before its
+     * acknowledgement was lost.
      */
     private suspend fun editBounded(transform: suspend (MutablePreferences) -> Unit) {
         val before = withTimeoutOrNull(WRITE_TIMEOUT_MS) { dataStore.data.first() }
-            ?: throw PrefsWriteTimeoutException(WRITE_TIMEOUT_MS)
+            ?: throw PrefsWriteFailureException(WRITE_TIMEOUT_MS, writeUncertain = false)
         val expected = before.toMutablePreferences().apply { transform(this) }.toPreferences()
-        val written = withTimeoutOrNull(WRITE_TIMEOUT_MS) { dataStore.edit(transform) }
+        val written = try {
+            withTimeoutOrNull(WRITE_TIMEOUT_MS) { dataStore.edit(transform) }
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Exception) {
+            // The edit was already submitted; a failed acknowledgement (for
+            // example an IO error after the atomic write) cannot prove the
+            // transform did not commit. Report it as uncertain so callers
+            // compensate the previous value.
+            throw PrefsWriteFailureException(WRITE_TIMEOUT_MS, writeUncertain = true, cause = t)
+        }
         if (written != null) return
         // Late-commit reconciliation: the DataStore actor may still apply
         // the edit after our bounded wait expires (the session-token store
@@ -173,13 +191,22 @@ class CameraPreferencesDataSource(
         val beforeMap = before.asMap()
         val touchedKeys = (expectedMap.keys + beforeMap.keys)
             .filter { expectedMap[it] != beforeMap[it] }
-        val landed = withTimeoutOrNull(VERIFY_TIMEOUT_MS) {
-            dataStore.data.first { prefs ->
-                val current = prefs.asMap()
-                touchedKeys.all { current[it] == expectedMap[it] }
+        val landed = try {
+            withTimeoutOrNull(VERIFY_TIMEOUT_MS) {
+                dataStore.data.first { prefs ->
+                    val current = prefs.asMap()
+                    touchedKeys.all { current[it] == expectedMap[it] }
+                }
             }
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Exception) {
+            // The edit was already submitted and timed out. A failed or
+            // failed-to-complete verification read cannot prove it will not
+            // still land late, so report the write as uncertain.
+            throw PrefsWriteFailureException(WRITE_TIMEOUT_MS, writeUncertain = true, cause = t)
         }
-        if (landed == null) throw PrefsWriteTimeoutException(WRITE_TIMEOUT_MS)
+        if (landed == null) throw PrefsWriteFailureException(WRITE_TIMEOUT_MS, writeUncertain = true)
     }
 
     /** Exponential backoff with a cap, so a dead store is retried at a bounded rate forever. */
@@ -214,9 +241,24 @@ class CameraPreferencesDataSource(
     }
 }
 
-/** Ordinary (non-cancellation) signal that a bounded DataStore write timed out. */
-private class PrefsWriteTimeoutException(timeoutMs: Long) :
-    IllegalStateException("DataStore write timed out after ${timeoutMs}ms")
+/**
+ * Ordinary (non-cancellation) signal that a bounded DataStore write failed,
+ * timed out, or lost its acknowledgement. [writeUncertain] is true only when
+ * an edit was actually submitted and may have committed; a pre-read timeout
+ * cannot have persisted anything.
+ */
+private class PrefsWriteFailureException(
+    timeoutMs: Long,
+    val writeUncertain: Boolean,
+    cause: Throwable? = null,
+) : IllegalStateException(
+    if (writeUncertain) {
+        "DataStore write failed or timed out after ${timeoutMs}ms"
+    } else {
+        "DataStore write timed out after ${timeoutMs}ms"
+    },
+    cause,
+)
 
 /**
  * Private marker wrapping an UPSTREAM [DataStore.data] read failure, so the

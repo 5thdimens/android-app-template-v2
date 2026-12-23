@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Warning
 // Breeze field glyphs (Stitch screens): extended set, still only reachable
 // through this enum — features never import MaterialIcons directly.
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Download
@@ -113,6 +114,7 @@ enum class Icons(
     CheckCircle(MaterialIcons.Filled.CheckCircle),
     Clear(MaterialIcons.Filled.Clear),
     Close(MaterialIcons.Filled.Close),
+    Copy(MaterialIcons.Filled.ContentCopy),
     Edit(MaterialIcons.Filled.Create),
     Calendar(MaterialIcons.Filled.DateRange),
     Delete(MaterialIcons.Filled.Delete),

@@ -156,8 +156,22 @@ class FakeCameraPreferencesPort : CameraPreferencesPort {
     /** When set, [updateConfig] returns this failure instead of persisting. */
     var updateFailure: AppResult<Unit>? = null
 
+    /** When true, [updateFailure] still persists first (late-commit simulation). */
+    var persistBeforeFailure = false
+
+    /** One-shot throw injected around the persist acknowledgement. */
+    var updateThrowable: Throwable? = null
+    var persistBeforeThrow = false
+
     override suspend fun updateConfig(config: CameraConfig): AppResult<Unit> {
-        updateFailure?.let { return it }
+        val throwable = updateThrowable
+        updateThrowable = null
+        if (persistBeforeThrow) _config.value = config
+        throwable?.let { throw it }
+        updateFailure?.let { failure ->
+            if (persistBeforeFailure) _config.value = config
+            return failure
+        }
         _config.value = config
         return Result.Success(Unit)
     }
@@ -206,10 +220,18 @@ class FakeFileStorePort : FileStorePort {
     override suspend fun saveStreamToTemp(input: InputStream, maxBytes: Long): AppResult<StoredBlob> =
         throw UnsupportedOperationException("saveStreamToTemp not in this fake")
 
-    override suspend fun promoteTempBlob(tempRef: String, mimeType: String): AppResult<StoredBlob> =
-        throw UnsupportedOperationException("promoteTempBlob not in this fake")
+    var promoteBlobResult: AppResult<StoredBlob>? = null
+    var promoteBlobCalls = 0
 
-    override suspend fun listMediaRefs(): AppResult<List<String>> = Result.Success(emptyList())
+    override suspend fun promoteTempBlob(tempRef: String, mimeType: String): AppResult<StoredBlob> {
+        promoteBlobCalls++
+        promoteBlobResult?.let { return it }
+        throw UnsupportedOperationException("promoteTempBlob not in this fake")
+    }
+
+    var listResult: AppResult<List<String>> = Result.Success(emptyList())
+
+    override suspend fun listMediaRefs(): AppResult<List<String>> = listResult
 }
 
 class FakeMediaRepositoryPort : MediaRepositoryPort {

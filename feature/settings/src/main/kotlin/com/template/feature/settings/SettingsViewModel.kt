@@ -2,6 +2,7 @@ package com.template.feature.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
 import com.template.domain.settings.model.ThemeId
 import com.template.domain.settings.model.ThemeMode
@@ -18,6 +19,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** Immutable settings UI state (UDF). */
 data class SettingsUiState(
@@ -47,6 +50,22 @@ class SettingsViewModel(
 
     private val _state = MutableStateFlow(SettingsUiState())
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
+
+    /**
+     * Serializes preference writes in launch order: rapid taps each launch
+     * a coroutine, and without this an older slow write could finish after
+     * a newer one and overwrite the user's latest choice on disk. Results
+     * are published in that same order so a newer success also supersedes
+     * an older, not-yet-consumed failure signal.
+     */
+    private val writeMutex = Mutex()
+
+    private suspend fun runWrite(write: suspend () -> AppResult<Unit>) {
+        writeMutex.withLock {
+            val result = write()
+            _state.update { it.copy(saveErrorPending = result is Result.Failure) }
+        }
+    }
 
     init {
         viewModelScope.launch {
@@ -91,26 +110,20 @@ class SettingsViewModel(
 
     fun onThemeModeChange(mode: ThemeMode) {
         viewModelScope.launch {
-            if (setThemeMode(mode) is Result.Failure) {
-                _state.update { it.copy(saveErrorPending = true) }
-            }
+            runWrite { setThemeMode(mode) }
         }
     }
 
     fun onThemeIdChange(themeId: ThemeId) {
         viewModelScope.launch {
-            if (setThemeId(themeId) is Result.Failure) {
-                _state.update { it.copy(saveErrorPending = true) }
-            }
+            runWrite { setThemeId(themeId) }
         }
     }
 
     /** Resets the onboarding flag so the first-run flow can be replayed. */
     fun onRestartOnboarding() {
         viewModelScope.launch {
-            if (setOnboardingCompleted(false) is Result.Failure) {
-                _state.update { it.copy(saveErrorPending = true) }
-            }
+            runWrite { setOnboardingCompleted(false) }
         }
     }
 

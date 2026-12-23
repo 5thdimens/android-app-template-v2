@@ -10,4 +10,13 @@
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+    <!-- Debug builds only (honored only when android:debuggable=true):
+         additionally trust user-installed CAs so a device E2E run can
+         point the app at a local HTTPS test backend. Release builds keep
+         the system trust anchors above. -->
+    <debug-overrides>
+        <trust-anchors>
+            <certificates src="user" />
+        </trust-anchors>
+    </debug-overrides>
 </network-security-config>

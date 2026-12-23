@@ -500,21 +500,19 @@ internal class DialogBackdropHandle(
     private val window: android.view.Window,
     private val originalDim: Float,
     private val originalFlags: Int,
+    private val originalBlurRadius: Int,
 ) {
     fun restore() {
         try {
             val attrs = window.attributes
-            // Clear ONLY the blur flag we added: wholesale-restoring the
-            // original flags would discard flags other code set on the
-            // window while the dialog was showing.
-            attrs.flags = attrs.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+            val blurFlag = WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            // Restore ONLY the blur bit we own. All unrelated current bits,
+            // including flags added while the dialog was showing, survive.
+            attrs.flags = (attrs.flags and blurFlag.inv()) or (originalFlags and blurFlag)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                attrs.blurBehindRadius = 0
+                attrs.blurBehindRadius = originalBlurRadius
             }
             window.attributes = attrs
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                window.setBackgroundBlurRadius(0)
-            }
             window.setDimAmount(originalDim)
         } catch (_: Exception) {
             // Dialog window already torn down.
@@ -533,19 +531,27 @@ internal fun applyDialogBackdrop(
 ): DialogBackdropHandle {
     val originalDim = window.attributes.dimAmount
     val originalFlags = window.attributes.flags
+    val originalBlurRadius = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        window.attributes.blurBehindRadius
+    } else {
+        0
+    }
     try {
         window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
         window.setDimAmount(DIALOG_BACKDROP_DIM)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Window background blur is independent, setter-only state (there
+            // is no public getter). Leave it untouched rather than destroying
+            // a caller/OEM value; blurBehindRadius below is the cross-window
+            // backdrop effect this component owns and can restore exactly.
             val attrs = window.attributes
             attrs.blurBehindRadius = radiusPx
             window.attributes = attrs
-            window.setBackgroundBlurRadius(radiusPx)
         }
     } catch (_: Exception) {
         // Blur is best-effort; scrim + dialog remain usable.
     }
-    return DialogBackdropHandle(window, originalDim, originalFlags)
+    return DialogBackdropHandle(window, originalDim, originalFlags, originalBlurRadius)
 }
 
 /**

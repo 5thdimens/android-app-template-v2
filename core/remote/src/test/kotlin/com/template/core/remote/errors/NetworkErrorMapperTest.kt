@@ -9,6 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import retrofit2.HttpException
@@ -121,6 +122,150 @@ class NetworkErrorMapperTest {
             "/api path",
             NetworkErrorMapper.sanitizeEndpoint("https://user:pw@api.example.com/api path?x=1"),
         )
+    }
+
+    @Test
+    fun sanitizeEndpoint_malformedProtocolRelativeUrl_stripsAuthority() {
+        // URI-invalid (space in path) protocol-relative URL: the fallback
+        // must not leak userinfo/host as if it were a path.
+        assertEquals(
+            "/api path",
+            NetworkErrorMapper.sanitizeEndpoint("//user:pw@api.example.com/api path?x=1"),
+        )
+        assertNull(NetworkErrorMapper.sanitizeEndpoint("//user:pw@api.example.com"))
+        assertNull(NetworkErrorMapper.sanitizeEndpoint("//user:pw@api.example.com bad"))
+    }
+
+    @Test
+    fun sanitizeEndpoint_extraLeadingSlashes_neverTreatsAuthorityAsPath() {
+        val valid = listOf(
+            "https:///user:pw@api.example.com/api?x=1",
+            "https:////user:pw@api.example.com/api?x=1",
+            "///user:pw@api.example.com/api?x=1",
+            "////user:pw@api.example.com/api?x=1",
+        )
+        for (raw in valid) {
+            val parsed = raw.toHttpUrlOrNull() ?: "http:$raw".toHttpUrlOrNull()
+            assertEquals("OkHttp oracle for $raw", "/api", parsed?.encodedPath)
+            val sanitized = NetworkErrorMapper.sanitizeEndpoint(raw)
+            assertEquals("OkHttp path for $raw", parsed?.encodedPath, sanitized)
+            assertFalse(sanitized!!.contains("user:pw"))
+            assertFalse(sanitized.contains("api.example.com"))
+        }
+
+        val malformed = listOf(
+            "https:///user:pw@api.example.com/api path?x=1" to "/api path",
+            "///user:pw@api.example.com/api path?x=1" to "/api path",
+            "https:///user:pw@api.example.com:99999/api" to "/api",
+            "///user:pw@api.example.com:99999/api" to "/api",
+        )
+        for ((raw, expected) in malformed) {
+            val sanitized = NetworkErrorMapper.sanitizeEndpoint(raw)
+            assertEquals("fallback path for $raw", expected, sanitized)
+            assertFalse(sanitized!!.contains("user:pw"))
+            assertFalse(sanitized.contains("api.example.com"))
+        }
+    }
+
+    @Test
+    fun sanitizeEndpoint_singleSlashSchemeAndBackslashRelative_neverLeakAuthority() {
+        val cases = listOf(
+            "https:/user:pw@api.example.com/api?x=1" to "/api",
+            "https:/user:pw@api.example.com/api path?x=1" to "/api path",
+            "https:/user:pw@api.example.com:99999/api" to "/api",
+            "ftp:/user:pw@api.example.com/api?x=1" to "/api",
+            "ftp:/user:pw@api.example.com:99999/api" to "/api",
+            "ftp:/api.example.com/api?x=1" to "/api",
+            "ftp:/api.example.com:abc/api" to "/api",
+            "ws:/user:pw@api.example.com/api?x=1" to "/api",
+            "/\\user:pw@api.example.com/api?x=1" to "/api",
+            "\\/user:pw@api.example.com/api?x=1" to "/api",
+            "\\\\user:pw@api.example.com/api?x=1" to "/api",
+        )
+        for ((raw, expected) in cases) {
+            val sanitized = NetworkErrorMapper.sanitizeEndpoint(raw)
+            assertEquals("sanitized path for $raw", expected, sanitized)
+            assertFalse(sanitized!!.contains("user:pw"))
+            assertFalse(sanitized.contains("api.example.com"))
+        }
+        assertEquals(
+            "ordinary single-slash scheme paths must survive",
+            "/path/to",
+            NetworkErrorMapper.sanitizeEndpoint("custom:/path/to"),
+        )
+        assertEquals(
+            "a colon inside an ordinary path segment is not a port",
+            "/v1:beta/items",
+            NetworkErrorMapper.sanitizeEndpoint("custom:/v1:beta/items"),
+        )
+        assertEquals(
+            "a numeric-looking path segment is still a path",
+            "/v1:2/items",
+            NetworkErrorMapper.sanitizeEndpoint("custom:/v1:2/items"),
+        )
+    }
+
+    @Test
+    fun sanitizeEndpoint_backslashesInsideAuthority_neverLeakAuthorityRemainder() {
+        val cases = listOf(
+            "https://user\\:pw@api.example.com/api?x=1" to "/api",
+            "https://user\\@api.example.com/api?x=1" to "/api",
+            "https://user:pw\\@api.example.com/api?x=1" to "/api",
+            "https://api\\example.com/api?x=1" to "/api",
+            "https://user\\:pw@api.example.com/api path?x=1" to "/api path",
+        )
+        for ((index, pair) in cases.withIndex()) {
+            val (raw, expected) = pair
+            val sanitized = NetworkErrorMapper.sanitizeEndpoint(raw)
+            assertEquals("sanitized path for case $index", expected, sanitized)
+            assertFalse(sanitized!!.contains("user"))
+            assertFalse(sanitized.contains("pw"))
+            assertFalse(sanitized.contains("api.example.com"))
+            assertFalse(sanitized.contains("example.com"))
+        }
+        assertNull(NetworkErrorMapper.sanitizeEndpoint("https://user\\:pw@api.example.com"))
+        assertNull(NetworkErrorMapper.sanitizeEndpoint("https://api\\example.com"))
+    }
+
+    @Test
+    fun sanitizeEndpoint_whitespaceBeforeAuthoritySlashes_neverLeaksAuthority() {
+        val cases = listOf(
+            "https: //user:pw@api.example.com/api?x=1" to "/api",
+            "https:/ /user:pw@api.example.com/api?x=1" to "/api",
+            "https:  / /user:pw@api.example.com/api path?x=1" to "/api path",
+            "https:\t//user:pw@api.example.com/api?x=1" to "/api",
+            "// /user:pw@api.example.com/api?x=1" to "/api",
+            "//\t/user:pw@api.example.com/api?x=1" to "/api",
+        )
+        for ((raw, expected) in cases) {
+            val sanitized = NetworkErrorMapper.sanitizeEndpoint(raw)
+            assertEquals("sanitized path for $raw", expected, sanitized)
+            assertFalse(sanitized!!.contains("user:pw"))
+            assertFalse(sanitized.contains("api.example.com"))
+        }
+        assertNull(NetworkErrorMapper.sanitizeEndpoint("https: //user:pw@api.example.com"))
+        assertNull(NetworkErrorMapper.sanitizeEndpoint("// /user:pw@api.example.com"))
+    }
+
+    @Test
+    fun sanitizeEndpoint_nonWhitespaceControlCharactersBeforeAuthority_neverLeakAuthority() {
+        val cases = listOf(
+            "https:\u0000//user:pw@api.example.com/api?x=1" to "/api",
+            "https:\u0000/user:pw@api.example.com/api?x=1" to "/api",
+            "https:\u0007//user:pw@api.example.com/api path?x=1" to "/api path",
+            "https:\u007F//user:pw@api.example.com/api?x=1" to "/api",
+            "//\u0000/user:pw@api.example.com/api?x=1" to "/api",
+            "//\u0001//user:pw@api.example.com/api?x=1" to "/api",
+        )
+        for ((index, pair) in cases.withIndex()) {
+            val (raw, expected) = pair
+            val sanitized = NetworkErrorMapper.sanitizeEndpoint(raw)
+            assertEquals("sanitized path for case $index", expected, sanitized)
+            assertFalse(sanitized!!.contains("user:pw"))
+            assertFalse(sanitized.contains("api.example.com"))
+        }
+        assertNull(NetworkErrorMapper.sanitizeEndpoint("https:\u0000//user:pw@api.example.com"))
+        assertNull(NetworkErrorMapper.sanitizeEndpoint("//\u0000/user:pw@api.example.com"))
     }
 
     @Test

@@ -4,8 +4,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -78,18 +80,21 @@ class ClearButtonTest {
                         onValueChange = {},
                         placeholder = "Empty",
                         clearContentDescription = "Clear empty",
+                        showClearButton = true,
                     )
                     TextField(
                         value = "abc",
                         onValueChange = {},
                         enabled = false,
                         clearContentDescription = "Clear disabled",
+                        showClearButton = true,
                     )
                     TextField(
                         value = "abc",
                         onValueChange = {},
                         readOnly = true,
                         clearContentDescription = "Clear readonly",
+                        showClearButton = true,
                     )
                     TextField(
                         value = "abc",
@@ -347,6 +352,7 @@ class ClearButtonTest {
                         onSelect = {},
                         placeholder = "None",
                         clearLabel = "Clear none",
+                        showClearButton = true,
                     )
                     ExposedDropdownMenu(
                         options = listOf("Alpha", "Beta"),
@@ -354,6 +360,7 @@ class ClearButtonTest {
                         onSelect = {},
                         enabled = false,
                         clearLabel = "Clear disabled dropdown",
+                        showClearButton = true,
                     )
                 }
             }
@@ -399,5 +406,38 @@ class ClearButtonTest {
         composeRule.onNodeWithContentDescription("Clear decimal default").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("Clear date default").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("Clear search default").assertIsDisplayed()
+    }
+
+    @Test
+    fun nullableActionDescriptions_fallBackToLocalisedLabels() {
+        composeRule.setContent {
+            Theme {
+                androidx.compose.foundation.layout.Column {
+                    SearchField(
+                        query = "surveys",
+                        onQueryChange = {},
+                        clearContentDescription = null,
+                    )
+                    DateField(
+                        valueMillis = 1_700_000_000_000L,
+                        onValueChange = {},
+                        formatValue = { "09 Dec 2023" },
+                        confirmLabel = "OK",
+                        showClearButton = true,
+                        clearLabel = null,
+                    )
+                    InputChip(
+                        label = "tag",
+                        selected = false,
+                        onClick = {},
+                        trailingIcon = Icons.Close,
+                        trailingIconOnClick = {},
+                        trailingIconContentDescription = null,
+                    )
+                }
+            }
+        }
+        composeRule.onAllNodesWithContentDescription("Clear").assertCountEquals(2)
+        composeRule.onNodeWithContentDescription("Chip action").assertIsDisplayed()
     }
 }

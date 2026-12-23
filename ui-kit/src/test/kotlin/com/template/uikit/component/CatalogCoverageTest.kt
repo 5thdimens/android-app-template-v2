@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ListItem as MaterialListItem
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -115,6 +116,40 @@ class CatalogCoverageTest {
         assertEquals(1, calls.get())
         composeRule.onNodeWithText("Retry disabled").performClick()
         assertEquals(1, calls.get())
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun listItem_disabledRenderingMatchesMaterial() {
+        composeRule.setContent {
+            Theme {
+                Column {
+                    ListItem(
+                        headline = "Archived survey",
+                        supporting = "Read only",
+                        overline = "Archive",
+                        leadingIcon = Icons.Person,
+                        trailingText = "Now",
+                        enabled = false,
+                        modifier = Modifier.fillMaxWidth().testTag("wrapper_disabled"),
+                    )
+                    MaterialListItem(
+                        modifier = Modifier.fillMaxWidth().testTag("material_disabled"),
+                        enabled = false,
+                        supportingContent = { Text(text = "Read only", role = null) },
+                        overlineContent = { Text(text = "Archive", role = null) },
+                        leadingContent = { Icon(icon = Icons.Person, contentDescription = null) },
+                        trailingContent = { Text(text = "Now", role = null) },
+                    ) {
+                        Text(text = "Archived survey", role = null)
+                    }
+                }
+            }
+        }
+        val root = captureComposeRoot(composeRule.activity)
+        val actual = composeRule.onNodeWithTag("wrapper_disabled").captureNodeBitmap(root)
+        val expected = composeRule.onNodeWithTag("material_disabled").captureNodeBitmap(root)
+        assertTrue("disabled wrapper must use Material's disabled slot colors", actual.sameAs(expected))
     }
 
     @Test
@@ -676,6 +711,39 @@ class CatalogCoverageTest {
         composeRule.onNodeWithText("Adaptive body").assertIsDisplayed()
         composeRule.onNodeWithText("Adapt settings").performClick()
         assertEquals(1, calls.get())
+    }
+
+    @Test
+    @Config(sdk = [37], qualifiers = "w1000dp-h1200dp")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun adaptiveNavigation_expandedDrawerUsesSelectedIcon() {
+        var selectedIcon by mutableStateOf<Icons?>(null)
+        composeRule.setContent {
+            Theme {
+                AdaptiveNavigation(
+                    items = listOf(
+                        NavItem(
+                            icon = Icons.FavoriteBorder,
+                            label = "Favorites",
+                            selectedIcon = selectedIcon,
+                        ),
+                    ),
+                    selectedIndex = 0,
+                    onSelect = {},
+                ) {
+                    Text(text = "Expanded body", role = TextRole.BODY_LARGE)
+                }
+            }
+        }
+        val row = composeRule.onNodeWithText("Favorites")
+        row.assertExists()
+        val before = row.captureNodeBitmap(captureComposeRoot(composeRule.activity))
+
+        composeRule.runOnIdle { selectedIcon = Icons.Favorite }
+        composeRule.waitForIdle()
+        val after = row.captureNodeBitmap(captureComposeRoot(composeRule.activity))
+
+        assertFalse("expanded drawer must render NavItem.selectedIcon", before.sameAs(after))
     }
 
     @Test

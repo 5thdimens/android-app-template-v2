@@ -3,6 +3,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 import android.content.Context
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -143,6 +144,31 @@ class SettingsScreenDeviceTest {
         // flag) and raises no one-shot save-error signal.
         assertEquals(port.flow.value.onboardingCompleted, viewModel.state.value.onboardingCompleted)
         assertFalse(viewModel.state.value.saveErrorPending)
+    }
+
+    @Test
+    fun diagnosticsAction_isHiddenByDefault_andInvokesCallbackWhenProvided() {
+        val show = mutableStateOf(false)
+        var opened = 0
+        composeRule.setContent {
+            Theme {
+                SettingsScreen(
+                    viewModel = viewModel,
+                    onBack = {},
+                    onOpenDiagnostics = if (show.value) {
+                        { opened++ }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+        composeRule.onNodeWithTag("open_diagnostics_button").assertDoesNotExist()
+        composeRule.runOnIdle { show.value = true }
+        composeRule.onNodeWithTag("open_diagnostics_button")
+            .performScrollTo()
+            .performClick()
+        assertEquals(1, opened)
     }
 
     @Test

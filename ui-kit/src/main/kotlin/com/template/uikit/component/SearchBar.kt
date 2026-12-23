@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.ExpandedDockedSearchBar
 import androidx.compose.material3.ExpandedFullScreenSearchBar
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -23,6 +24,7 @@ import androidx.compose.material3.SearchBarValue
 import androidx.compose.material3.rememberSearchBarState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -35,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -140,6 +143,7 @@ fun SearchField(
                 var fieldModifier = Modifier
                     .fillMaxWidth()
                     .onFocusChanged { isFocused = it.isFocused }
+                    .fieldInputSemantics(label = null, placeholder = placeholder)
                 if (focusRequester != null) fieldModifier = fieldModifier.focusRequester(focusRequester)
                 BasicTextField(
                     state = queryState,
@@ -171,7 +175,9 @@ fun SearchField(
                 ) {
                     Icon(
                         icon = Icons.Close,
-                        contentDescription = clearContentDescription,
+                        contentDescription = clearContentDescription
+                            ?.takeIf { it.isNotBlank() }
+                            ?: stringResource(com.template.uikit.R.string.uikit_clear),
                         tint = IconTint.ON_SURFACE_VARIANT,
                         modifier = Modifier.size(spacing.lg),
                     )
@@ -205,6 +211,8 @@ internal fun rememberSyncedSearchBarState(
     active: Boolean,
     onActiveChange: (Boolean) -> Unit,
     enabled: Boolean,
+    focusRequester: FocusRequester,
+    clearBarFocus: () -> Unit,
 ): SearchBarState {
     val searchBarState = rememberSearchBarState(
         initialValue = if (active) SearchBarValue.Expanded else SearchBarValue.Collapsed,
@@ -212,14 +220,37 @@ internal fun rememberSyncedSearchBarState(
     val currentActive by rememberUpdatedState(active)
     val currentEnabled by rememberUpdatedState(enabled)
     val currentOnActiveChange by rememberUpdatedState(onActiveChange)
-    val focusManager = LocalFocusManager.current
+    val currentClearBarFocus by rememberUpdatedState(clearBarFocus)
     LaunchedEffect(active, enabled, searchBarState) {
-        val expanded = searchBarState.targetValue == SearchBarValue.Expanded
+        val currentlyExpanded = searchBarState.currentValue == SearchBarValue.Expanded
+        val targetExpanded = searchBarState.targetValue == SearchBarValue.Expanded
         if (!enabled) {
-            if (expanded) searchBarState.animateToCollapsed()
-        } else if (active && !expanded) {
-            searchBarState.animateToExpanded()
-        } else if (!active && expanded) {
+            if (currentlyExpanded || targetExpanded) {
+                // Disability owns the inactive report. Depending only on a
+                // later settled-value emission loses it when collapse
+                // animations cancel/interleave; the collector is gated below
+                // so this cannot be delivered twice.
+                if (currentActive) currentOnActiveChange(false)
+                // Always (re)start the collapse while the bar is still
+                // visibly expanded. Reporting inactive above can re-key this
+                // effect; if that cancels an in-flight collapse after the
+                // state's target became Collapsed, the restarted effect must
+                // resume it rather than seeing targetExpanded == false and
+                // leaving currentValue stuck at Expanded.
+                searchBarState.animateToCollapsed()
+            }
+        } else if (active) {
+            // Decide from targetValue, not currentValue: a rapid reopen while
+            // a collapse animation is in flight must reverse the target even
+            // though currentValue is still Expanded.
+            if (!targetExpanded) searchBarState.animateToExpanded()
+        } else if (currentlyExpanded || targetExpanded) {
+            // Mirror the disabled branch: re-enabling mid-collapse cancels
+            // the in-flight animateToCollapsed in this effect. If the
+            // cancelled animation already moved targetValue to Collapsed,
+            // a target-only check would leave the bar stranded at
+            // intermediate progress (currentValue never changed, so the
+            // collector below never re-fires). Resume from currentValue.
             searchBarState.animateToCollapsed()
         }
     }
@@ -229,7 +260,14 @@ internal fun rememberSyncedSearchBarState(
             // A disabled bar must never (re-)expand, even if the parent
             // keeps `active=true` or ignores the collapse report.
             if (isExpanded != currentActive || !currentEnabled) {
-                if (isExpanded != currentActive) currentOnActiveChange(isExpanded)
+                val settled = searchBarState.targetValue == searchBarState.currentValue
+                // While disabled, the effect above owns the one inactive
+                // report; this collector only reports ordinary active changes
+                // after the animation has settled (an in-flight reversal must
+                // not emit a stale inactive transition).
+                if (isExpanded != currentActive && currentEnabled && settled) {
+                    currentOnActiveChange(isExpanded)
+                }
                 // A parent that ignores/rejects this change leaves
                 // `active` unchanged, so the sync effect above never
                 // re-runs and the bar would stay expanded against an
@@ -258,10 +296,15 @@ internal fun rememberSyncedSearchBarState(
                         if (shouldExpand) {
                             searchBarState.animateToExpanded()
                         } else {
-                            // Clear focus first: collapsing returns focus to
-                            // the collapsed input, whose focus-driven
-                            // expansion would otherwise undo the collapse.
-                            focusManager.clearFocus(force = true)
+                            // Clear only this bar's focus first: collapsing
+                            // returns focus to its collapsed input, whose
+                            // focus-driven expansion would otherwise undo the
+                            // collapse. freeFocus() only releases a captured
+                            // focus, so it is a no-op for an actively focused
+                            // input; each input's own FocusManager handles
+                            // clearing its window without stealing focus from
+                            // an unrelated input.
+                            currentClearBarFocus()
                             searchBarState.animateToCollapsed()
                         }
                     } catch (t: CancellationException) {
@@ -286,24 +329,70 @@ internal fun rememberSyncedSearchBarState(
  */
 @Composable
 private fun SearchBarTrailing(
-    query: String,
-    onQueryChange: (String) -> Unit,
+    hasQuery: Boolean,
+    onClear: () -> Unit,
     enabled: Boolean,
     showClearButton: Boolean,
     clearContentDescription: String?,
     trailingIcon: Icons?,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        if (showClearButton && enabled && query.isNotEmpty()) {
+        // Visible-but-disabled while disabled, like SearchField: the
+        // × must not vanish (collapsing the trailing slot) under a
+        // form freeze; ClearFieldButton itself honours enabled.
+        if (showClearButton && hasQuery) {
             ClearFieldButton(
                 contentDescription = clearContentDescription,
                 enabled = enabled,
-            ) { onQueryChange("") }
+            ) { onClear() }
         }
         trailingIcon?.let { glyph ->
             Icon(icon = glyph, contentDescription = null)
         }
     }
+}
+
+/** Tracks focus in the window/composition that owns one search input field. */
+private class SearchFieldFocusHandle {
+    var focused: Boolean = false
+    var clearFocus: () -> Unit = {}
+}
+
+@Composable
+private fun SearchBarInputField(
+    textFieldState: TextFieldState,
+    searchBarState: SearchBarState,
+    enabled: Boolean,
+    placeholder: String?,
+    leadingIcon: Icons?,
+    trailingIcon: (@Composable () -> Unit)?,
+    onSearch: (String) -> Unit,
+    focusRequester: FocusRequester,
+    focusHandle: SearchFieldFocusHandle,
+) {
+    val focusManager = LocalFocusManager.current
+    DisposableEffect(focusHandle, focusManager) {
+        focusHandle.clearFocus = { focusManager.clearFocus(force = true) }
+        onDispose {
+            focusHandle.focused = false
+            focusHandle.clearFocus = {}
+        }
+    }
+    SearchBarDefaults.InputField(
+        textFieldState = textFieldState,
+        searchBarState = searchBarState,
+        modifier = Modifier
+            .fieldInputSemantics(label = null, placeholder = placeholder)
+            .onFocusChanged { focusHandle.focused = it.isFocused }
+            .focusRequester(focusRequester),
+        onSearch = onSearch,
+        enabled = enabled,
+        placeholder = placeholder?.let { text -> { Text(text = text, role = null) } },
+        leadingIcon = leadingIcon?.let { glyph ->
+            { Icon(icon = glyph, contentDescription = null) }
+        },
+        trailingIcon = trailingIcon,
+    )
 }
 
 /**
@@ -331,34 +420,61 @@ fun SearchBar(
     clearContentDescription: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val searchBarState = rememberSyncedSearchBarState(active, onActiveChange, enabled)
+    val searchFocusRequester = remember { FocusRequester() }
+    val collapsedFieldFocus = remember { SearchFieldFocusHandle() }
+    val expandedFieldFocus = remember { SearchFieldFocusHandle() }
+    val searchBarState = rememberSyncedSearchBarState(
+        active,
+        onActiveChange,
+        enabled,
+        searchFocusRequester,
+        clearBarFocus = {
+            if (collapsedFieldFocus.focused) collapsedFieldFocus.clearFocus()
+            if (expandedFieldFocus.focused) expandedFieldFocus.clearFocus()
+        },
+    )
     val textState = rememberSyncedTextFieldState(query, onQueryChange)
-    val inputField: @Composable () -> Unit = {
-        SearchBarDefaults.InputField(
+    val hasQuery = textState.text.isNotEmpty()
+    val trailingContent: (@Composable () -> Unit)? = if (trailingIcon == null &&
+        !(showClearButton && hasQuery)
+    ) {
+        null
+    } else {
+        {
+            SearchBarTrailing(
+                hasQuery = hasQuery,
+                onClear = { textState.clearInternalText() },
+                enabled = enabled,
+                showClearButton = showClearButton,
+                clearContentDescription = clearContentDescription,
+                trailingIcon = trailingIcon,
+            )
+        }
+    }
+    val collapsedInputField: @Composable () -> Unit = {
+        SearchBarInputField(
             textFieldState = textState,
             searchBarState = searchBarState,
-            onSearch = onSearch,
             enabled = enabled,
-            placeholder = placeholder?.let { text -> { Text(text = text, role = null) } },
-            leadingIcon = leadingIcon?.let { glyph ->
-                { Icon(icon = glyph, contentDescription = null) }
-            },
-            trailingIcon = if (trailingIcon == null &&
-                !(showClearButton && enabled && query.isNotEmpty())
-            ) {
-                null
-            } else {
-                {
-                    SearchBarTrailing(
-                        query = query,
-                        onQueryChange = onQueryChange,
-                        enabled = enabled,
-                        showClearButton = showClearButton,
-                        clearContentDescription = clearContentDescription,
-                        trailingIcon = trailingIcon,
-                    )
-                }
-            },
+            placeholder = placeholder,
+            leadingIcon = leadingIcon,
+            trailingIcon = trailingContent,
+            onSearch = onSearch,
+            focusRequester = searchFocusRequester,
+            focusHandle = collapsedFieldFocus,
+        )
+    }
+    val expandedInputField: @Composable () -> Unit = {
+        SearchBarInputField(
+            textFieldState = textState,
+            searchBarState = searchBarState,
+            enabled = enabled,
+            placeholder = placeholder,
+            leadingIcon = leadingIcon,
+            trailingIcon = trailingContent,
+            onSearch = onSearch,
+            focusRequester = searchFocusRequester,
+            focusHandle = expandedFieldFocus,
         )
     }
     // Breeze searchbar: pill (9999px) on surface-2 — pinned here.
@@ -367,7 +483,7 @@ fun SearchBar(
         modifier = modifier,
         shape = ShapeToken.FULL.resolve(),
         colors = SearchBarDefaults.colors(containerColor = Theme.statusColors.surface3),
-        inputField = inputField,
+        inputField = collapsedInputField,
     )
     if (searchBarState.currentValue == SearchBarValue.Expanded ||
         searchBarState.targetValue == SearchBarValue.Expanded
@@ -381,7 +497,7 @@ fun SearchBar(
             modifier = Modifier,
             collapsedShape = ShapeToken.FULL.resolve(),
             colors = SearchBarDefaults.colors(containerColor = Theme.statusColors.surface3),
-            inputField = inputField,
+            inputField = expandedInputField,
         ) {
             content()
         }
@@ -407,34 +523,61 @@ fun DockedSearchBar(
     clearContentDescription: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val searchBarState = rememberSyncedSearchBarState(active, onActiveChange, enabled)
+    val searchFocusRequester = remember { FocusRequester() }
+    val collapsedFieldFocus = remember { SearchFieldFocusHandle() }
+    val expandedFieldFocus = remember { SearchFieldFocusHandle() }
+    val searchBarState = rememberSyncedSearchBarState(
+        active,
+        onActiveChange,
+        enabled,
+        searchFocusRequester,
+        clearBarFocus = {
+            if (collapsedFieldFocus.focused) collapsedFieldFocus.clearFocus()
+            if (expandedFieldFocus.focused) expandedFieldFocus.clearFocus()
+        },
+    )
     val textState = rememberSyncedTextFieldState(query, onQueryChange)
-    val inputField: @Composable () -> Unit = {
-        SearchBarDefaults.InputField(
+    val hasQuery = textState.text.isNotEmpty()
+    val trailingContent: (@Composable () -> Unit)? = if (trailingIcon == null &&
+        !(showClearButton && hasQuery)
+    ) {
+        null
+    } else {
+        {
+            SearchBarTrailing(
+                hasQuery = hasQuery,
+                onClear = { textState.clearInternalText() },
+                enabled = enabled,
+                showClearButton = showClearButton,
+                clearContentDescription = clearContentDescription,
+                trailingIcon = trailingIcon,
+            )
+        }
+    }
+    val collapsedInputField: @Composable () -> Unit = {
+        SearchBarInputField(
             textFieldState = textState,
             searchBarState = searchBarState,
-            onSearch = onSearch,
             enabled = enabled,
-            placeholder = placeholder?.let { text -> { Text(text = text, role = null) } },
-            leadingIcon = leadingIcon?.let { glyph ->
-                { Icon(icon = glyph, contentDescription = null) }
-            },
-            trailingIcon = if (trailingIcon == null &&
-                !(showClearButton && enabled && query.isNotEmpty())
-            ) {
-                null
-            } else {
-                {
-                    SearchBarTrailing(
-                        query = query,
-                        onQueryChange = onQueryChange,
-                        enabled = enabled,
-                        showClearButton = showClearButton,
-                        clearContentDescription = clearContentDescription,
-                        trailingIcon = trailingIcon,
-                    )
-                }
-            },
+            placeholder = placeholder,
+            leadingIcon = leadingIcon,
+            trailingIcon = trailingContent,
+            onSearch = onSearch,
+            focusRequester = searchFocusRequester,
+            focusHandle = collapsedFieldFocus,
+        )
+    }
+    val expandedInputField: @Composable () -> Unit = {
+        SearchBarInputField(
+            textFieldState = textState,
+            searchBarState = searchBarState,
+            enabled = enabled,
+            placeholder = placeholder,
+            leadingIcon = leadingIcon,
+            trailingIcon = trailingContent,
+            onSearch = onSearch,
+            focusRequester = searchFocusRequester,
+            focusHandle = expandedFieldFocus,
         )
     }
     MaterialSearchBar(
@@ -442,7 +585,7 @@ fun DockedSearchBar(
         modifier = modifier,
         shape = ShapeToken.FULL.resolve(),
         colors = SearchBarDefaults.colors(containerColor = Theme.statusColors.surface3),
-        inputField = inputField,
+        inputField = collapsedInputField,
     )
     if (searchBarState.currentValue == SearchBarValue.Expanded ||
         searchBarState.targetValue == SearchBarValue.Expanded
@@ -453,7 +596,7 @@ fun DockedSearchBar(
             modifier = Modifier,
             shape = ShapeToken.FULL.resolve(),
             colors = SearchBarDefaults.colors(containerColor = Theme.statusColors.surface3),
-            inputField = inputField,
+            inputField = expandedInputField,
         ) {
             content()
         }

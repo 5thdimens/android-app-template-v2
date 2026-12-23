@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -213,8 +214,8 @@ fun FilterChip(
             border = androidx.compose.material3.FilterChipDefaults.filterChipBorder(
                 enabled = enabled,
                 selected = selected,
-                borderWidth = androidx.compose.ui.unit.Dp(1f),
-                selectedBorderWidth = androidx.compose.ui.unit.Dp(1f),
+                borderWidth = Theme.spacing.hairline,
+                selectedBorderWidth = Theme.spacing.hairline,
                 borderColor = chipColors.outlineVariant,
                 selectedBorderColor = chipColors.onBackground,
             ),
@@ -258,7 +259,9 @@ fun InputChip(
                     IconButton(
                         onClick = trailingIconOnClick,
                         icon = glyph,
-                        contentDescription = trailingIconContentDescription ?: "",
+                        contentDescription = trailingIconContentDescription
+                            ?.takeIf { it.isNotBlank() }
+                            ?: stringResource(com.template.uikit.R.string.uikit_chip_action),
                         enabled = enabled,
                         modifier = Modifier.size(Theme.spacing.tileSm),
                     )

@@ -282,4 +282,54 @@ class CameraBindArbiterTest {
         arbiter.endCapture()
         assertTrue(arbiter.isClosed())
     }
+
+    @Test
+    fun attachPublication_racingClose_isSerialized_thenRefused() {
+        val arbiter = CameraBindArbiter()
+        val events = Collections.synchronizedList(mutableListOf<String>())
+        val publishEntered = CountDownLatch(1)
+        val releasePublish = CountDownLatch(1)
+        val attachDone = CountDownLatch(1)
+        val attachThread = thread {
+            arbiter.tryPublishAttachment {
+                events += "attach"
+                publishEntered.countDown()
+                releasePublish.await(5, TimeUnit.SECONDS)
+                1
+            }
+            attachDone.countDown()
+        }
+        assertTrue("attach never started", publishEntered.await(5, TimeUnit.SECONDS))
+
+        val closeStarted = CountDownLatch(1)
+        val closeDone = CountDownLatch(1)
+        val closeThread = thread {
+            closeStarted.countDown()
+            arbiter.markClosed { events += "close" }
+            closeDone.countDown()
+        }
+        assertTrue(closeStarted.await(5, TimeUnit.SECONDS))
+        assertFalse("close interleaved into attach publication", closeDone.await(200, TimeUnit.MILLISECONDS))
+        releasePublish.countDown()
+        assertTrue("attach never completed", attachDone.await(5, TimeUnit.SECONDS))
+        assertTrue("close never completed", closeDone.await(5, TimeUnit.SECONDS))
+        attachThread.join(5_000L)
+        closeThread.join(5_000L)
+
+        assertEquals(listOf("attach", "close"), events)
+        assertTrue(arbiter.isClosed())
+        assertNull("attach after terminal close must be refused", arbiter.tryPublishAttachment { 2 })
+    }
+
+    @Test
+    fun requestConfigAnd_afterClose_doesNotMutateOrRunAction() {
+        val arbiter = CameraBindArbiter()
+        arbiter.requestConfig(backOff)
+        assertTrue(arbiter.markClosed { })
+        var actionRan = false
+
+        assertFalse(arbiter.requestConfigAnd(frontOn) { actionRan = true })
+        assertFalse("closed config mutation ran its attachment snapshot", actionRan)
+        assertEquals("closed config mutation changed the desired slot", backOff, arbiter.desiredConfig())
+    }
 }

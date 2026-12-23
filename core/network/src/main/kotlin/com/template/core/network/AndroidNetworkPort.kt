@@ -123,6 +123,13 @@ class AndroidNetworkPort(
                 gate.emitIfCurrent(generation) { trySend(NetworkState.OFFLINE) }
             }
         }
+        // Reserve the seed's generation BEFORE registering. Registration can
+        // replay onAvailable synchronously on the collecting thread; that
+        // callback must be newer than the seed even when its IO snapshot is
+        // still in flight when registration returns. Stamping the seed after
+        // registration would instead let a lagging activeNetwork seed
+        // invalidate that fresher callback and emit stale state (or OFFLINE).
+        val seedGeneration = gate.nextGeneration()
         try {
             // minSdk 26: the Handler overload is always available.
             manager.registerDefaultNetworkCallback(callback, handler)
@@ -135,13 +142,10 @@ class AndroidNetworkPort(
             close(t)
             return@callbackFlow
         }
-        // Seed after registering: registration replays onAvailable for the
-        // current default network, distinctUntilChanged drops the dupe.
-        // The seed takes generation 0 through the same gate as callbacks:
-        // if a handover event lands while the seed snapshot is being read
-        // on IO, the callback's fresher snapshot wins and the stale seed
-        // is dropped instead of emitted after it.
-        val seedGeneration = gate.nextGeneration()
+        // Launch the seed only after successful registration, preserving the
+        // exceptional-close behavior above. Any registration replay took a
+        // later generation, so this older snapshot cannot replace its fresh
+        // state; without a replay the seed remains latest and emits first.
         launch(dispatchers.io) {
             val seed = snapshot(manager)
             gate.emitIfCurrent(seedGeneration) { trySend(seed) }

@@ -7,9 +7,12 @@ import androidx.test.core.app.ApplicationProvider
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import com.template.core.files.AppFileStore
+import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
 import com.template.core.persistence.media.MediaDatabase
+import com.template.core.persistence.media.MediaEntity
 import com.template.domain.media.model.StoredFile
+import com.template.domain.media.port.FileStorePort
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -22,6 +25,7 @@ import org.junit.runner.RunWith
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.file.Files
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37])
@@ -169,6 +173,35 @@ class MediaRepositoryImplTest {
     }
 
     @Test
+    fun observeLibrary_nonMediaCorruptRowRef_doesNotBlockOrphanSweep() = runTest {
+        val orphan = (fileStore.saveImageStream(
+            ByteArrayInputStream(pngBytes()),
+            "image/png",
+        ) as Result.Success).value
+        val aged = System.currentTimeMillis() - 120_000L
+        assertTrue(File(orphan.ref).setLastModified(aged))
+        db.mediaDao().insert(
+            MediaEntity(
+                id = "corrupt-outside",
+                ref = File(context.cacheDir, "outside-control.jpg").absolutePath,
+                mimeType = "video/mp4",
+                widthPx = null,
+                heightPx = null,
+                sizeBytes = 1,
+                createdAtEpochMs = aged,
+                source = "PICKED",
+            ),
+        )
+
+        repository.observeLibrary().first()
+
+        assertFalse(
+            "an unresolvable corrupt-row ref must not permanently block orphan collection",
+            File(orphan.ref).exists(),
+        )
+    }
+
+    @Test
     fun observeLibrary_sweeps_orphan_files_without_rows() = runTest {
         // File exists in private storage but no DB row references it
         // (simulates a delete that failed between row and file removal).
@@ -181,6 +214,145 @@ class MediaRepositoryImplTest {
         repository.observeLibrary().first()
 
         assertFalse("orphan swept on first observe", File(orphan.ref).exists())
+    }
+
+    @Test
+    fun observeLibrary_internalSymlinkAliasAndTargetShareOwnership() = runTest {
+        val stored = (fileStore.saveImageStream(
+            ByteArrayInputStream(pngBytes()),
+            "image/png",
+        ) as Result.Success).value
+        val target = File(stored.ref)
+        val alias = File(target.parentFile, "alias-${target.name}")
+        Files.createSymbolicLink(alias.toPath(), target.toPath())
+        try {
+            val aged = System.currentTimeMillis() - 120_000L
+            assertTrue(target.setLastModified(aged))
+            // The row owns the alias, while listing can contain both names.
+            val item = (repository.registerCaptured(
+                stored.copy(ref = alias.absolutePath),
+            ) as Result.Success).value
+            val listed = (fileStore.listMediaRefs() as Result.Success).value
+            assertTrue("the real listing must include the alias", alias.absolutePath in listed)
+            assertTrue("the real listing must include the target", target.absolutePath in listed)
+
+            repository.observeLibrary().first()
+
+            assertTrue("the alias target must not be swept as an orphan", target.exists())
+            assertTrue("the owning alias must remain readable", alias.exists())
+            assertTrue("the alias itself must remain a symlink", Files.isSymbolicLink(alias.toPath()))
+            assertTrue("the owning row must remain", repository.getById(item.id) is Result.Success)
+        } finally {
+            alias.delete()
+            target.delete()
+        }
+    }
+
+    @Test
+    fun observeLibrary_retargetedAliasCannotDeleteNewOwnedTarget() = runTest {
+        val owned = (fileStore.saveImageStream(
+            ByteArrayInputStream(pngBytes()),
+            "image/png",
+        ) as Result.Success).value
+        val ownedItem = (repository.registerCaptured(owned) as Result.Success).value
+        val orphan = (fileStore.saveImageStream(
+            ByteArrayInputStream(pngBytes()),
+            "image/png",
+        ) as Result.Success).value
+        val orphanFile = File(orphan.ref)
+        val alias = File(File(context.filesDir, "media"), "retarget-${System.nanoTime()}.jpg")
+        Files.createSymbolicLink(alias.toPath(), orphanFile.toPath())
+        try {
+            val aged = System.currentTimeMillis() - 120_000L
+            assertTrue(File(owned.ref).setLastModified(aged))
+            assertTrue(orphanFile.setLastModified(aged))
+
+            val retargetingStore = object : FileStorePort by fileStore {
+                override suspend fun sameFile(firstRef: String, secondRef: String): AppResult<Boolean> =
+                    fileStore.sameFile(firstRef, secondRef)
+
+                override suspend fun existsResult(ref: String): AppResult<Boolean> =
+                    fileStore.existsResult(ref)
+
+                override suspend fun delete(ref: String): AppResult<Unit> {
+                    if (ref == alias.absolutePath &&
+                        Files.isSymbolicLink(alias.toPath()) &&
+                        Files.readSymbolicLink(alias.toPath()).toString() != File(owned.ref).absolutePath
+                    ) {
+                        // Change ownership identity after repository preflight,
+                        // immediately before the real store deletes this ref.
+                        check(alias.delete())
+                        Files.createSymbolicLink(alias.toPath(), File(owned.ref).toPath())
+                    }
+                    return fileStore.delete(ref)
+                }
+            }
+            val retargetingRepository = MediaRepositoryImpl(db.mediaDao(), retargetingStore)
+
+            retargetingRepository.observeLibrary().first()
+
+            assertTrue("a retargeted alias must not delete its new owned target", File(owned.ref).exists())
+            assertTrue("the owned row must survive", retargetingRepository.getById(ownedItem.id) is Result.Success)
+            assertFalse("the original orphan should still be collected", orphanFile.exists())
+        } finally {
+            alias.delete()
+            File(owned.ref).delete()
+            orphanFile.delete()
+        }
+    }
+
+    @Test
+    fun observeLibrary_outsideSymlinkIsUntouchedAndUncertainSweepRetries() = runTest {
+        val owned = (fileStore.saveImageStream(
+            ByteArrayInputStream(pngBytes()),
+            "image/png",
+        ) as Result.Success).value
+        val ownedItem = (repository.registerCaptured(owned) as Result.Success).value
+        val orphan = (fileStore.saveImageStream(
+            ByteArrayInputStream(pngBytes()),
+            "image/png",
+        ) as Result.Success).value
+        val outside = File(context.cacheDir, "outside-${System.nanoTime()}.txt").apply {
+            writeText("outside control")
+        }
+        val link = File(File(context.filesDir, "media"), "outside-${System.nanoTime()}.jpg")
+        Files.createSymbolicLink(link.toPath(), outside.toPath())
+        try {
+            val aged = System.currentTimeMillis() - 120_000L
+            assertTrue(File(owned.ref).setLastModified(aged))
+            assertTrue(File(orphan.ref).setLastModified(aged))
+            assertTrue(outside.setLastModified(aged))
+            val listed = (fileStore.listMediaRefs() as Result.Success).value
+            assertTrue("the outside control must exercise the real listing", link.absolutePath in listed)
+            assertTrue("the independent orphan must be listed", orphan.ref in listed)
+
+            repository.observeLibrary().first()
+
+            assertTrue("an outside-pointing symlink target must survive", outside.exists())
+            assertTrue("the outside-pointing link must survive", Files.isSymbolicLink(link.toPath()))
+            // Per-ref isolation (pass 63): uncertainty about the link must
+            // not block deletion of the independently proven orphan in the
+            // same pass (previously all-or-nothing: preserved until retry).
+            assertFalse(
+                "a proven orphan is collected despite another ref's uncertainty",
+                File(orphan.ref).exists(),
+            )
+            assertTrue("the valid row must survive", repository.getById(ownedItem.id) is Result.Success)
+
+            // Removing only the control link lets the next collection prove
+            // the sweep completed cleanly, while the outside target is
+            // still untouched.
+            assertTrue(link.delete())
+            repository.observeLibrary().first()
+
+            assertTrue("the outside target remains untouched", outside.exists())
+            assertTrue("the owned file remains", File(owned.ref).exists())
+        } finally {
+            link.delete()
+            outside.delete()
+            fileStore.delete(owned.ref)
+            fileStore.delete(orphan.ref)
+        }
     }
 
     @Test
@@ -200,7 +372,11 @@ class MediaRepositoryImplTest {
             ByteArrayInputStream("blob bytes".toByteArray()),
             maxBytes = 1024,
         ) as Result.Success).value
-        val blob = (fileStore.promoteTempBlob(temp.ref, "application/pdf") as Result.Success).value
+        val blob = (fileStore.promoteTempBlob(
+            temp.ref,
+            "application/pdf",
+            maxBytes = 1024,
+        ) as Result.Success).value
         val blobFile = File(blob.ref)
         assertTrue(blobFile.exists())
         blobFile.setLastModified(System.currentTimeMillis() - 120_000)

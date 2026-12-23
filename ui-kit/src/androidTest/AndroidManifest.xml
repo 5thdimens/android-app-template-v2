@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Host for pass-64 recreation tests: sets content in onCreate,
+             exactly like a real app activity, so scenario.recreate()
+             exercises true saveable-state restoration. -->
+        <activity
+            android:name="com.template.uikit.component.RecreationHostActivity"
+            android:exported="true" />
+    </application>
+</manifest>

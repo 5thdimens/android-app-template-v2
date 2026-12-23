@@ -23,6 +23,7 @@ import com.template.core.telemetry.InMemoryLogSink
 import com.template.core.telemetry.RotatingFileSink
 import com.template.core.telemetry.TelemetryLogger
 import com.template.app.BuildConfig
+import com.template.app.diagnostics.DiagnosticsViewModel
 import com.template.core.remote.RemoteConfig
 import com.template.core.remote.http.RetrofitFactory
 import com.template.core.remote.http.api
@@ -72,7 +73,9 @@ import com.template.domain.survey.usecase.SyncAllPendingUseCase
 import com.template.domain.remote.port.AccessTokenPort
 import com.template.domain.remote.port.RemoteFilePort
 import com.template.domain.remote.port.SessionTokenStore
+import com.template.domain.permission.usecase.CheckPermissionUseCase
 import com.template.domain.permission.usecase.EnsureCameraPermissionUseCase
+import com.template.domain.permission.usecase.RecordPermissionOutcomeUseCase
 import com.template.domain.settings.port.UserPreferencesPort
 import com.template.domain.settings.usecase.ObserveUserPreferencesUseCase
 import com.template.domain.settings.usecase.SetOnboardingCompletedUseCase
@@ -152,7 +155,7 @@ fun appModule(
     // the initial tokens through the same store.
     single<SessionTokenStore> { SessionTokenDataSource(appContext, get()) }
     single<AccessTokenPort> {
-        RefreshingAccessTokenPort(store = get(), authApi = { get() })
+        RefreshingAccessTokenPort(store = get(), authApi = { get() }, logger = get())
     }
     single<TemplateAuthApi> {
         RetrofitFactory.create(
@@ -164,6 +167,12 @@ fun appModule(
         RemoteConfig(
             baseUrl = BuildConfig.API_BASE_URL,
             logRequests = BuildConfig.DEBUG,
+            // Comma-separated pins from TEMPLATE_CERT_PINS / -PapiCertPins
+            // (empty = system trust only; gated releases require them).
+            certificatePins = BuildConfig.CERTIFICATE_PINS
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() },
         )
     }
     single<OkHttpClient> {
@@ -211,6 +220,8 @@ fun appModule(
 
     // Use cases (:domain)
     single { EnsureCameraPermissionUseCase(get()) }
+    single { CheckPermissionUseCase(get()) }
+    single { RecordPermissionOutcomeUseCase(get()) }
     single { ObserveNetworkUseCase(get()) }
     single { GetCurrentLocationUseCase(get()) }
     single { ObserveLocationUpdatesUseCase(get()) }
@@ -245,13 +256,64 @@ fun appModule(
 
     // Feature ViewModels (:feature:fieldsync)
     viewModel { SignInViewModel(get(), get(), get(), get(), get()) }
-    viewModel { SurveysViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-    viewModel { GuidelinesViewModel(get(), get(), get(), get(), get(), get(), get()) }
+    viewModel {
+        SurveysViewModel(
+            observeSurveys = get(),
+            observeTemplatesDownloaded = get(),
+            downloadTemplates = get(),
+            observeSessionEmail = get(),
+            syncAllPending = get(),
+            clearAllSurveys = get(),
+            signOut = get(),
+            deleteSurveyPhoto = get(),
+            notifier = get(),
+            observeNetwork = get(),
+        )
+    }
+    viewModel {
+        GuidelinesViewModel(
+            observeSurveys = get(),
+            observeSessionEmail = get(),
+            syncAllPending = get(),
+            clearAllSurveys = get(),
+            signOut = get(),
+            deleteSurveyPhoto = get(),
+            notifier = get(),
+            observeNetwork = get(),
+        )
+    }
     viewModel {
         (surveyId: String) ->
-        SubmissionDetailViewModel(surveyId, get(), get(), get(), get(), get(), get(), get(), get(), get())
+        SubmissionDetailViewModel(
+            surveyId = surveyId,
+            observeSurveyById = get(),
+            deleteSurvey = get(),
+            observeSurveys = get(),
+            observeSessionEmail = get(),
+            syncAllPending = get(),
+            clearAllSurveys = get(),
+            signOut = get(),
+            deleteSurveyPhoto = get(),
+            notifier = get(),
+            clipboard = get(),
+            observeNetwork = get(),
+        )
     }
-    viewModel { (surveyId: String) -> NewSurveyViewModel(surveyId, get(), get(), get(), get(), get()) }
+    viewModel {
+        (surveyId: String) ->
+        NewSurveyViewModel(
+            surveyId = surveyId,
+            observeSurveyById = get(),
+            saveSurvey = get(),
+            importSurveyPhoto = get(),
+            deleteSurveyPhoto = get(),
+            notifier = get(),
+            checkPermission = get(),
+            recordPermissionOutcome = get(),
+            getCurrentLocation = get(),
+            observeLocationUpdates = get(),
+        )
+    }
 
     // Feature ViewModels (:feature:media)
     viewModel { MediaHomeViewModel(get(), get(), get()) }
@@ -270,4 +332,17 @@ fun appModule(
 
     // Feature ViewModels (:feature:settings)
     viewModel { SettingsViewModel(get(), get(), get(), get()) }
+
+    // Debug-only diagnostics screen (registered as a route only in debug builds)
+    viewModel {
+        DiagnosticsViewModel(
+            observeNetwork = get(),
+            observeMediaLibrary = get(),
+            remoteFiles = get(),
+            fileStore = get(),
+            memorySink = get(),
+            clipboard = get(),
+            notifier = get(),
+        )
+    }
 }

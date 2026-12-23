@@ -10,9 +10,9 @@ import com.template.core.notifications.UiText
 import com.template.domain.media.usecase.DeleteMediaUseCase
 import com.template.domain.media.usecase.ObserveMediaByIdUseCase
 import com.template.feature.media.R
+import com.template.feature.media.common.LatestJobOwner
 import com.template.feature.media.common.toUiText
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,7 +43,7 @@ class MediaDetailViewModel(
     /** Synchronous in-flight guard (mirrors CameraViewModel): [MediaDetailUiState.isDeleting] lags the launch. */
     private var deleteInFlight = false
 
-    private var observeJob: Job? = null
+    private val observeJobs = LatestJobOwner()
 
     init {
         startObserving()
@@ -61,11 +61,7 @@ class MediaDetailViewModel(
     }
 
     private fun startObserving() {
-        val previous = observeJob
-        // Cancel synchronously BEFORE launch, join inside (see CameraVM).
-        previous?.cancel()
-        observeJob = viewModelScope.launch {
-            previous?.join()
+        observeJobs.launch(viewModelScope) {
             try {
                 observeById(mediaId).collect { result ->
                     when (result) {
@@ -150,6 +146,7 @@ class MediaDetailViewModel(
                 }
             } finally {
                 deleteInFlight = false
+                _state.update { it.copy(isDeleting = false) }
             }
         }
     }

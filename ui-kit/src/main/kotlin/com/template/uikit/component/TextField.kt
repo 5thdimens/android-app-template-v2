@@ -18,8 +18,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.byValue
 import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.forEachChange
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.input.then
@@ -42,6 +44,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hintText
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction as UiImeAction
 import androidx.compose.ui.text.input.KeyboardType as UiKeyboardType
@@ -54,9 +59,35 @@ import com.template.uikit.theme.Icons
 import com.template.uikit.theme.ShapeToken
 import com.template.uikit.theme.Theme
 import com.template.uikit.theme.resolve
+import kotlin.math.abs
 
 enum class KeyboardType {
     TEXT, NUMBER, EMAIL, PASSWORD, PHONE, URI, DECIMAL,
+}
+
+/**
+ * Input domain enforced by [TextField] and [OutlinedTextField].
+ * - [TEXT]: arbitrary text (default)
+ * - [INTEGER]: ASCII digits only
+ * - [FLOAT]: digits with at most one normalised decimal separator
+ */
+enum class TextFieldInputType {
+    TEXT, INTEGER, FLOAT,
+}
+
+private fun TextFieldInputType.defaultKeyboardType(): KeyboardType = when (this) {
+    TextFieldInputType.TEXT -> KeyboardType.TEXT
+    TextFieldInputType.INTEGER -> KeyboardType.NUMBER
+    TextFieldInputType.FLOAT -> KeyboardType.DECIMAL
+}
+
+private fun resolveKeyboardType(
+    inputType: TextFieldInputType,
+    keyboardType: KeyboardType,
+): KeyboardType = if (keyboardType == KeyboardType.TEXT && inputType != TextFieldInputType.TEXT) {
+    inputType.defaultKeyboardType()
+} else {
+    keyboardType
 }
 
 internal fun KeyboardType.toMaterial(): UiKeyboardType = when (this) {
@@ -184,24 +215,27 @@ private fun TextFieldState.syncExternalValue(newValue: String) {
     }
 }
 
-/** Bridges the wrapper's single IME callback to the state-based handler. */
+/**
+ * Bridges the wrapper's single IME callback to the state-based handler.
+ * [runDefaultAction] defaults to true so filled fields retain the
+ * callback-AND-default contract; a callback that fully owns navigation
+ * (OTP's manual one-box advance) can opt out to avoid moving twice.
+ */
 @Composable
 internal fun rememberKeyboardActionHandler(
     onImeAction: (() -> Unit)?,
+    runDefaultAction: Boolean = true,
 ): KeyboardActionHandler? {
     val current by rememberUpdatedState(onImeAction)
     val present = onImeAction != null
-    return remember(present) {
+    return remember(present, runDefaultAction) {
         if (!present) {
             null
         } else {
             object : KeyboardActionHandler {
                 override fun onKeyboardAction(performDefaultAction: () -> Unit) {
-                    // Callback AND default action: suppressing the default
-                    // silently broke focus-advance (IME Next between
-                    // fields) whenever a callback was supplied.
                     current?.invoke()
-                    performDefaultAction()
+                    if (runDefaultAction) performDefaultAction()
                 }
             }
         }
@@ -209,50 +243,449 @@ internal fun rememberKeyboardActionHandler(
 }
 
 /**
- * Keeps digits and at most one decimal separator (normalised to `.`).
- * Note: `byValue` invokes the transform as (original, proposed) —
- * verified against the foundation bytecode; filtering the first
- * argument would sanitise the pre-edit text instead of the edit.
+ * Value-based Material fields use [KeyboardActions], whose non-null callbacks
+ * replace Foundation's defaults. Invoke the wrapper callback and then the
+ * default for the ACTUAL action (not merely the configured ImeAction), matching
+ * the state-based handler above for Done, Next, Previous, Go, Search and Send.
  */
-internal val DecimalInputTransformation: InputTransformation =
-    InputTransformation.byValue { original, proposed ->
-        // ASCII digits only: Char.isDigit() admits non-ASCII Nd digits
-        // (Arabic-Indic, fullwidth…) which downstream toDoubleOrNull
-        // rejects — retaining them corrupts the value silently.
-        // Separator rule (see decimalIndex below): typing keeps the
-        // first separator ("123.4" + ".5" stays "123.45"); a paste with
-        // BOTH separator kinds treats the last as decimal and earlier
-        // ones as thousands grouping ("1,234.56" -> "1234.56", previously
-        // corrupted to "1.23456").
-        // Both separator kinds present -> the LAST one is decimal
-        // (thousands-grouped paste, US or EU). A single kind -> the first
-        // one is decimal (typing; second separator is dropped).
-        val hasDot = '.' in proposed
-        val hasComma = ',' in proposed
-        val decimalIndex = if (hasDot && hasComma) {
-            maxOf(proposed.lastIndexOf('.'), proposed.lastIndexOf(','))
-        } else {
-            val firstDot = proposed.indexOf('.')
-            val firstComma = proposed.indexOf(',')
-            when {
-                firstDot < 0 -> firstComma
-                firstComma < 0 -> firstDot
-                else -> minOf(firstDot, firstComma)
+internal fun outlinedKeyboardActions(onImeAction: (() -> Unit)?): KeyboardActions {
+    val callback = onImeAction ?: return KeyboardActions.Default
+    return KeyboardActions(
+        onDone = {
+            callback()
+            defaultKeyboardAction(UiImeAction.Done)
+        },
+        onGo = {
+            callback()
+            defaultKeyboardAction(UiImeAction.Go)
+        },
+        onNext = {
+            callback()
+            defaultKeyboardAction(UiImeAction.Next)
+        },
+        onPrevious = {
+            callback()
+            defaultKeyboardAction(UiImeAction.Previous)
+        },
+        onSearch = {
+            callback()
+            defaultKeyboardAction(UiImeAction.Search)
+        },
+        onSend = {
+            callback()
+            defaultKeyboardAction(UiImeAction.Send)
+        },
+    )
+}
+
+/**
+ * True when [text] looks like a grouped paste with [decimalChar] as its
+ * decimal separator, e.g. "1,234.56" (decimalChar='.') or "1.234,56"
+ * (decimalChar=','): the other separator is followed by exactly three
+ * digits before the decimal, and anything after the decimal is digits
+ * (possibly none for a trailing decimal separator such as "1,234.").
+ * Surrounding whitespace is ignored; the sanitiser below removes it.
+ */
+private fun looksLikeGroupedPaste(text: String, decimalChar: Char): Boolean {
+    val candidate = text.trim()
+    val decimal = candidate.lastIndexOf(decimalChar)
+    if (decimal < 0) return false
+    val other = if (decimalChar == '.') ',' else '.'
+    val otherIndex = candidate.lastIndexOf(other, decimal - 1)
+    if (otherIndex <= 0 || candidate[otherIndex - 1] !in '0'..'9') return false
+    val afterDecimal = candidate.substring(decimal + 1)
+    if (!afterDecimal.all { it in '0'..'9' }) return false
+    val group = candidate.substring(otherIndex + 1, decimal)
+    return group.length == 3 && group.all { it in '0'..'9' }
+}
+
+private fun groupedDecimalSeparator(text: String): Char? = when {
+    looksLikeGroupedPaste(text, '.') -> '.'
+    looksLikeGroupedPaste(text, ',') -> ','
+    else -> null
+}
+
+private fun Char.isDecimalSeparator(): Boolean = this == '.' || this == ','
+
+private fun String.digitCountBefore(index: Int): Int {
+    val end = index.coerceIn(0, length)
+    var count = 0
+    for (i in 0 until end) {
+        if (this[i] in '0'..'9') count++
+    }
+    return count
+}
+
+private fun String.asciiDigitCount(): Int = count { it in '0'..'9' }
+
+/**
+ * Digit offset of the decimal point already present in [original], or null
+ * when it has no decimal separator. Grouped values use the last separator as
+ * decimal; plain typing input keeps the first separator (see the transform
+ * rules below).
+ */
+private fun originalDecimalDigitCount(original: String): Int? {
+    val hasDot = '.' in original
+    val hasComma = ',' in original
+    if (!hasDot && !hasComma) return null
+    val separatorFromEnd: Pair<Char, Boolean> = when {
+        hasDot && hasComma -> when (groupedDecimalSeparator(original)) {
+            '.' -> '.' to true
+            ',' -> ',' to true
+            else -> {
+                val decimal = if (original.lastIndexOf('.') > original.lastIndexOf(',')) '.' else ','
+                decimal to true
             }
         }
-        buildString(proposed.length) {
-            for ((index, char) in proposed.withIndex()) {
-                when {
-                    char in '0'..'9' -> append(char)
-                    index == decimalIndex -> append('.')
-                }
+        hasDot -> '.' to false
+        else -> ',' to false
+    }
+    val (separator, fromEnd) = separatorFromEnd
+    val index = if (fromEnd) original.lastIndexOf(separator) else original.indexOf(separator)
+    return if (index >= 0) original.digitCountBefore(index) else null
+}
+
+private fun firstSeparatorDigitCount(text: String): Int? {
+    val index = text.indexOfFirst { it.isDecimalSeparator() }
+    return if (index >= 0) text.digitCountBefore(index) else null
+}
+
+private fun groupedPasteDecimalDigitCount(text: String): Int? {
+    val separator = groupedDecimalSeparator(text) ?: return null
+    val index = if (separator == '.') text.lastIndexOf('.') else text.lastIndexOf(',')
+    return if (index >= 0) text.digitCountBefore(index) else null
+}
+
+private fun normalizedWithDecimalAt(text: String, decimalDigitCount: Int?): String {
+    val digits = buildString(text.length) {
+        for (char in text) {
+            if (char in '0'..'9') append(char)
+        }
+    }
+    if (decimalDigitCount == null) return digits
+    val split = decimalDigitCount.coerceIn(0, digits.length)
+    return buildString(digits.length + 1) {
+        append(digits, 0, split)
+        append('.')
+        append(digits, split, digits.length)
+    }
+}
+
+private fun normalizedWithDecimalIndex(text: String, decimalIndex: Int): String =
+    buildString(text.length) {
+        for ((index, char) in text.withIndex()) {
+            when {
+                char in '0'..'9' -> append(char)
+                index == decimalIndex -> append('.')
             }
         }
     }
 
+/**
+ * Normalizes [effective] to digits plus at most one decimal point. When the
+ * original grouped decimal separator was deleted (e.g. "1,234.56" ->
+ * "1,23456"), preserve the original decimal digit offset instead of
+ * reclassifying the remaining thousands separator as decimal.
+ */
+private fun normalizedDecimalText(
+    original: String,
+    effective: String,
+    preserveDecimalOffset: Boolean = false,
+): String {
+    // The edit itself removed/replaced the grouped decimal separator
+    // (proven from change metadata by the caller): keep the decimal point
+    // at the original digit offset instead of reclassifying whatever
+    // separator remains. Covers separator->digit replacement, where the
+    // digit count changed and the equal-count gate below cannot fire.
+    if (preserveDecimalOffset) {
+        val targetDigits = originalDecimalDigitCount(original)
+        if (targetDigits != null) return normalizedWithDecimalAt(effective, targetDigits)
+    }
+    val originalGrouped = groupedDecimalSeparator(original)
+    if (originalGrouped != null && groupedDecimalSeparator(effective) == null) {
+        val first = effective.indexOf(originalGrouped)
+        if (first < 0) {
+            val alternate = if (originalGrouped == '.') ',' else '.'
+            if (alternate in effective) {
+                val targetDigits = originalDecimalDigitCount(original)
+                // Structural proof this is an edit OF the grouped value (not
+                // a retype over it): the effective digits still begin with
+                // the original integer digits. Covers decimal-separator
+                // deletion (equal digit counts) AND replacement by a digit
+                // (count changed), where the thousands separator must not be
+                // reclassified as the decimal point. A select-all retype
+                // ("5,5" over "1,234.56") fails the prefix check and falls
+                // through to fresh-value typing semantics.
+                val integerDigits = original
+                    .filter { it in '0'..'9' }
+                    .take(targetDigits ?: 0)
+                if (targetDigits != null &&
+                    integerDigits.isNotEmpty() &&
+                    effective.filter { it in '0'..'9' }.startsWith(integerDigits)
+                ) {
+                    return normalizedWithDecimalAt(effective, targetDigits)
+                }
+            }
+        }
+    }
+    return normalizedWithDecimalIndex(effective, decimalSeparatorIndex(original, effective))
+}
+
+/**
+ * True only for a single insertion at a collapsed end-of-text selection.
+ * Foundation 1.13 exposes both the selection before the edit and the original
+ * and proposed change ranges. Unlike a string-prefix check, this distinguishes
+ * "1" + append ",234.56" from select-all replacement of "1" with "1,234.56"
+ * even though both produce the same proposed string.
+ */
+private fun TextFieldBuffer.isEndAppend(original: String, proposed: String): Boolean {
+    if (original.isEmpty() || proposed.length <= original.length ||
+        !originalSelection.collapsed || originalSelection.max != original.length ||
+        changes.changeCount != 1
+    ) {
+        return false
+    }
+    var isAppend = false
+    changes.forEachChange { range, originalRange ->
+        isAppend = originalRange.collapsed &&
+            originalRange.max == original.length &&
+            range.min == original.length &&
+            range.max == proposed.length
+    }
+    return isAppend
+}
+
+/**
+ * True when some change in this edit removed or replaced the grouped
+ * decimal separator of [original] without replacing the whole value
+ * (a select-all retype is a fresh value, not a separator edit). This is
+ * what distinguishes "1,234.56" + replace '.' with '9' (preserve the
+ * decimal offset) from typing a brand-new grouped value over it.
+ */
+private fun TextFieldBuffer.decimalSeparatorReplaced(original: String): Boolean {
+    val grouped = groupedDecimalSeparator(original) ?: return false
+    val separatorIndex = if (grouped == '.') {
+        original.lastIndexOf('.')
+    } else {
+        original.lastIndexOf(',')
+    }
+    if (separatorIndex < 0) return false
+    var replaced = false
+    changes.forEachChange { _, originalRange ->
+        if (!originalRange.collapsed &&
+            originalRange.min <= separatorIndex &&
+            separatorIndex < originalRange.max &&
+            (originalRange.max - originalRange.min) < original.length
+        ) {
+            replaced = true
+        }
+    }
+    return replaced
+}
+
+/**
+ * Minimal, non-overlapping text replacement using Foundation's public,
+ * selection-adjusting [TextFieldBuffer.replace]. Keeping the prefix/suffix
+ * ranges disjoint also handles repeated characters (for example "1..2" ->
+ * "1.2") without relying on another module's Kotlin-internal helpers.
+ */
+private fun TextFieldBuffer.replaceTextIfChanged(newText: String) {
+    val current = toString()
+    if (current == newText) return
+    val prefixLimit = minOf(current.length, newText.length)
+    var prefix = 0
+    while (prefix < prefixLimit && current[prefix] == newText[prefix]) prefix++
+
+    val suffixLimit = minOf(current.length - prefix, newText.length - prefix)
+    var suffix = 0
+    while (
+        suffix < suffixLimit &&
+        current[current.length - 1 - suffix] == newText[newText.length - 1 - suffix]
+    ) {
+        suffix++
+    }
+    replace(
+        prefix,
+        current.length - suffix,
+        newText.subSequence(prefix, newText.length - suffix),
+    )
+}
+
+/**
+ * Keeps digits and at most one decimal separator (normalised to `.`).
+ * A true end append keeps typing semantics; a replacement may recognise a
+ * complete US/EU grouped value. The decision uses Foundation's edit metadata,
+ * never just whether the proposed string starts with the original string.
+ */
+internal val DecimalInputTransformation: InputTransformation = object : InputTransformation {
+    override fun TextFieldBuffer.transformInput() {
+        val original = originalText.toString()
+        val proposedText = toString()
+        // ASCII digits only: Char.isDigit() admits non-ASCII Nd digits
+        // (Arabic-Indic, fullwidth…) which downstream toDoubleOrNull
+        // rejects — retaining them corrupts the value silently.
+        // Separator rule: typing keeps the first separator ("123.4" + ".5"
+        // stays "123.45"). A replacement with BOTH separator kinds treats the
+        // last as decimal when the earlier one forms a 3-digit thousands
+        // group ("1,234.56" -> "1234.56"). When the field already held a
+        // decimal point, typing the OTHER separator (e.g. "12.3" + ",")
+        // must not re-read the existing dot as grouping and morph the
+        // value into "123." — the stray opposite separator is dropped
+        // unless the entire proposed text is a grouped replacement.
+        // Selection-only commits (cursor placement, range selection) arrive
+        // with unchanged text. Normalizing here would strip grouping from a
+        // prefilled grouped value ("1,234.56" -> "1234.56") BEFORE the real
+        // edit, destroying the offset anchor the preservation rules below
+        // depend on. A no-op edit sanitizes nothing.
+        if (original == proposedText) return
+        val isAppend = isEndAppend(original, proposedText)
+        if (isAppend) {
+            // End appends preserve the decimal point already present in the
+            // field by digit offset. This handles externally prefilled grouped
+            // values ("1,234.56" + "7" -> "1234.567") and EU grouping without
+            // mistaking the thousands separator for the decimal point.
+            val inserted = if (proposedText.startsWith(original)) {
+                proposedText.substring(original.length)
+            } else {
+                ""
+            }
+            val existingDecimalDigits = originalDecimalDigitCount(original)
+            val decimalDigits = existingDecimalDigits ?: run {
+                val insertedGroupedDigits =
+                    if (original.none { it.isDecimalSeparator() }) {
+                        groupedPasteDecimalDigitCount(inserted)
+                    } else {
+                        null
+                    }
+                if (insertedGroupedDigits != null) {
+                    original.asciiDigitCount() + insertedGroupedDigits
+                } else {
+                    firstSeparatorDigitCount(proposedText)
+                }
+            }
+            replaceTextIfChanged(normalizedWithDecimalAt(proposedText, decimalDigits))
+            return
+        }
+        val groupedDecimalChar = groupedDecimalSeparator(proposedText)
+        val effective = when {
+            groupedDecimalChar != null -> proposedText
+
+            '.' in original && ',' !in original &&
+                '.' in proposedText && ',' in proposedText ->
+                proposedText.filterNot { it == ',' }
+
+            ',' in original && '.' !in original &&
+                ',' in proposedText && '.' in proposedText ->
+                proposedText.filterNot { it == '.' }
+
+            else -> proposedText
+        }
+        // Keep the edit minimal so Foundation adjusts the existing selection
+        // instead of unnecessarily resetting the cursor to the end. When the
+        // edit itself removed/replaced the grouped decimal separator, the
+        // original digit offset wins over separator reclassification.
+        replaceTextIfChanged(
+            normalizedDecimalText(original, effective, decimalSeparatorReplaced(original)),
+        )
+    }
+}
+
 /** Keeps ASCII digits only (whole-number fields). */
 internal val NumberInputTransformation: InputTransformation =
     InputTransformation.byValue { _, proposed -> proposed.filter { it in '0'..'9' } }
+
+private fun TextFieldInputType.typeTransformation(): InputTransformation? = when (this) {
+    TextFieldInputType.TEXT -> null
+    TextFieldInputType.INTEGER -> NumberInputTransformation
+    TextFieldInputType.FLOAT -> DecimalInputTransformation
+}
+
+private fun originalDecimalSeparator(text: String): Char? {
+    val hasDot = '.' in text
+    val hasComma = ',' in text
+    return when {
+        !hasDot && !hasComma -> null
+        hasDot && hasComma -> groupedDecimalSeparator(text)
+            ?: if (text.lastIndexOf('.') > text.lastIndexOf(',')) '.' else ','
+        hasDot -> '.'
+        else -> ','
+    }
+}
+
+/**
+ * Chooses which separator character in [effective] is the decimal point.
+ * - A recognized grouped value uses its decimal separator.
+ * - Otherwise preserve the original grouped decimal separator while it is
+ *   present. If it was replaced/removed and the alternate separator appears
+ *   more than once (grouping plus decimal), the last one is decimal.
+ * - Plain fields preserve their existing decimal separator, else fall back
+ *   to their first separator (typing semantics).
+ */
+private fun decimalSeparatorIndex(original: String, effective: String): Int {
+    val grouped = groupedDecimalSeparator(effective)
+    if (grouped != null) {
+        return if (grouped == '.') effective.lastIndexOf('.') else effective.lastIndexOf(',')
+    }
+    val originalGrouped = groupedDecimalSeparator(original)
+    if (originalGrouped != null) {
+        val first = effective.indexOf(originalGrouped)
+        if (first >= 0) {
+            val second = effective.indexOf(originalGrouped, first + 1)
+            if (second < 0) return first
+            // The original decimal character can occur more than once when
+            // the grouping separator was also changed to that character or
+            // an extra decimal was typed. Pick the occurrence closest to the
+            // original decimal digit offset (e.g. "1.234.56" from US
+            // "1,234.56" keeps the second dot as decimal).
+            val targetDigits = originalDecimalDigitCount(original)
+            if (targetDigits != null) {
+                var bestIndex = first
+                var bestDistance = Int.MAX_VALUE
+                var searchFrom = 0
+                while (true) {
+                    val index = effective.indexOf(originalGrouped, searchFrom)
+                    if (index < 0) break
+                    val distance = abs(effective.digitCountBefore(index) - targetDigits)
+                    if (distance < bestDistance) {
+                        bestDistance = distance
+                        bestIndex = index
+                    }
+                    searchFrom = index + 1
+                }
+                return bestIndex
+            }
+            return first
+        }
+        val alternate = if (originalGrouped == '.') ',' else '.'
+        if (alternate in effective) return effective.lastIndexOf(alternate)
+    }
+    val originalDecimal = originalDecimalSeparator(original)
+    if (originalDecimal != null && originalDecimal in effective) {
+        return effective.indexOf(originalDecimal)
+    }
+    return effective.indexOfFirst { it == '.' || it == ',' }
+}
+
+private fun TextFieldInputType.sanitizeProposed(original: String, proposed: String): String =
+    when (this) {
+        TextFieldInputType.TEXT -> proposed
+        TextFieldInputType.INTEGER -> proposed.filter { it in '0'..'9' }
+        TextFieldInputType.FLOAT -> {
+            val cleaned = proposed.filter { it in '0'..'9' || it == '.' || it == ',' }
+            // Typing semantics ONLY (pass-63 decision): the value-based API
+            // exposes no selection/change metadata, so append-vs-replacement
+            // cannot be distinguished — a prefix heuristic guesses wrong in
+            // both directions (1000x errors). The contract here is plain
+            // typed-float entry: the FIRST separator is the decimal point
+            // and any later separators are dropped. Grouped paste/replace
+            // correctness needs DecimalField, whose state-based transform
+            // has the metadata this path lacks.
+            val firstSeparator = cleaned.indexOfFirst { it.isDecimalSeparator() }
+            if (firstSeparator < 0) cleaned else {
+                normalizedWithDecimalAt(cleaned, cleaned.digitCountBefore(firstSeparator))
+            }
+        }
+    }
 
 /**
  * Rejects edits that would exceed [maxLength] (previous text wins).
@@ -350,6 +783,21 @@ private fun FieldSupportingLine(text: String, isError: Boolean, isSuccess: Boole
         },
         modifier = Modifier.padding(top = Theme.spacing.xs),
     )
+}
+
+/**
+ * Associates custom field chrome with the ACTUAL input semantics. A visible
+ * label is the accessible name and a placeholder is the editable hint; neither
+ * overwrites EditableText/Text, so the current value remains the value.
+ * Merging is already Foundation's BasicTextField behaviour and ensures these
+ * properties share its input node rather than forming an unlabeled wrapper.
+ */
+internal fun Modifier.fieldInputSemantics(label: String?, placeholder: String?): Modifier {
+    if (label.isNullOrBlank() && placeholder.isNullOrBlank()) return this
+    return semantics(mergeDescendants = true) {
+        if (!label.isNullOrBlank()) contentDescription = label
+        if (!placeholder.isNullOrBlank()) hintText = placeholder
+    }
 }
 
 /**
@@ -454,18 +902,18 @@ fun TextField(
     forceFocusedStyle: Boolean = false,
     // Date/time-pair fields sit tighter to their leading glyph.
     compactHorizontalPadding: Boolean = false,
+    // Input domain enforced by the field; defaults to arbitrary text.
+    inputType: TextFieldInputType = TextFieldInputType.TEXT,
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val active = isFocused || forceFocusedStyle
     val textFieldState = rememberSyncedTextFieldState(value, onValueChange)
     val keyboardActionHandler = rememberKeyboardActionHandler(onImeAction)
-    val effectiveTransformation = remember(inputTransformation, maxLength) {
+    val effectiveKeyboardType = resolveKeyboardType(inputType, keyboardType)
+    val effectiveTransformation = remember(inputTransformation, inputType, maxLength) {
         val lengthGuard = maxLength?.let(::rejectBeyondLength)
-        when {
-            inputTransformation == null -> lengthGuard
-            lengthGuard == null -> inputTransformation
-            else -> inputTransformation.then(lengthGuard)
-        }
+        listOfNotNull(inputTransformation, inputType.typeTransformation(), lengthGuard)
+            .reduceOrNull { acc, next -> acc.then(next) }
     }
     val colors = Theme.colors
     val status = Theme.statusColors
@@ -477,6 +925,9 @@ fun TextField(
         fontFeatureSettings = if (tabularNums) "tnum" else null,
     )
     val placeholderColor = status.ink3
+    val trailingActionDescription = trailingIconContentDescription
+        ?.takeIf { it.isNotBlank() }
+        ?: stringResource(com.template.uikit.R.string.uikit_text_field_action)
 
     val spacing = Theme.spacing
     val startPadding = when {
@@ -558,6 +1009,7 @@ fun TextField(
                     val fieldModifier = Modifier
                         .fillMaxWidth()
                         .onFocusChanged { isFocused = it.isFocused }
+                        .fieldInputSemantics(label, placeholder)
                     val lineLimits = if (singleLine) {
                         TextFieldLineLimits.SingleLine
                     } else {
@@ -582,7 +1034,7 @@ fun TextField(
                             inputTransformation = effectiveTransformation,
                             textStyle = textStyle,
                             keyboardOptions = KeyboardOptions(
-                                keyboardType = keyboardType.toMaterial(),
+                                keyboardType = effectiveKeyboardType.toMaterial(),
                                 imeAction = imeAction.toMaterial(),
                             ),
                             onKeyboardAction = keyboardActionHandler,
@@ -597,7 +1049,7 @@ fun TextField(
                             inputTransformation = effectiveTransformation,
                             textStyle = textStyle,
                             keyboardOptions = KeyboardOptions(
-                                keyboardType = keyboardType.toMaterial(),
+                                keyboardType = effectiveKeyboardType.toMaterial(),
                                 imeAction = imeAction.toMaterial(),
                             ),
                             onKeyboardAction = keyboardActionHandler,
@@ -665,7 +1117,7 @@ fun TextField(
                             IconButton(
                                 onClick = trailingIconOnClick,
                                 icon = trailingIcon,
-                                contentDescription = trailingIconContentDescription ?: stringResource(com.template.uikit.R.string.uikit_text_field_action),
+                                contentDescription = trailingActionDescription,
                                 // The affordance belongs to the field: a
                                 // disabled field's clear/visibility toggle
                                 // must not stay clickable.
@@ -674,7 +1126,11 @@ fun TextField(
                         } else {
                             Icon(
                                 icon = trailingIcon,
-                                contentDescription = trailingIconContentDescription,
+                                contentDescription = if (trailingIconContentDescription == null) {
+                                    null
+                                } else {
+                                    trailingActionDescription
+                                },
                                 tint = IconTint.ON_SURFACE_VARIANT,
                                 modifier = Modifier.size(spacing.iconSm),
                             )
@@ -709,6 +1165,10 @@ fun DecimalField(
     clearContentDescription: String? = null,
     imeAction: ImeAction = ImeAction.NEXT,
     onImeAction: (() -> Unit)? = null,
+    // Length cap forwarded to TextField (rejecting transformation): without
+    // it a multi-MB paste runs the decimal transform over the whole string
+    // on the main thread and lands in caller state uncapped.
+    maxLength: Int? = null,
 ) {
     TextField(
         value = value,
@@ -721,6 +1181,7 @@ fun DecimalField(
         isSuccess = isSuccess,
         enabled = enabled,
         readOnly = readOnly,
+        maxLength = maxLength,
         leadingIcon = leadingIcon,
         trailingIcon = trailingIcon,
         showClearButton = showClearButton,
@@ -731,7 +1192,7 @@ fun DecimalField(
         tabularNums = true,
         // Paste/hardware-keyboard input is sanitised here, not just the
         // soft keyboard: digits + one normalised decimal separator.
-        inputTransformation = DecimalInputTransformation,
+        inputType = TextFieldInputType.FLOAT,
     )
 }
 
@@ -754,6 +1215,8 @@ fun NumberField(
     clearContentDescription: String? = null,
     imeAction: ImeAction = ImeAction.NEXT,
     onImeAction: (() -> Unit)? = null,
+    // Length cap forwarded to TextField (see DecimalField).
+    maxLength: Int? = null,
 ) {
     TextField(
         value = value,
@@ -766,6 +1229,7 @@ fun NumberField(
         isSuccess = isSuccess,
         enabled = enabled,
         readOnly = readOnly,
+        maxLength = maxLength,
         leadingIcon = leadingIcon,
         trailingIcon = trailingIcon,
         showClearButton = showClearButton,
@@ -774,7 +1238,7 @@ fun NumberField(
         imeAction = imeAction,
         onImeAction = onImeAction,
         tabularNums = true,
-        inputTransformation = NumberInputTransformation,
+        inputType = TextFieldInputType.INTEGER,
     )
 }
 
@@ -864,7 +1328,8 @@ fun TextAreaField(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onFocusChanged { isFocused = it.isFocused },
+                            .onFocusChanged { isFocused = it.isFocused }
+                            .fieldInputSemantics(label, placeholder),
                     )
                 }
                 if (clearVisible) {
@@ -937,18 +1402,29 @@ fun OutlinedTextField(
     keyboardType: KeyboardType = KeyboardType.TEXT,
     imeAction: ImeAction = ImeAction.UNSPECIFIED,
     onImeAction: (() -> Unit)? = null,
+    inputType: TextFieldInputType = TextFieldInputType.TEXT,
 ) {
     val colors = Theme.colors
     val status = Theme.statusColors
+    val trailingActionDescription = trailingIconContentDescription
+        ?.takeIf { it.isNotBlank() }
+        ?: stringResource(com.template.uikit.R.string.uikit_text_field_action)
     val outlinedClearVisible = showClearButton && enabled && !readOnly &&
         value.isNotEmpty()
+    val effectiveKeyboardType = resolveKeyboardType(inputType, keyboardType)
+    val currentValue by rememberUpdatedState(value)
+    val effectiveOnValueChange: (String) -> Unit = if (inputType == TextFieldInputType.TEXT) {
+        onValueChange
+    } else {
+        { proposed -> onValueChange(inputType.sanitizeProposed(currentValue, proposed)) }
+    }
     // Material validates 1 <= minLines <= maxLines internally and throws
     // in composition otherwise: clamp caller counts like [TextField] does.
     val safeMinLines = minLines.coerceIn(1, MAX_FIELD_MIN_LINES)
     val safeMaxLines = maxLines.coerceAtLeast(safeMinLines)
     MaterialOutlinedTextField(
         value = value,
-        onValueChange = onValueChange,
+        onValueChange = effectiveOnValueChange,
         modifier = modifier,
         enabled = enabled,
         readOnly = readOnly,
@@ -994,13 +1470,20 @@ fun OutlinedTextField(
                         IconButton(
                             onClick = trailingIconOnClick,
                             icon = glyph,
-                            contentDescription = trailingIconContentDescription ?: stringResource(com.template.uikit.R.string.uikit_text_field_action),
+                            contentDescription = trailingActionDescription,
                             // Same rule as [TextField]: the trailing affordance
                             // belongs to the field and dies with it.
                             enabled = enabled,
                         )
                     } else {
-                        Icon(icon = glyph, contentDescription = trailingIconContentDescription)
+                        Icon(
+                            icon = glyph,
+                            contentDescription = if (trailingIconContentDescription == null) {
+                                null
+                            } else {
+                                trailingActionDescription
+                            },
+                        )
                     }
                 }
             }
@@ -1008,14 +1491,10 @@ fun OutlinedTextField(
         supportingText = supportingText?.let { text -> { Text(text = text, role = null) } },
         isError = isError,
         keyboardOptions = KeyboardOptions(
-            keyboardType = keyboardType.toMaterial(),
+            keyboardType = effectiveKeyboardType.toMaterial(),
             imeAction = imeAction.toMaterial(),
         ),
-        keyboardActions = if (onImeAction != null) {
-            KeyboardActions(onAny = { onImeAction() })
-        } else {
-            KeyboardActions.Default
-        },
+        keyboardActions = outlinedKeyboardActions(onImeAction),
         singleLine = singleLine,
         maxLines = safeMaxLines,
         minLines = safeMinLines,

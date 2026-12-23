@@ -1,3 +1,4 @@
+import java.net.URI
 import java.util.Properties
 
 plugins {
@@ -12,7 +13,9 @@ plugins {
 // (TEMPLATE_KEYSTORE / TEMPLATE_KEYSTORE_PASSWORD / TEMPLATE_KEY_ALIAS /
 // TEMPLATE_KEY_PASSWORD) or a gitignored root key.properties. Without them
 // the release build stays unsigned (assembleRelease still succeeds; signing
-// is required only for distribution). NEVER commit the keystore/properties.
+// is required only for distribution). NEVER commit the keystore/properties,
+// and keep the keystore file OUTSIDE the repo tree (pass 63): a directory
+// zip/sync of the tree must not leak the release key.
 val keystoreProperties = Properties().apply {
     val f = rootProject.file("key.properties")
     if (f.exists()) f.inputStream().use { load(it) }
@@ -34,6 +37,48 @@ fun apiBaseUrl(): String {
     // RemoteConfig requires a trailing slash (Retrofit base-url contract).
     return if (trimmed.endsWith("/")) trimmed else "$trimmed/"
 }
+
+/** Fixed, non-sensitive reason a release base URL is unsafe/invalid, or null. */
+fun apiBaseUrlProblem(url: String): String? {
+    val lower = url.lowercase()
+    if (!lower.startsWith("https://") || lower.contains(".invalid")) {
+        return "a real https endpoint is required"
+    }
+    val uri = try {
+        URI(url)
+    } catch (_: Exception) {
+        return "malformed URL"
+    }
+    if (!uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrBlank()) {
+        return "a valid https host is required"
+    }
+    if (uri.port != -1 && (uri.port < 1 || uri.port > 65535)) {
+        return "the base URL port is out of range"
+    }
+    if (uri.rawAuthority?.endsWith(":") == true) {
+        return "the base URL port is invalid"
+    }
+    if (uri.rawUserInfo != null) return "userinfo is not allowed in the base URL"
+    if (uri.rawQuery != null || uri.rawFragment != null) {
+        return "query parameters and fragments are not allowed in a base URL"
+    }
+    if (uri.rawPath?.endsWith("/") != true) {
+        return "the base URL path must end with /"
+    }
+    return null
+}
+
+/**
+ * OkHttp certificate pins for :core:remote: comma-separated
+ * `hostname=sha256/<base64>` entries from TEMPLATE_CERT_PINS (env wins) or
+ * the `apiCertPins` Gradle property. Empty = system trust anchors only;
+ * gated release builds (TEMPLATE_REQUIRE_RELEASE_SIGNING=true, set by the
+ * tag pipeline) fail without pins — see verifyReleaseSigning.
+ */
+fun certificatePins(): String =
+    System.getenv("TEMPLATE_CERT_PINS")?.takeIf { it.isNotBlank() }
+        ?: project.findProperty("apiCertPins")?.toString()
+        ?: ""
 
 /** Quotes an arbitrary value as a Java string literal for BuildConfig. */
 fun buildConfigString(value: String): String = buildString {
@@ -77,6 +122,7 @@ android {
         versionName = System.getenv("TEMPLATE_VERSION_NAME") ?: "1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "API_BASE_URL", buildConfigString(apiBaseUrl()))
+        buildConfigField("String", "CERTIFICATE_PINS", buildConfigString(certificatePins()))
     }
 
     signingConfigs {
@@ -152,13 +198,25 @@ tasks.register("verifyReleaseSigning") {
             "Release signing is not configured: ${missingReleaseSigning.joinToString()}. " +
                 "Provide the TEMPLATE_* environment variables or a gitignored key.properties."
         }
-        // A release build must never ship against the offline placeholder:
-        // every remote call would fail at runtime on a non-resolving host.
-        val url = apiBaseUrl()
-        val urlLower = url.lowercase()
-        check(urlLower.startsWith("https://") && !urlLower.contains(".invalid")) {
-            "Release API URL is not a real https endpoint: $url. " +
+        // A release build must never ship against the offline placeholder or
+        // a URL Retrofit cannot use as a base. Do not echo the URL: it may
+        // contain credentials or signed query parameters.
+        val urlProblem = apiBaseUrlProblem(apiBaseUrl())
+        check(urlProblem == null) {
+            "Release API URL is invalid: $urlProblem. " +
                 "Set TEMPLATE_API_BASE_URL (or -PapiBaseUrl=...) for release builds."
+        }
+        if (certificatePins().isBlank()) {
+            // Gated (CI tag) releases must pin; local signed smoke builds
+            // warn loudly instead of failing (template convenience, pass 63).
+            check(System.getenv("TEMPLATE_REQUIRE_RELEASE_SIGNING") != "true") {
+                "Certificate pins are required for a gated release build: set " +
+                    "TEMPLATE_CERT_PINS to comma-separated hostname=sha256/<base64> entries."
+            }
+            println(
+                "verifyReleaseSigning: WARNING no certificate pins configured " +
+                    "(TEMPLATE_CERT_PINS); HTTPS relies on system trust anchors only.",
+            )
         }
     }
 }
@@ -166,8 +224,12 @@ tasks.register("verifyReleaseSigning") {
 // When release credentials are configured (CI tag jobs, local key.properties),
 // assembleRelease must pass the gate above — a signed build against the
 // placeholder URL can never slip through. Credential-less local smoke builds
-// stay unsigned and ungated (CI's verify job covers the pipeline path).
-if (signingValue("storeFile", "TEMPLATE_KEYSTORE") != null) {
+// stay unsigned and ungated. TEMPLATE_REQUIRE_RELEASE_SIGNING=true (set by
+// the CI tag pipeline) gates even when no storeFile is configured, so a tag
+// build with missing secrets fails here instead of shipping unsigned.
+if (signingValue("storeFile", "TEMPLATE_KEYSTORE") != null ||
+    System.getenv("TEMPLATE_REQUIRE_RELEASE_SIGNING") == "true"
+) {
     // assembleRelease AND bundleRelease (the AAB Play requires):
     // gating only the APK would leave the store artifact ungated.
     tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }
@@ -236,6 +298,7 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.test.uiautomator)
     androidTestImplementation(libs.kotlinx.coroutines.test)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }

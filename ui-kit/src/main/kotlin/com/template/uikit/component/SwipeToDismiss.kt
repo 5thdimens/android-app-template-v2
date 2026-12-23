@@ -26,6 +26,12 @@ import kotlinx.coroutines.launch
 
 enum class SwipeDirection { START_TO_END, END_TO_START }
 
+private fun SwipeToDismissBoxValue.toSwipeDirection(): SwipeDirection? = when (this) {
+    SwipeToDismissBoxValue.Settled -> null
+    SwipeToDismissBoxValue.StartToEnd -> SwipeDirection.START_TO_END
+    SwipeToDismissBoxValue.EndToStart -> SwipeDirection.END_TO_START
+}
+
 /**
  * Ui-kit-owned swipe-to-dismiss state (wraps Material's state) so callers
  * can reset a row whose dismissal they vetoed/failed, without importing
@@ -107,26 +113,41 @@ fun SwipeToDismissBox(
     val internalState = rememberSwipeToDismissState(confirmOnDismiss)
     val effective = state ?: internalState
     val materialState = effective.delegate
-    // Fresh callback per composition: the effect below keys only on the
-    // dismiss value, so capturing `onDismissed` directly could fire a
-    // stale (previous item's) lambda after the row is rebound.
+    // Fresh callback and gates per composition: capturing any of these
+    // directly could fire a stale (previous item's) lambda or use stale
+    // permissions after rebound. The effect reads these latest states when
+    // it runs, rather than retaining gesture-time values.
     val currentOnDismissed by rememberUpdatedState(onDismissed)
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentEnabledDirections by rememberUpdatedState(enabledDirections)
+    // A closed gate is also a composition key. If it closes after the
+    // threshold but before the effect, the pending Settled -> dismissed
+    // transition is consumed immediately; a subsequent re-open starts with
+    // the already-dismissed value and cannot release that stale callback.
+    // Allowed -> allowed direction changes do not reset the transition.
+    val directionAtComposition = materialState.currentValue.toSwipeDirection()
+    val gateClosed = !enabled ||
+        (directionAtComposition != null && directionAtComposition !in enabledDirections)
     // Fire only on the Settled -> dismissed TRANSITION within this
     // composition lifetime: entering composition already-dismissed (a
     // saveable-state restore after rotation/process death) must not
     // re-fire onDismissed for a dismissal the previous incarnation
     // already reported.
-    var lastDismissValue by remember(materialState) {
+    var lastDismissValue by remember(materialState, gateClosed) {
         mutableStateOf(materialState.currentValue)
     }
-    LaunchedEffect(materialState.currentValue) {
+    LaunchedEffect(materialState.currentValue, gateClosed) {
         val current = materialState.currentValue
-        if (lastDismissValue == SwipeToDismissBoxValue.Settled &&
-            current != SwipeToDismissBoxValue.Settled
-        ) {
-            currentOnDismissed()
-        }
+        val direction = current.toSwipeDirection()
+        val shouldNotify = lastDismissValue == SwipeToDismissBoxValue.Settled &&
+            current != SwipeToDismissBoxValue.Settled &&
+            currentEnabled &&
+            direction != null &&
+            direction in currentEnabledDirections
+        // Consume the transition even when its latest gate is closed. The
+        // latest states, rather than gesture-time flags, decide notification.
         lastDismissValue = current
+        if (shouldNotify) currentOnDismissed()
     }
     MaterialSwipeToDismissBox(
         state = materialState,

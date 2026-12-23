@@ -1,7 +1,6 @@
 package com.template.core.camera
 
 import com.template.domain.camera.model.CameraConfig
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * CameraX-free owner of [AndroidCameraController]'s bind/capture
@@ -17,32 +16,34 @@ import java.util.concurrent.atomic.AtomicBoolean
  *     config — so a capture can never clobber a config request that
  *     arrived mid-capture (capture() used to overwrite desiredConfig,
  *     losing the deferred request).
- *  2. **Busy is CAS-acquired before any state is touched**
- *     ([beginCapture]); a second capture is rejected without disturbing
- *     the in-flight one.
- *  3. **Close vs bind publication is atomic.** [tryPublishBound] re-checks
- *     [closed] and runs the field/state publication under the same lock
- *     [markClosed] uses for its teardown, so a close() racing a completed
- *     platform bind can never resurrect Bound after closed: whichever side
- *     runs second sees the other's result.
+ *  2. **Busy is acquired before any state is touched** ([beginCapture]);
+ *     a second capture is rejected without disturbing the in-flight one.
+ *     Acquisition and the closed check are one critical section.
+ *  3. **Close vs mutation/publication is atomic.** Attachment, desired
+ *     config, bound slot, and state/field publication all use the same lock
+ *     as [markClosed]. Thus a close either clears a completed mutation or
+ *     refuses a later one; no check-then-act sequence can repopulate a
+ *     terminal controller.
  *  4. **Every state publication is close-aware.** [publishIfActive] is the
- *     general funnel for raw state writes (Bound/Capturing/Failed in the
- *     identity/flash bind paths and the capture/shoot/cancel/restore/failure
- *     paths): the write runs under the publication lock IFF not closed, so
- *     a close() racing any of them is never followed by a resurrected
- *     non-terminal state. [recordBound] likewise skips when closed.
+ *     general funnel for raw state writes. [tryRunIfActive] additionally
+ *     lets the controller make a short, non-suspending identity-checked
+ *     action (notably the final takePicture invocation) atomic against
+ *     attach and close.
  *
  * Lock ordering: the controller always acquires its bindMutex before
  * calling into this class (or holds no lock at all); this class never
  * calls back into the controller except through the [publish]/[teardown]
- * lambdas, which must not acquire the bindMutex or the executor lock.
+ * lambdas, which must not suspend or acquire the bindMutex or executor
+ * lock. The lambdas are short field/state changes, except for the
+ * asynchronous, non-blocking takePicture invocation documented at its call
+ * site. Java monitor entry is reentrant for the controller's clear helper.
  */
 internal class CameraBindArbiter {
     private val lock = Any()
     private var closed = false
     private var desired: CameraConfig = CameraConfig()
     private var bound: CameraConfig? = null
-    private val capturing = AtomicBoolean(false)
+    private var capturing = false
 
     fun isClosed(): Boolean = synchronized(lock) { closed }
 
@@ -52,23 +53,48 @@ internal class CameraBindArbiter {
 
     /**
      * updateConfig path: records the requested config in the desired slot.
-     * The ONLY desired-slot writer; the capture path never calls this.
+     * Returns false when close already won, in which case nothing is
+     * written. The ONLY desired-slot writer; the capture path never calls
+     * this.
      */
-    fun requestConfig(config: CameraConfig) {
-        synchronized(lock) { desired = config }
+    fun requestConfig(config: CameraConfig): Boolean = requestConfigAnd(config) {}
+
+    /**
+     * Variant used by updateConfig to record the desired slot and snapshot
+     * the current attachment in the same close/attach critical section.
+     * [action] must be non-suspending and must not acquire controller locks.
+     */
+    fun requestConfigAnd(config: CameraConfig, action: () -> Unit): Boolean = synchronized(lock) {
+        if (closed) return@synchronized false
+        desired = config
+        action()
+        true
     }
 
     /**
-     * Capture path: CAS-acquires the busy flag. Returns false when a
-     * capture is already in flight (the caller fails ERR_CAMERA_BUSY
-     * without touching state). Deliberately takes no config: the shoot
-     * config is one-shot and must not clobber the desired slot.
+     * Atomically publishes a new attachment generation if the controller is
+     * still active. The returned generation is null when close won; the
+     * lambda must only perform non-suspending field/generation mutations.
      */
-    fun beginCapture(): Boolean = capturing.compareAndSet(false, true)
+    fun tryPublishAttachment(publication: () -> Int): Int? = synchronized(lock) {
+        if (closed) return@synchronized null
+        publication()
+    }
+
+    /**
+     * Capture path: acquires the busy flag and checks closed in one critical
+     * section. Returns false when a capture is already in flight or close
+     * won; the caller distinguishes those cases with [isClosed].
+     */
+    fun beginCapture(): Boolean = synchronized(lock) {
+        if (closed || capturing) return@synchronized false
+        capturing = true
+        true
+    }
 
     /** Capture path: releases the busy flag (from `finally`). */
     fun endCapture() {
-        capturing.set(false)
+        synchronized(lock) { capturing = false }
     }
 
     /**
@@ -87,14 +113,43 @@ internal class CameraBindArbiter {
     }
 
     /**
+     * Runs a short identity-checked action atomically against attach/close.
+     * The action returns false when its own precondition no longer holds;
+     * false is also returned when closed. No suspension is permitted in the
+     * action. This is used for the final rotation + takePicture invocation,
+     * whose CameraX call is asynchronous and does not write on the caller
+     * thread.
+     */
+    fun tryRunIfActive(action: () -> Boolean): Boolean = synchronized(lock) {
+        if (closed) return@synchronized false
+        action()
+    }
+
+    /**
      * Records the config a bind / flash-only fast path applied. Close-aware:
-     * skips when closed so the bound slot can never be repopulated after
-     * [markClosed] cleared it. (Clearing with null is always safe.)
+     * skips a non-null publication when closed so the bound slot can never
+     * be repopulated after [markClosed] cleared it. Clearing with null is
+     * always safe.
      */
     fun recordBound(config: CameraConfig?) {
         synchronized(lock) {
-            if (closed) return@synchronized
-            bound = config
+            if (config == null) {
+                bound = null
+            } else if (!closed) {
+                bound = config
+            }
+        }
+    }
+
+    /**
+     * Clears the bound slot and runs field teardown under the same lock,
+     * including when closed. Unlike [recordBound], this is intended for
+     * teardown and therefore always performs the clear.
+     */
+    fun clearBound(teardown: () -> Unit) {
+        synchronized(lock) {
+            bound = null
+            teardown()
         }
     }
 
@@ -107,8 +162,21 @@ internal class CameraBindArbiter {
      * Bound on a dead controller. [publish] runs under the lock and must
      * not suspend or acquire the controller's bindMutex.
      */
-    fun tryPublishBound(config: CameraConfig, publish: () -> Unit): Boolean = synchronized(lock) {
-        if (closed) return@synchronized false
+    fun tryPublishBound(config: CameraConfig, publish: () -> Unit): Boolean =
+        tryPublishBoundIf(config, { true }, publish)
+
+    /**
+     * Variant of [tryPublishBound] with an identity precondition evaluated
+     * under the same lock. A stale platform bind therefore cannot publish
+     * after a newer attach even if the attach happened during the platform
+     * call.
+     */
+    fun tryPublishBoundIf(
+        config: CameraConfig,
+        condition: () -> Boolean,
+        publish: () -> Unit,
+    ): Boolean = synchronized(lock) {
+        if (closed || !condition()) return@synchronized false
         bound = config
         publish()
         true
@@ -117,8 +185,8 @@ internal class CameraBindArbiter {
     /**
      * close() path: marks the arbiter closed, clears the bound slot, and
      * runs [teardown] (the controller's field/state teardown) under the
-     * same lock [tryPublishBound] publishes under. Returns false when
-     * already closed (close() is idempotent — the teardown must not run
+     * same lock used by every publication/mutation above. Returns false
+     * when already closed (close() is idempotent — teardown must not run
      * twice). [teardown] runs under the lock and must not suspend or
      * acquire the controller's bindMutex.
      */

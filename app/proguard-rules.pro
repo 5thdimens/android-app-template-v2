@@ -25,17 +25,25 @@
 }
 
 # --- Enums are (de)serialized by name in places (MediaSource.valueOf) ---
+# Enum constant NAMES persist in DataStore (LensFacing/FlashMode/ThemeMode/
+# ThemeId decoded by name): keep the names explicitly (pass 63) — renaming
+# the fields would silently fall back to defaults instead of crashing.
+-keepnames enum *
 -keepclassmembers enum * {
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }
 
 # --- Room: databaseBuilder + generated _Impl classes are reflective ---
+# Members kept too (pass 63): generated DAO impls (MediaDao_Impl) are not
+# covered by the constructor-only shape and previously relied entirely on
+# Room's shipped consumer rules.
 -keep class **_Impl {
-    public <init>(androidx.room.RoomDatabase);
+    *;
 }
 -keep class **_Database_Impl {
     public <init>();
+    *;
 }
 -dontwarn androidx.room.paging.**
 

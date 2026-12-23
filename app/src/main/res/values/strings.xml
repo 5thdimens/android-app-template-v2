@@ -1,3 +1,50 @@
 <resources>
     <string name="app_name">Template</string>
+    <string name="network_banner_offline">You\'re offline. Changes stay on this device.</string>
+    <string name="network_banner_no_internet">Connected, but there\'s no internet access.</string>
+    <string name="network_banner_metered">Metered connection — uploads and sync may use data.</string>
+    <string name="network_action_settings">Settings</string>
+
+    <string name="diagnostics_title">Diagnostics</string>
+    <string name="diagnostics_back">Back</string>
+    <string name="diagnostics_connection_title">Connection</string>
+    <string name="diagnostics_connection_unknown">Checking connection…</string>
+    <string name="diagnostics_connection_online_wifi">Online · Wi-Fi</string>
+    <string name="diagnostics_connection_online_cellular">Online · Cellular</string>
+    <string name="diagnostics_connection_online_other">Online</string>
+    <string name="diagnostics_connection_metered">Online · Metered</string>
+    <string name="diagnostics_connection_offline">Offline</string>
+    <string name="diagnostics_connection_no_internet">Connected without internet</string>
+    <string name="diagnostics_connection_settings">Network settings</string>
+
+    <string name="diagnostics_remote_title">Remote file transfer</string>
+    <string name="diagnostics_remote_supporting">Demo check for the configured backend. Nothing is uploaded automatically.</string>
+    <string name="diagnostics_remote_no_photo">No photos yet. Take or pick a photo first.</string>
+    <string name="diagnostics_remote_latest_photo">Latest photo: %1$s · %2$s</string>
+    <string name="diagnostics_remote_upload">Upload latest photo</string>
+    <string name="diagnostics_remote_uploading">Uploading… %1$d%%</string>
+    <string name="diagnostics_remote_uploaded">Uploaded · ID %1$s</string>
+    <string name="diagnostics_remote_download">Download uploaded copy</string>
+    <string name="diagnostics_remote_downloading">Downloading… %1$d%%</string>
+    <string name="diagnostics_remote_downloaded">Downloaded %1$s · checksum verified</string>
+    <string name="diagnostics_remote_downloaded_no_hash">Downloaded %1$s</string>
+    <string name="diagnostics_remote_offline_hint">Connect to the internet to transfer files.</string>
+    <string name="diagnostics_remote_upload_success">Photo uploaded.</string>
+    <string name="diagnostics_remote_download_success">Downloaded copy verified and cleaned up.</string>
+    <string name="diagnostics_remote_error_offline">You\'re offline. Connect to the internet and try again.</string>
+    <string name="diagnostics_remote_error_transfer">Couldn\'t complete the transfer. Check your connection and server configuration.</string>
+    <string name="diagnostics_metered_title">Metered connection</string>
+    <string name="diagnostics_metered_message">Transfer the file using mobile data?</string>
+    <string name="diagnostics_continue">Continue</string>
+    <string name="diagnostics_cancel">Cancel</string>
+
+    <string name="diagnostics_logs_title">On-device logs</string>
+    <string name="diagnostics_logs_supporting">Recent PII-scrubbed events. Logs stay on this device.</string>
+    <string name="diagnostics_logs_empty">No recent log events.</string>
+    <string name="diagnostics_logs_copy">Copy logs</string>
+    <string name="diagnostics_logs_clear">Clear</string>
+    <string name="diagnostics_logs_copied">Diagnostics copied.</string>
+    <string name="diagnostics_logs_copy_failed">Couldn\'t copy diagnostics. Try again.</string>
+    <string name="diagnostics_logs_cleared">On-device log buffer cleared.</string>
+    <string name="diagnostics_log_line">%1$s  %2$s/%3$s\n%4$s%5$s</string>
 </resources>

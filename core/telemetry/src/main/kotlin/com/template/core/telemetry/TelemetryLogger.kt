@@ -46,15 +46,19 @@ class TelemetryLogger(
     }
 
     private fun dispatch(level: LogLevel, tag: String, message: String, throwable: Throwable?) {
+        // Tags reach Logcat and persisted LogEntry fields just like messages;
+        // scrub them at the same single dispatch boundary (and reuse the safe
+        // value for the automatic breadcrumb).
+        val scrubbedTag = PiiScrubber.scrub(tag)
         val entry = LogEntry(
             epochMillis = clock.now().toEpochMilli(),
             level = level,
-            tag = tag,
+            tag = scrubbedTag,
             message = PiiScrubber.scrub(message),
             throwableType = PiiScrubber.throwableType(throwable),
         )
         if (level == LogLevel.WARN || level == LogLevel.ERROR) {
-            breadcrumbs.add(entry.epochMillis, "$tag: ${entry.message}")
+            breadcrumbs.add(entry.epochMillis, "$scrubbedTag: ${entry.message}")
         }
         for (sink in sinks) {
             try {

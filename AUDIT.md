@@ -4365,3 +4365,570 @@ deferrals only: real backend + certificate pins, in-repo release
 keystore replacement, the three read-only fieldsync findings
 (pass 58), HEIC on API 26–27, ui-kit snapshot tests, and a
 quiet-host re-run of the FieldSync journey before release.
+## Sixty-second-pass audit — Dec 21, 2026 (full non-FieldSync module/component audit)
+
+Scope: fresh module-by-module and component-by-component review of all 17
+non-FieldSync modules, including every `:ui-kit` component family, current
+uncommitted work, build logic, manifests, DI, and tests. Independent read-only
+audit workers covered core, data/app/features, and all UI components; every
+reported candidate was verified against source/API behavior before fixing.
+`:feature:fieldsync` source, tests, and journeys were not changed or run.
+
+### Major fixes
+
+- **Privacy/security:** endpoint sanitization now follows OkHttp authority
+  parsing for extra-slash URLs and strips malformed authorities without
+  leaking userinfo/host; telemetry tags are scrubbed before every sink;
+  release URL validation rejects malformed hosts, userinfo, queries and
+  fragments without echoing secrets; file deletion/existence/identity checks
+  are failure-aware and symlink/retarget safe; crash-trap delegation survives
+  telemetry `Error`s.
+- **Files/data/auth:** resource ownership now covers outer `withContext`
+  cancellation for temp files, streams and promotions; blob promotion carries
+  an inclusive caller cap; token-cache uncertainty cannot be hidden by late
+  DataStore commits; repository insert/delete/prune rollback covers
+  post-commit exceptions and `Error`s without masking primary outcomes;
+  orphan/dangling-row destruction stops on existence or identity uncertainty.
+- **Concurrency/lifecycle:** camera capture identity is revalidated after
+  provider/file/main-dispatch suspension and caller deadlines are distinguished
+  from controller-owned timeouts; network seed generation cannot overwrite a
+  fresher registration callback; location deadline includes preflight;
+  permission state publication is linearizable with `close()`; media collector
+  replacement joins all predecessors and import restart is generation-safe;
+  Settings writes are serialized with latest-result error semantics.
+- **UI components:** decimal editing uses Foundation edit metadata for
+  replacement vs append (US/EU grouping, whitespace, selection and scale);
+  range/slider controlled values are deterministic; date/time round-trips and
+  displayed-month/hour-format handling fixed; late attachment results are
+  gated by current `enabled`; OTP focus/IME behavior and accessible names
+  fixed; search disable/rejection focus and inactive reporting fixed;
+  record-scoped expandable/zoom state, swipe callback gating, Coil request
+  preservation, indefinite-snackbar dismiss action, disabled ListItem,
+  rating labels, dialog blur restoration, expanded selected icons, and all
+  fixed theme roles covered.
+- **Build/tests:** multiline DAG dependency classification fixed and
+  positive/negative probes verified; stale README audit-count claim corrected;
+  vacuous clear-button and disabled-search tests strengthened.
+
+### Verification
+
+Fresh clean test tasks, XML-counted (FieldSync excluded):
+
+| Module | Tests | Module | Tests |
+| --- | ---: | --- | ---: |
+| `:app` | 17 | `:core:camera` | 36 |
+| `:core:clipboard` | 7 | `:core:files` | 49 |
+| `:core:foundation` | 11 | `:core:location` | 47 |
+| `:core:network` | 15 | `:core:notifications` | 24 |
+| `:core:permissions` | 14 | `:core:persistence` | 41 |
+| `:core:remote` | 66 | `:core:telemetry` | 47 |
+| `:data` | 88 | `:domain` | 79 |
+| `:feature:media` | 41 | `:feature:settings` | 16 |
+| `:ui-kit` | 312 | **Total** | **910** |
+
+All 910 tests passed with zero failures/errors/skips.
+
+- `verifyModuleDag`, `verifyUiKitOnly`, `verifyDesignTokens`: OK. DAG
+  multiline positive and forbidden-edge negative probes behaved correctly.
+- All 15 non-FieldSync Android `lintDebug` report tasks: OK. A grouped run
+  hit the documented 256 MiB metaspace cap; standalone/small-group runs with
+  a transient 512 MiB override passed without changing repository settings.
+- `:app:assembleDebug`: OK. Signed `:app:assembleRelease` (R8, shrinking,
+  lintVital, release URL/signing gate): OK. `app-release.apk` is 8,401,333
+  bytes, APK Signature Scheme v2 verified, `zipalign -c -P 16` OK.
+- API 36 `light_api36`, fresh headless boot: ui-kit dialog parity **7/7** and
+  real CameraX `MediaJourneyE2ETest` **1/1**, XML-counted; no ANR. Emulator
+  and daemons stopped afterwards.
+- API 37 `light_api37`: booted with `-gpu swangle_indirect`; after applying
+  `debug.sf.luma_sampling=0` and disabling SystemUI, QEMU RSS was ~4.7 GiB and
+  host MemAvailable was only ~2.26 GiB. Connected tests were deliberately not
+  started (OOM risk), and the emulator was shut down. API 36 device verification
+  remains the device gate for this pass.
+
+### Accepted limits / follow-ups
+
+- Non-suspending permission `close()` cannot recall a `SharedPreferences`
+  commit already in flight. State publication is linearizable; preference
+  writes are post-checked and best-effort compensated, with the residual
+  documented in code and race tests.
+- File-store compatibility is source-level. Legacy existence/identity
+  implementations must migrate to the new failure-aware contracts; custom-cap
+  blob promotion fails explicitly until implemented. An unresolvable outside
+  link intentionally preserves files and keeps the sweep retryable.
+- Foundation cannot distinguish a true end insertion produced by typing from
+  one produced by paste. Grouped-format recognition is therefore reserved for
+  replacement edits; true end insertions keep typing semantics to avoid
+  silent 1000x changes.
+- Real CameraX write interruption remains platform-limited; late-write cleanup
+  still uses executor cleanup/stale-temp sweep. API 37 connected tests were not
+  run because host memory was below the safe threshold.
+- One KSP incremental-snapshot failure was recovered once by cleaning
+  `:core:persistence`; no source change or repeated retry loop was needed.
+
+## Sixty-third-pass audit — Dec 22, 2026 (pass-62 review: P2/P3 fixes, gate hardening, signing)
+
+Fresh hunt (three independent read-only angles + personal verification)
+over the uncommitted pass-62 tree, then fixes. Maintainer decisions:
+(a) `OutlinedTextField(FLOAT)` = typing semantics only; (b) FieldSync
+excluded (demo — pass-58 findings stay logged); (c) signing strictness
+in CI only; (d) keystore relocated out of the tree. No P1 found.
+
+### Confirmed defects fixed (test-first)
+
+- **SearchBar stuck half-expanded** (`SearchBar.kt` sync effect):
+  re-enabling mid-collapse cancelled the collapse and the enabled branch
+  checked only `targetValue`; it now mirrors the disabled branch
+  (`currentlyExpanded || targetExpanded`). Note: the regression test
+  passes pre-fix under Robolectric's manual clock (targetValue retention
+  differs there) — the asymmetry fix is structural, the test guards it.
+- **Outlined FLOAT 1000× misclassification**: prefix heuristic replaced
+  with deterministic typing semantics (first separator = decimal, rest
+  dropped); grouped paste correctness is `DecimalField`'s contract
+  (documented at the sanitizer). Existing grouped-preservation tests
+  rewritten to the typing contract.
+- **Decimal separator replaced by a digit** reclassified the thousands
+  separator: preservation now keys on change metadata
+  (`decimalSeparatorReplaced`) OR structural integer-prefix proof.
+  Root cause found by instrumentation: selection-only commits
+  (original==proposed) normalized grouped prefills before the real edit,
+  destroying the offset anchor — no-op edits now return untouched.
+- **User-prefs lost-commit** (`UserPreferencesDataSource.editBounded`):
+  commit-then-throw bypassed late-commit verification (camera/token
+  stores already handled it) → Failure shown while the flow emitted the
+  new value. Now catch → verify → rethrow original only if unconfirmed.
+- **Sweep all-or-nothing wedge** (`MediaRepositoryImpl.runSweep`): one
+  unresolvable ref blocked ALL orphan deletion/dangling-row reconcile
+  for the process lifetime. Resolution is now per-ref/per-row: proven
+  work proceeds, uncertain refs are preserved + retried. Existing
+  outside-symlink test updated to the per-ref contract.
+- **Close-throws CE/Error masking** (import/upload/download): after a
+  completed primary result, a close() `Error`, or a spurious
+  `CancellationException` while the job is still active, no longer
+  discards the result; real cancellation still wins.
+- **Handoff cleanup on caller dispatcher** (`AppFileStore`): outer
+  discarded-Success cleanup now runs `NonCancellable + IO` instead of
+  synchronously on the caller (possibly Main) thread.
+- RangeSlider external sync no longer writes mid-drag (drag tracked via
+  value callbacks; resync at drag end); DateField reseeds an untouched
+  open picker on external value change; TimeField dial re-keys on
+  12/24h format change; `ColorField` carries label/placeholder input
+  semantics; expanding search bars keep clear visible-but-disabled like
+  `SearchField`; `DecimalField`/`NumberField` forward `maxLength`.
+
+### Gate hardening (`build.gradle.kts`, probes red→green)
+
+- `verifyModuleDag`: `/* */` block comments stripped; trailing-arg
+  literals accepted; ANY non-literal `project(...)` fails closed;
+  `files(`/`flatDir`/`mavenLocal` in module builds and
+  `includeBuild`/`dependencySubstitution`/non-literal `include()` in
+  settings are violations. Probes: trailing-arg literal passes,
+  variable dep fails with the new message.
+- `verifyUiKitOnly`: whole-file linear scanner (strings/comments
+  blanked; the regex blanker stack-overflowed and was replaced),
+  multiline qualified names caught, Java sources scanned,
+  `Class.forName` banned in app/feature UI sources. Probe: line-split
+  `androidx.compose` + `.material3` caught (a `//`-in-string line no
+  longer truncates the scan).
+- `verifyDesignTokens`: `0X`, spaced/paren dp forms, `Dp(` constructor,
+  bare `Palette` reference; preview latch fixed for `"{"` string
+  literals (string-blanked brace counting) and expression-body previews
+  (paren-balance exit). Probe: dp literal after a `"{"`-string preview
+  is flagged. Two legit `Dp(1f)` border widths in `Chip.kt` tokenized
+  to `Theme.spacing.hairline` instead of allowlisted.
+
+### Signing / release (decisions c+d)
+
+- Keystore moved to `~/.config/android-app-template-v2/` (outside the
+  tree; `key.properties` repointed) — corrects pass-5's claim.
+- `TEMPLATE_REQUIRE_RELEASE_SIGNING=true` (CI tag pipeline) gates
+  `assembleRelease`+`bundleRelease` even with no storeFile, and requires
+  certificate pins (`TEMPLATE_CERT_PINS` env / `-PapiCertPins`,
+  plumbed to `RemoteConfig`); local signed builds warn only. Tag CI now
+  bundles the AAB and uploads signed APK+AAB artifacts. ProGuard:
+  `-keepnames enum *` (DataStore enums decode by name) + Room `_Impl`
+  members kept.
+
+### Verification (XML-counted; metaspace override + `--no-daemon`
+per the pass-62 protocol; FieldSync untouched per decision b)
+
+- Gates: DAG/UI-kit/tokens OK (with the red probes above).
+- JVM: **975 tests, 0 failures/errors/skips** across all suites
+  (full `testDebugUnitTest :domain:test :core:foundation:test`).
+- Lint: `lintDebug` clean (abortOnError).
+- Signed `:app:assembleRelease` + `bundleRelease` succeed with the
+  relocated keystore (cert `b3ab4c42…` unchanged — same key): gate
+  correctly rejects the placeholder URL, warns on missing pins;
+  `apksigner` verified, `zipalign -c -P 16` OK.
+- Connected (API 36 `light_api36`, fresh boot): ui-kit dialog parity
+  **7/7**, `:app` MediaJourney **1/1**, XML-verified. Emulator stopped
+  afterwards. API 37 connected not run this pass (API 36 remains the
+  device gate, as pass 62).
+
+### Residuals (documented, not fixed)
+
+- Delete TOCTOU on canonical-parent replacement (suspect, needs a
+  racing same-UID writer; final-symlink retarget is safe).
+- SearchBar re-enable wedge not reproducible under Robolectric —
+  fixed structurally, needs a device repro to confirm the original
+  targetValue claim.
+- CI actions remain tag-pinned (`@v4`), not SHA-pinned.
+- FieldSync pass-58 findings + VM test gap (demo scope, decision b).
+
+## Sixty-fourth-pass audit — Dec 22, 2026 (ui-kit on-device edge sweep, light_api36 + API 37 spot)
+
+Scope: every ui-kit component family exercised on the light emulator
+for edge cases the Robolectric suites cannot prove (real windows,
+IME/focus, gestures, saveable restoration). Three new device suites
+(`ui-kit/src/androidTest`): `UiKitEdgeCasesDeviceTest` (inputs,
+selection, navigation, search), `UiKitEdgeCasesDisplayDeviceTest`
+(dialogs/sheet, display/media, states, swipe, snackbar) and
+`UiKitRecreateDeviceTest` (recreation) — 29 tests, plus the existing
+7-test dialog parity suite. **No production-code defects found**: every
+failure along the way traced to test harness mechanics, recorded here
+so the next pass does not re-derive them:
+
+- **Recreation is unobservable through AndroidComposeTestRule on
+  device**: the rule binds content only to its first activity instance;
+  after `scenario.recreate()` the new instance never re-registers a
+  hierarchy (diagnostic-probed: only launcher texts visible to
+  UiAutomator). The working pattern is a manual `ActivityScenario`
+  over a host activity that calls `setContent` in `onCreate` (the real
+  app shape; `RecreationHostActivity` + test manifest), driven by
+  compose semantics (which resolve across roots) — under it,
+  ExpandableText expanded state and an open TimePicker both survive
+  recreation on device.
+- **UiAutomator taps are unreliable against compose windows in this
+  harness** (foreground-package correct, bounds sane, taps and even
+  accessibility ACTION_CLICK did not toggle): interaction assertions
+  stay on compose semantics; UiAutomator is read/back-press only.
+- Stepper labels are `clearAndSetSemantics`-silenced by design and
+  published via the circle's `contentDescription` ("1. One") — a test
+  expecting label text nodes fails by design, not by defect.
+- ActivityScenarioRule launches need the activity declared in the
+  test manifest by fully-qualified name (relative names resolve
+  against the test package).
+
+Coverage highlights (all green): parent-rejected edits resync on
+device; 100k-char paste rejected whole by `maxLength`; TimeField format
+toggle while open preserves the time; DateField untouched-confirm after
+external change returns the NEW value (pass-63 fix verified on device);
+OTP absurd lengths clamp; TagInput duplicate/blank submits emit
+nothing; NumericStepper clamps out-of-range values and steps from the
+clamp; disabled nav/chip/search-clear contracts; RangeSlider drag
+converges under a snapping parent and external changes still apply
+after (pass-63 mid-drag guard device-verified); ConfirmDialog
+back-press/scrim disable flags on real windows; gesture-locked bottom
+sheet; DateRangePickerDialog opens (the pass-21 crash class stays
+fixed); NaN rating / absurd counts clamp; LoadingOverlay hides content
+from the a11y tree; disabled SwipeToDismissRow ignores real swipes;
+indefinite snackbar action surfaces ACTION_PERFORMED; supported/unsupported
+image models render placeholders without crashing.
+
+### Verification (XML-counted; metaspace override, sequential)
+
+- Connected API 36 (`light_api36`, fresh boot): parity 7/7 + edge
+  suites 29/29 = **36/36**.
+- Connected API 37 (`light_api37`, `swangle_indirect` + luma_sampling=0):
+  edge suites **29/29** spot rerun (parity not rerun; host RAM ~2.6 GiB
+  available with the emulator up).
+- JVM: `:ui-kit:testDebugUnitTest` **344/344**; `:ui-kit:lintDebug`
+  clean; all three gates OK. No main-source changes this pass.
+- Emulators confirmed stopped (0 qemu processes) at close.
+
+Residuals unchanged: pass-63 list (SearchBar device repro still open —
+the recreate harness now exists to attempt it under a manual scenario
+if wanted), FieldSync demo scope, action SHA-pinning.
+
+### Addendum — Dec 22, 2026 (exhaustive all-components device coverage)
+
+Follow-up to the maintainer's "test ALL ui-kit components e2e" request:
+three more suites (`UiKitAllComponentsDeviceTest`,
+`UiKitAllComponentsStateDeviceTest`, `UiKitRemainingDeviceTest` — 48
+tests) covering every remaining public surface on device: all Button
+variants + content overload, FABs, Icon/Circle/Back buttons, Card
+(clickable-label and Material paths), chips incl. InputChip
+trailing-button separation, Badge/BadgedBox, ListItem, Surface/Divider,
+NavigationRail, modal (+permanent) NavigationDrawer, AdaptiveNavigation
+compact branch, Scaffold/TopAppBar ×4/BottomAppBar + actions slot,
+plain and exposed DropdownMenu (incl. disable-while-open on device),
+AppearanceSection, SegmentedButtons (out-of-range and empty options),
+MultiChoiceSegmentedButtons, PermissionRationaleDialog, generic
+Dialog, Tooltip/RichTooltip long-press, Switch/Checkbox/TriStateCheckbox
+semantics sync, Slider external-value sync + inverted-range survival,
+standalone DatePicker/DatePickerDialog/TimePicker state clamps,
+Horizontal/VerticalPager swipes, expressive carousels, PullToRefresh on
+scrollable content, the full Progress family at NaN/out-of-range
+values, LoadingState/ErrorCard/ErrorBanner retry contracts,
+LocationStatusCard Available/Loading action freezing, MetricTile,
+AvatarStack overflow, SkeletonBox/ListItem, LoadMoreFooter state
+transitions, FormField/SectionHeader/MaxWidthContainer, ImageField/
+FileField launch taps (picker opens, back restores the host intact,
+no crash, no spurious launch error), expanding SearchBar query sync,
+and annotated/tabular Text.
+
+Internal-state-by-input results: every controlled component tracked
+its property on device — external changes landed after interactions
+(Switch, Slider), selections clamped instead of crashing (Tabs,
+NavigationRail, SegmentedButtons at index 99), disabled surfaces never
+fired callbacks (chips, FABs, cards, search clear, appearance,
+location actions while Loading), and degenerate inputs (empty
+segmented options, 100k-star RatingBar, inverted slider range, NaN
+progress) degraded instead of crashing. **No production-code defects
+found**; the three initial failures were test-side (dropdown anchor
+click target, LoadingState `fillMaxSize` pushing retry cards off-screen
+in the same Column, PTR against non-scrollable content — Material's
+nested-scroll contract, now documented in the test). No main-source
+changes this addendum.
+
+
+Verification (XML-counted): API 36 full `:ui-kit` connected **84/84**
+(7 parity + 29 pass-64 edge + 48 exhaustive); API 37 spot rerun of the
+new suites **50/50** (48 exhaustive + 2 recreate); `:ui-kit` JVM
+**344/344**; `:ui-kit:lintDebug` clean; all three gates OK. Emulators
+stopped (0 qemu) at close. Component-level device coverage is now
+exhaustive for the public catalog; app-level E2E journeys remain the
+`:app` suites' domain (pass 63).
+
+## Sixty-fifth-pass audit — Dec 22, 2026 (core E2E on light_api37 only)
+
+Scope: every core component/module E2E on the light API 37 emulator
+(API 36 not used this pass, per maintainer direction), scenario and
+edge coverage re-thought per port, UX-friendliness of the flows.
+Core logic suites migrated to Robolectric in pass 28 already run
+SDK 37 host-side; this pass adds the missing real-framework evidence
+and fixes what it exposed.
+
+### Found & fixed
+
+- **Sign-in CTA hidden under the IME (API 37, real defect)**:
+  `FieldSyncJourneyE2ETest` failed deterministically (3×) at its
+  "Sign in displayed" wait on API 37. Manual adb/UiAutomator drive
+  reproduced the mechanism: semantics text replacement focuses the
+  fields and raises the IME; the sign-in scroll container used
+  `safeDrawingPadding()` (excludes the IME inset) with no `imePadding`,
+  so the card's lower half sat under the keyboard and outside the
+  visible scroll region — the primary CTA was not displayed. Fixed in
+  `SignInScreen` with `.imePadding()` (viewport shrinks above the IME;
+  content scrolls within it) and the journey now dismisses the IME
+  before asserting display, like a user would. Journey green on
+  API 37 afterwards. (FieldSync is demo scope, but this is the shipped
+  entry screen's primary action, so the minimal prod fix was taken.)
+
+### New coverage
+
+- **DI graph smoke** (`:app` `AppModuleGraphTest`, Robolectric SDK 37):
+  resolves every `single` binding, every use case, and every
+  ViewModel factory (incl. parameterized) against the production graph
+  Robolectric starts from `TemplateApplication`. Several bindings
+  (clipboard, location, remote/token chain) had never been resolved by
+  any journey. Harness note recorded in-test: the application-owned
+  graph is reused; teardown stops Koin because GlobalContext survives
+  across Robolectric test methods in one sandbox.
+- **Manual API-37 drives** (adb + UiAutomator dumps, XML-equivalent
+  evidence in this entry): media permission journey deny→rationale→
+  system dialog→deny→"Try again" (askable after one denial)→deny again→
+  "Camera access turned off" permanent state→Open Settings lands in
+  `com.android.settings` (permanent-denial state machine verified
+  end-to-end on a real API 37 system dialog); corrupted DataStore
+  drive — garbage `user_prefs.preferences_pb` pushed into the sandbox,
+  cold launch renders SignIn on defaults, corruption handler replaced
+  the file (2000 B garbage → 0 B empty prefs, 0600), theme write after
+  recovery persists (`theme_mode=DARK` read back from the file across
+  force-stop).
+
+### Verification (XML-counted)
+
+- `:app` connected on API 37: MediaJourney + FieldSyncJourney **2/2**
+  (first run: FieldSyncJourney failed at the IME wait above; green
+  after the fix — pre-fix failures retained as the repro).
+- `:ui-kit` connected API 37 (pass 64): 50/50 spot. This pass adds no
+  ui-kit changes.
+- Host: `:app:testDebugUnitTest` (incl. new DI smoke 2/2) +
+  `:feature:fieldsync:testDebugUnitTest` + fieldsync lint clean;
+  gates OK. Full JVM count unchanged from pass 63 (975) plus the 2 DI
+  tests.
+- Emulator stopped (0 qemu) at close.
+
+### Residuals
+
+- Pre-API-30 location legacy path and pre-API-28 clipboard clear
+  fallback remain compile/shadow-only (no API 37 device can exercise
+  them); airplane-mode and location-master-switch toggles were not
+  re-driven this pass (pass-24 API-37 special runs stand).
+- NotificationHost device coverage is the existing `:app` Robolectric
+  suite (`NotificationHostTest` in src/test) plus journeys; a
+  dedicated on-window overflow/back-press device suite remains
+  available future work, as does the pass-63 SearchBar device repro.
+
+## Sixty-sixth-pass audit — Dec 22, 2026 (core ports wired to UI + full E2E on light_api37 only)
+
+Scope (maintainer chose option B): wire the previously unreferenced core
+ports into user-facing production/demo surfaces, then test every new and
+existing core-backed flow end to end. **Only `light_api37` (API 37) was
+booted**; API 36/33/30 were not used. Emulator/Gradle/Kotlin daemons,
+the local mock backend, and temporary test processes were stopped after
+each chunk to avoid host OOM.
+
+### What was wired
+
+- **Network (production shell + FieldSync):** `MainActivity` collects
+  `ObserveNetworkUseCase` and renders `NetworkStatusBanner` above NavDisplay
+  for offline / no-internet / metered states, with a Settings deep-link
+  action and status-bar inset consumption while visible. FieldSync's
+  Transmit Pending Queue (Surveys / Guidelines / Detail) re-reads
+  `observeNetwork.current()` at action time: offline shows a warning
+  snackbar and leaves records pending; metered asks confirmation before
+  syncing. Sync double-taps are guarded in all three ViewModels.
+- **Location (New Survey):** `NewSurveyViewModel` now injects generic
+  `CheckPermissionUseCase` / `RecordPermissionOutcomeUseCase` plus the
+  location use cases. The Timestamp & Location card embeds
+  `LocationStatusCard`: in-app rationale → system `RequestMultiplePermissions`
+  (FINE + COARSE) → recorded outcome → one-shot high-accuracy fix. States:
+  idle/NoFix, Loading, Available with accuracy, retryable denial, permanent
+  denial (app Settings deep link), provider-off (system location Settings
+  deep link), timeout/no-fix snackbar. `ON_RESUME` refreshes permission +
+  provider state, manual GPS text is never overwritten by a failure, and
+  successful fixes fill the editable `lat N/S, lon E/W` field. Added
+  friendlier denial copy and tests.
+- **Clipboard (Submission Detail):** the dead Share placeholder was
+  replaced with Copy details: plain-text survey summary (location, sector,
+  coordinates, UTC timestamp, canopy/soil/species/collector/notes) through
+  `ClipboardPort`, success/failure snackbar, no URIs/intents. `Icons.Copy`
+  added to :ui-kit's curated set.
+- **Remote upload/download + telemetry (debug-only Diagnostics):** added
+  `Settings → Open diagnostics` (callback passed only when
+  `BuildConfig.DEBUG`; route not registered in release). `DiagnosticsScreen`
+  shows live connection state + network settings, explicit “Upload latest
+  photo” (progress, metered confirm, offline guard, snackbar errors) then
+  “Download uploaded copy” (bounded by 25 MiB, SHA-256 summary, temp file
+  deleted after verification; cancellation cleanup under `NonCancellable`),
+  and the bounded PII-scrubbed in-memory log buffer with Copy logs / Clear.
+  Network/remote errors have dedicated friendly strings. `network_security_config`
+  now has `<debug-overrides>` trusting user CAs in debuggable builds only
+  (used by the local HTTPS test backend; release trust stays system-only).
+- **DI/domain/tests:** Koin binds the new permission use cases and
+  DiagnosticsViewModel; `NewSurveyFormTest` fakes updated. New host tests:
+  domain `PermissionUseCasesTest` (3), fieldsync `CoreWiringViewModelTest`
+  (6: offline/metered sync gates, copy summary/failure, location autofill/
+  failure/manual preservation, permission denial), app
+  `DiagnosticsViewModelTest` (4: offline block, metered cancel/confirm,
+  download cleanup, log copy/clear/empty guard), Settings diagnostics-row
+  test (1), media camera-unavailable mapping test (1).
+  `AppModuleGraphTest` resolves the new use cases/ViewModel.
+
+### Found & fixed
+
+- **Unavailable lens flip surfaced generic error**: on the front-camera-less
+  emulator, tapping Switch camera returned `ERR_CAMERA_UNAVAILABLE`, which
+  `userFacingKeyOrGeneric()` mapped to the generic “Something went wrong”
+  snackbar. Added dedicated `media_error_camera_unavailable` (“That camera
+  isn't available on this device.”) copy and host/device coverage; config
+  rollback to the working rear preview was already correct and is now
+  confirmed on-device.
+- Harness-only (no production defect): the location denial test needed API
+  37's typographic `Don’t allow` label; camera permission tests needed
+  Compose frame pumping (`waitForIdle`) around NotificationHost dialogs and
+  raw-center UiAutomator taps for Compose text nodes. Earlier failures in
+  both tests were test-side selectors/timing.
+
+### New device E2E suites (`app/src/androidTest`, API 37)
+
+- `CoreSurfacesE2ETest` (2): clipboard plain-text summary + success
+  snackbar + no URI/intent; real airplane-mode offline banner + blocked
+  sync + remaining pending + reconnect + metered prompt handling + synced
+  list. **2/2 passed.**
+- `LocationE2ETest` (1): fresh install → rationale → system dialog →
+  **deny twice** (retryable then permanent denial/Settings CTA) → Open
+  Settings lands in `com.android.settings` → grant + return → ON_RESUME
+  recovery → host `adb emu geo fix` fix autofills GPS field → provider off
+  shows Settings CTA → provider on recovers without losing text.
+  **1/1 passed** on API 37.
+- `DiagnosticsE2ETest` (2): scrubbed log line shown/copied/cleared with
+  no email/token leakage; real multipart upload of seeded private PNG to a
+  local HTTPS mock (557-byte request, 111-byte file) → returned download
+  URL fetched back (111 bytes) → checksum verified + temp cleanup.
+  Logs test **1/1** on default build; both **2/2** on the backend-configured
+  build (`-PapiBaseUrl=https://localhost:8443/api/`, `adb reverse`, disposable
+  emulator user CA via debug-overrides).
+- `CameraJourneyE2ETest` (1): fresh install → purpose screen → in-app
+  rationale confirm dialog → real system camera permission allow → flash
+  cycles Off/On/Auto/Off → Switch camera on rear-only emulator shows the
+  new specific unavailable copy and rolls back to a working preview →
+  real capture → detail → back to grid with exactly one thumbnail.
+  **1/1 passed** on API 37.
+- `CorePlatformDeviceTest` (5): real `ClipboardManager` through the
+  production port (Unicode/large/empty, URI-only and intent-only clips never
+  coerced); real `AppFileStore` on-device image import/metadata, exact vs
+  cap+1 temp writes, cap-aware promotion rejection/acceptance, path/traversal
+  confinement (reads fail typed, deletes refuse without touching files);
+  real rotating telemetry file sink (rotation at 2 files, PII/token/coord/path
+  scrubbing, throwable type only); real DataStore/camera/token persistence
+  round trips with files inside the sandbox; on-window NotificationHost
+  dialog FIFO, non-dismissible system Back, and snackbar action firing once
+  with FIFO handoff. **5/5 passed** on API 37.
+- Existing `FieldSyncJourneyE2ETest` (1/1) + `MediaJourneyE2ETest` (1/1)
+  remain green after the new UI/DI paths (journey now resets Koin FieldSync
+  state in `@Before`).
+
+### Harness notes recorded
+
+- API 37's location permission dialog deny label is `Don’t allow`
+  (typographic apostrophe), not `Don't allow`; the first expanded run
+  failed as a test-side selector bug, fixed by matching `Don.t allow` via
+  UiAutomator. (The earlier `By.res(pkg,id)` selector also did not match;
+  text regex is reliable.) No production defect.
+- Toggling airplane mode off can briefly make the emulator's validated
+  default transport the **metered cellular** network before Wi-Fi validates;
+  the sync test therefore handles the metered confirmation if it appears
+  (and the metered prompt path is covered deterministically in host tests).
+- Local HTTPS mock must do TLS handshakes per worker connection, not on the
+  accept loop (a raw/stalled TCP client otherwise blocks later app
+  connections and surfaces as a 10s SocketTimeoutException).
+- `LocationE2ETest` requires a fresh app install and a host GPS loop
+  (`adb emu geo fix -122.6784 45.5152`); documented in README.
+- The earlier combined lint invocation thrashed at 1 GiB heap / 256 MiB
+  metaspace; raising Gradle metaspace to 768 MiB completed lint in 1m24s.
+
+### Verification (XML-counted)
+
+- **Host JVM/Robolectric:** `testDebugUnitTest :domain:test :core:foundation:test`
+  **992/992 passed** (0 failures/errors/skips; includes the new host tests
+  and the camera-unavailable mapping test).
+- **`:app` connected, default build, light_api37:** 13 tests, exit 0 —
+  12 passed + 1 expected skip (remote Diagnostics test skips on the
+  placeholder backend): CameraJourney 1/1, CorePlatformDeviceTest 5/5,
+  CoreSurfaces 2/2, Diagnostics logs 1/1, FieldSyncJourney 1/1, Location
+  1/1, MediaJourney 1/1.
+- **`:app` connected, backend-configured build, light_api37:**
+  DiagnosticsE2ETest **2/2** (remote + logs).
+- **`:ui-kit` connected, light_api37:** **84/84** (full six suites incl.
+  dialog parity; first full API-37 run).
+- **`:feature:fieldsync` connected, light_api37:** **5/5** (legacy demo
+  suites, including updated NewSurveyFormTest constructor/fakes).
+- **Lint** (`:app`, `:feature:fieldsync`, `:feature:settings`,
+  `:feature:media`, `:ui-kit`): 0 errors (existing warnings only).
+  **Gates:** `verifyModuleDag`, `verifyUiKitOnly`, `verifyDesignTokens`
+  all OK; `assembleDebug` + `assembleDebugAndroidTest` OK.
+- **Cleanup:** emulator/qemu 0 processes, mock server stopped, no Gradle/
+  Kotlin daemons left running.
+
+### Residuals
+
+- Remote E2E uses a local HTTPS mock + debug-only user-CA override and
+  `adb reverse`; 401 single-flight refresh/replay, pin mismatch, redirect
+  rejection, error-code mapping and token persistence remain host
+  Robolectric coverage (they have no production UI trigger beyond this
+  explicit upload/download demo).
+- Diagnostics is intentionally debug-only; release builds keep scrubbed
+  file/in-memory telemetry without the viewer/remote demo.
+- Pre-API-30 location legacy path and pre-API-28 clipboard clear fallback
+  remain compile/shadow-only on API 37.
+- FieldSync session/surveys remain the documented in-memory MVP slice;
+  process death resets them (only media/settings/camera prefs/tokens
+  persist). Captive-portal/unvalidated `NO_INTERNET` is host-tested, not
+  reproducible via emulator radio toggles this pass.
+- Dedicated NotificationHost on-window overflow/back-press device suite
+  now covers FIFO dialogue/snackbar handoff, non-dismissible Back and
+  action-once; toast presentation and extreme queue-overflow stress remain
+  host/Robolectric coverage. Pass-63 SearchBar device repro remains future
+  work.

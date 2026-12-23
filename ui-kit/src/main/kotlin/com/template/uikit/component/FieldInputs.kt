@@ -51,7 +51,10 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hintText
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
@@ -293,17 +296,20 @@ fun ImageField(
     // also blocks the choose-file pill (and vice versa) until the result
     // or error callback releases it.
     val launchGuard = remember { LaunchInFlightGuard() }
+    val currentEnabled by rememberUpdatedState(enabled)
     val takePhotoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicturePreview(),
     ) { bitmap ->
+        // A picker can return after the form freezes. Always re-arm the
+        // shared guard, but never mutate the value while disabled.
         launchGuard.release()
-        if (bitmap != null) onImagePicked(bitmap)
+        if (currentEnabled && bitmap != null) onImagePicked(bitmap)
     }
     val choosePhotoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         launchGuard.release()
-        if (uri != null) onImagePicked(uri)
+        if (currentEnabled && uri != null) onImagePicked(uri)
     }
 
     DropzoneShell(modifier = modifier, enabled = enabled) {
@@ -437,11 +443,14 @@ fun FileField(
     val context = LocalContext.current
     val attached = !fileName.isNullOrBlank()
     val launchGuard = remember { LaunchInFlightGuard() }
+    val currentEnabled by rememberUpdatedState(enabled)
     val documentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
+        // Release even for a late/disabled result so re-enabling can launch
+        // again. In particular, do not persist a grant for an ignored Uri.
         launchGuard.release()
-        if (uri != null) {
+        if (currentEnabled && uri != null) {
             // Persist the read grant so the caller's stored reference
             // survives process death/reboot (best-effort: providers that
             // refuse persistable grants still deliver a session-scoped Uri).
@@ -553,12 +562,27 @@ fun OtpField(
             modifier = chain,
         ) {
             for (index in 0 until safeLength) {
+                val accessibleName = if (label.isNullOrBlank()) {
+                    stringResource(
+                        com.template.uikit.R.string.uikit_otp_box,
+                        index + 1,
+                        safeLength,
+                    )
+                } else {
+                    stringResource(
+                        com.template.uikit.R.string.uikit_otp_box_labeled,
+                        label,
+                        index + 1,
+                        safeLength,
+                    )
+                }
                 OtpBox(
                     digit = digits[index],
                     focused = focusedIndex == index,
                     isError = isError,
                     enabled = enabled,
                     isLast = index == safeLength - 1,
+                    accessibleName = accessibleName,
                     focusRequester = focusRequesters[index],
                     onFocusChange = { focused ->
                         focusedIndex = if (focused) index else if (focusedIndex == index) -1 else focusedIndex
@@ -594,7 +618,9 @@ fun OtpField(
                             next[index] = digit
                             emit(next)
                             val target = if (digit != null) index + 1 else index - 1
-                            if (digit != null && target in 0 until safeLength) {
+                            // Insertion advances and deletion retreats. At
+                            // either boundary the current box keeps focus.
+                            if (target in 0 until safeLength) {
                                 focusRequesters[target].requestFocus()
                             }
                         }
@@ -619,6 +645,7 @@ private fun OtpBox(
     isError: Boolean,
     enabled: Boolean,
     isLast: Boolean,
+    accessibleName: String,
     focusRequester: FocusRequester,
     onFocusChange: (Boolean) -> Unit,
     onDigit: (String) -> Unit,
@@ -728,11 +755,19 @@ private fun OtpBox(
                     keyboardType = KeyboardType.NUMBER.toMaterial(),
                     imeAction = if (isLast) ImeAction.DONE.toMaterial() else ImeAction.NEXT.toMaterial(),
                 ),
-                onKeyboardAction = rememberKeyboardActionHandler(onAdvance.takeIf { !isLast }),
+                onKeyboardAction = rememberKeyboardActionHandler(
+                    onImeAction = onAdvance.takeIf { !isLast },
+                    // onAdvance owns this navigation; running Next's default
+                    // action too would move a second box.
+                    runDefaultAction = false,
+                ),
                 cursorBrush = SolidColor(Theme.colors.primary),
                 lineLimits = TextFieldLineLimits.SingleLine,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = accessibleName
+                    }
                     .focusRequester(focusRequester)
                     .onFocusChanged { onFocusChange(it.isFocused) }
                     .onPreviewKeyEvent { event ->
@@ -829,6 +864,7 @@ fun ColorField(
                         lineLimits = TextFieldLineLimits.SingleLine,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .fieldInputSemantics(label = label, placeholder = placeholder)
                             .onFocusChanged { isFocused = it.isFocused },
                     )
                 }
@@ -856,9 +892,10 @@ fun ColorField(
 internal fun parseHexColor(raw: String): Color? {
     val hex = raw.trim().removePrefix("#")
     if (hex.length != 6 && hex.length != 3) return null
-    // toIntOrNull(16) accepts a leading '+'/'-' sign; reject anything that
-    // is not strictly a hex digit instead of silently rendering a color.
-    if (!hex.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) return null
+    // toIntOrNull(16) accepts signs and Unicode digits (fullwidth,
+    // Arabic-Indic, …). HEX is an ASCII format, so validate every char
+    // explicitly before either parsing path.
+    if (!hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
     val rgb = when (hex.length) {
         6 -> hex.toIntOrNull(16) ?: return null
         3 -> {
@@ -904,7 +941,7 @@ fun TagInput(
         if (candidate.isNotBlank() && candidate !in tags) {
             onTagsChange(tags + candidate)
         }
-        if (candidate.isNotBlank()) onTextChange("")
+        if (candidate.isNotBlank()) textFieldState.clearInternalText()
     }
     val submitAction = rememberUpdatedState(::submit)
     Column(modifier = modifier) {
@@ -964,11 +1001,17 @@ fun TagInput(
                             keyboardType = KeyboardType.TEXT.toMaterial(),
                             imeAction = ImeAction.DONE.toMaterial(),
                         ),
-                        onKeyboardAction = rememberKeyboardActionHandler { submitAction.value() },
+                        onKeyboardAction = rememberKeyboardActionHandler(
+                            onImeAction = { submitAction.value() },
+                        ),
                         cursorBrush = SolidColor(Theme.colors.primary),
                         lineLimits = TextFieldLineLimits.SingleLine,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .semantics(mergeDescendants = true) {
+                                if (!label.isNullOrBlank()) contentDescription = label
+                                if (!placeholder.isNullOrBlank()) hintText = placeholder
+                            }
                             .onFocusChanged { isFocused = it.isFocused },
                     )
                 }

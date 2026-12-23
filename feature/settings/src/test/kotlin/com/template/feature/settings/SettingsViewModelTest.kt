@@ -10,6 +10,7 @@ import com.template.domain.settings.usecase.ObserveUserPreferencesUseCase
 import com.template.domain.settings.usecase.SetOnboardingCompletedUseCase
 import com.template.domain.settings.usecase.SetThemeIdUseCase
 import com.template.domain.settings.usecase.SetThemeModeUseCase
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -144,6 +146,93 @@ class SettingsViewModelTest {
         vm.onThemeModeChange(ThemeMode.LIGHT)
         advanceUntilIdle()
         assertEquals(ThemeMode.LIGHT, port.recordedTheme)
+        assertEquals(ThemeMode.LIGHT, vm.state.value.themeMode)
+        assertFalse(vm.state.value.saveErrorPending)
+    }
+
+    @Test
+    fun rapidThemeChanges_areSerializedSoLatestTapWins() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val order = mutableListOf<ThemeMode>()
+        val prefsFlow = MutableStateFlow(UserPreferences())
+        val port = object : UserPreferencesPort {
+            override val preferences: Flow<UserPreferences> = prefsFlow
+
+            override suspend fun setThemeMode(mode: ThemeMode): AppResult<Unit> {
+                if (mode == ThemeMode.DARK) gate.await()
+                order += mode
+                prefsFlow.value = prefsFlow.value.copy(themeMode = mode)
+                return Result.Success(Unit)
+            }
+
+            override suspend fun setThemeId(themeId: ThemeId): AppResult<Unit> = Result.Success(Unit)
+
+            override suspend fun setOnboardingCompleted(completed: Boolean): AppResult<Unit> =
+                Result.Success(Unit)
+        }
+        val vm = SettingsViewModel(
+            observeUserPreferences = ObserveUserPreferencesUseCase(port),
+            setThemeMode = SetThemeModeUseCase(port),
+            setOnboardingCompleted = SetOnboardingCompletedUseCase(port),
+            setThemeId = SetThemeIdUseCase(port),
+        )
+        advanceUntilIdle()
+
+        vm.onThemeModeChange(ThemeMode.DARK)
+        vm.onThemeModeChange(ThemeMode.LIGHT)
+        runCurrent()
+        // The first write is still suspended; the second must wait behind it.
+        assertEquals(emptyList<ThemeMode>(), order)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(ThemeMode.DARK, ThemeMode.LIGHT), order)
+        assertEquals(ThemeMode.LIGHT, prefsFlow.value.themeMode)
+        assertEquals(ThemeMode.LIGHT, vm.state.value.themeMode)
+    }
+
+    @Test
+    fun rapidThemeChanges_newerSuccessClearsOlderUnconsumedFailure() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val prefsFlow = MutableStateFlow(UserPreferences())
+        val port = object : UserPreferencesPort {
+            override val preferences: Flow<UserPreferences> = prefsFlow
+
+            override suspend fun setThemeMode(mode: ThemeMode): AppResult<Unit> {
+                if (mode == ThemeMode.DARK) {
+                    gate.await()
+                    return Result.Failure(
+                        com.template.core.foundation.error.AppError.System(
+                            code = "ERR_X",
+                            message = "x",
+                            subsystem = com.template.core.foundation.error.AppError.Subsystem.PERSISTENCE,
+                        ),
+                    )
+                }
+                prefsFlow.value = prefsFlow.value.copy(themeMode = mode)
+                return Result.Success(Unit)
+            }
+
+            override suspend fun setThemeId(themeId: ThemeId): AppResult<Unit> = Result.Success(Unit)
+
+            override suspend fun setOnboardingCompleted(completed: Boolean): AppResult<Unit> =
+                Result.Success(Unit)
+        }
+        val vm = SettingsViewModel(
+            observeUserPreferences = ObserveUserPreferencesUseCase(port),
+            setThemeMode = SetThemeModeUseCase(port),
+            setOnboardingCompleted = SetOnboardingCompletedUseCase(port),
+            setThemeId = SetThemeIdUseCase(port),
+        )
+        advanceUntilIdle()
+
+        vm.onThemeModeChange(ThemeMode.DARK)
+        vm.onThemeModeChange(ThemeMode.LIGHT)
+        runCurrent()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(ThemeMode.LIGHT, prefsFlow.value.themeMode)
         assertEquals(ThemeMode.LIGHT, vm.state.value.themeMode)
         assertFalse(vm.state.value.saveErrorPending)
     }

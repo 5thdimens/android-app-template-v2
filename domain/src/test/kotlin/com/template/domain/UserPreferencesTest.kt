@@ -105,6 +105,35 @@ class UserPreferencesTest {
     }
 
     @Test
+    fun observe_synchronousGetterFailure_degradesThenReacquiresAndRecovers() = runTest {
+        val recovered = UserPreferences(themeMode = ThemeMode.DARK, onboardingCompleted = true)
+        var acquisitions = 0
+        val port = object : UserPreferencesPort {
+            override val preferences: Flow<UserPreferences>
+                get() {
+                    acquisitions++
+                    if (acquisitions == 1) throw IllegalStateException("getter died")
+                    return flow {
+                        emit(recovered)
+                        awaitCancellation()
+                    }
+                }
+
+            override suspend fun setThemeMode(mode: ThemeMode): AppResult<Unit> = Result.Success(Unit)
+            override suspend fun setThemeId(themeId: ThemeId): AppResult<Unit> = Result.Success(Unit)
+            override suspend fun setOnboardingCompleted(completed: Boolean): AppResult<Unit> =
+                Result.Success(Unit)
+        }
+
+        val seen = withTimeout(5_000) {
+            ObserveUserPreferencesUseCase(port)().take(2).toList()
+        }
+
+        assertEquals(listOf(UserPreferences(), recovered), seen)
+        assertTrue(acquisitions >= 2)
+    }
+
+    @Test
     fun observe_completingPort_resubscribesAndRecovers() = runTest {
         // Defense coverage for a contract-VIOLATING port: the real
         // persistence ports retry in place and never complete, but if a

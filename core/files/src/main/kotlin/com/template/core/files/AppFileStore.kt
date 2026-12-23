@@ -16,6 +16,7 @@ import com.template.domain.media.model.StoredFile
 import com.template.domain.media.port.FileStorePort
 import com.template.domain.remote.port.RemoteFilePort
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -25,10 +26,14 @@ import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -60,6 +65,20 @@ class AppFileStore(
 ) : FileStorePort {
 
     private val appContext = context.applicationContext
+
+    // Internal test hook for observing ownership of the stream returned by
+    // openReadStream. Production always uses the real FileInputStream opener.
+    internal var inputStreamOpener: (File) -> InputStream = ::FileInputStream
+
+    // Internal test seam run on the IO worker after delete's initial target
+    // validation and immediately before its confirmation re-resolution.
+    // Production leaves this null.
+    internal var beforeDeleteRecheck: (() -> Unit)? = null
+
+    // Internal test seam run on the IO worker after delete's final identity
+    // confirmation and immediately before unlinking the confined entry.
+    // Production leaves this null.
+    internal var beforeDeleteUnlink: (() -> Unit)? = null
 
     // Deferred to first use (always on the IO dispatcher): constructing this
     // singleton on the main thread (Koin resolution in Application.onCreate)
@@ -113,99 +132,100 @@ class AppFileStore(
         mimeType: String?,
         maxBytes: Long,
         destDir: () -> File,
-    ): AppResult<StoredFile> = withContext(dispatchers.io) {
+    ): AppResult<StoredFile> = withResourceHandoff<File, StoredFile>(
+        cleanup = { file -> file.delete() },
+    ) { handoff ->
         if (mimeType != null && !mimeType.trim().lowercase(Locale.ROOT).startsWith("image/")) {
-            return@withContext Result.Failure(unsupportedType())
+            return@withResourceHandoff Result.Failure(unsupportedType())
         }
         runCatchingAppErrorAsync(errorFactory = ::filesError) {
             val temp = File(tmpDir, "import_${UUID.randomUUID()}.tmp")
-            var promoted: File? = null
-            try {
-                var total = 0L
-                // A blocking read() does not observe coroutine cancellation:
-                // run the copy inside a cancellable continuation whose hook
-                // closes the source, unblocking a wedged read promptly; the
-                // loop also re-checks activity between reads. The close runs
-                // on its own daemon thread: it can block, and the cancelling
-                // thread must not wait for it.
-                suspendCancellableCoroutine<Unit> { continuation ->
-                    continuation.invokeOnCancellation {
-                        Thread { runCatching { input.close() } }
-                            .apply { isDaemon = true; name = "ImportStreamClose" }
-                            .start()
-                    }
-                    try {
-                        temp.outputStream().use { out ->
-                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                            var consecutiveZeroReads = 0
-                            while (true) {
-                                continuation.context.ensureActive()
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                if (read == 0) {
-                                    // A contract-violating stream returning 0
-                                    // forever would spin this IO worker until
-                                    // cancellation; a bounded run of transient
-                                    // zeros stays tolerated.
-                                    if (++consecutiveZeroReads > MAX_CONSECUTIVE_ZERO_READS) {
-                                        throw IOException("Stream returned 0 bytes repeatedly")
-                                    }
-                                    continue
-                                }
-                                consecutiveZeroReads = 0
-                                total += read
-                                if (total > maxBytes) {
-                                    throw TooLargeException(maxBytes)
-                                }
-                                out.write(buffer, 0, read)
-                            }
-                        }
-                        if (continuation.isActive) continuation.resume(Unit)
-                    } catch (t: Throwable) {
-                        if (continuation.isActive) continuation.resumeWithException(t)
-                    }
+            handoff.offer(temp)
+            var total = 0L
+            // A blocking read() does not observe coroutine cancellation:
+            // run the copy inside a cancellable continuation whose hook
+            // closes the source, unblocking a wedged read promptly; the
+            // loop also re-checks activity between reads. The close runs
+            // on its own daemon thread: it can block, and the cancelling
+            // thread must not wait for it.
+            suspendCancellableCoroutine<Unit> { continuation ->
+                continuation.invokeOnCancellation {
+                    Thread { runCatching { input.close() } }
+                        .apply { isDaemon = true; name = "ImportStreamClose" }
+                        .start()
                 }
-
-                // Blocking validation does not observe cancellation between
-                // steps: re-check before promoting and again after.
-                currentCoroutineContext().ensureActive()
-                val info = readImageInfo(temp) ?: throw NotAnImageException()
-                currentCoroutineContext().ensureActive()
-                promoted = promote(temp, info.mimeType, destDir())
-                // Cancelled during/after promotion: callers only know the
-                // temp ref, so the promoted destination must be removed here.
-                currentCoroutineContext().ensureActive()
-                val stored = StoredFile(
-                    ref = promoted.absolutePath,
-                    mimeType = info.mimeType,
-                    sizeBytes = promoted.length(),
-                    widthPx = info.widthPx,
-                    heightPx = info.heightPx,
-                )
-                // Final activity check immediately before returning the value.
-                currentCoroutineContext().ensureActive()
-                stored
-            } catch (t: Throwable) {
-                // Ownership is explicit: delete whichever file exists. A
-                // cancellation landing between the copy and validation must
-                // not leave the temp file behind until the stale sweep.
-                if (promoted != null) promoted.delete() else temp.delete()
-                throw t
+                try {
+                    temp.outputStream().use { out ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        var consecutiveZeroReads = 0
+                        while (true) {
+                            continuation.context.ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (read == 0) {
+                                // A contract-violating stream returning 0
+                                // forever would spin this IO worker until
+                                // cancellation; a bounded run of transient
+                                // zeros stays tolerated.
+                                if (++consecutiveZeroReads > MAX_CONSECUTIVE_ZERO_READS) {
+                                    throw IOException("Stream returned 0 bytes repeatedly")
+                                }
+                                continue
+                            }
+                            consecutiveZeroReads = 0
+                            total += read
+                            if (total > maxBytes) {
+                                throw TooLargeException(maxBytes)
+                            }
+                            out.write(buffer, 0, read)
+                        }
+                    }
+                    if (continuation.isActive) continuation.resume(Unit)
+                } catch (t: Throwable) {
+                    if (continuation.isActive) continuation.resumeWithException(t)
+                }
             }
+
+            // Blocking validation does not observe cancellation between
+            // steps: re-check before promoting and again after.
+            currentCoroutineContext().ensureActive()
+            val info = readImageInfo(temp) ?: throw NotAnImageException()
+            currentCoroutineContext().ensureActive()
+            // Track both names until the outer caller accepts the result:
+            // copy-promote can briefly have a source and destination, and
+            // withContext can still discard this Success on cancellation.
+            // The callback registers the destination immediately after the
+            // move, before timestamp/durability work can fail.
+            val promoted = promote(temp, info.mimeType, destDir(), onPromoted = handoff::offer)
+            currentCoroutineContext().ensureActive()
+            val stored = StoredFile(
+                ref = promoted.absolutePath,
+                mimeType = info.mimeType,
+                sizeBytes = promoted.length(),
+                widthPx = info.widthPx,
+                heightPx = info.heightPx,
+            )
+            // Final activity check immediately before returning the value.
+            currentCoroutineContext().ensureActive()
+            stored
         }
     }
 
     override suspend fun createTempFile(): AppResult<String> =
-        withContext(dispatchers.io) {
+        withResourceHandoff<File, String>(cleanup = { file -> file.delete() }) { handoff ->
             runCatchingAppErrorAsync(errorFactory = ::filesError) {
                 val temp = File(tmpDir, "capture_${UUID.randomUUID()}.tmp")
-                check(temp.createNewFile()) { "Cannot create temp capture file" }
+                val created = temp.createNewFile()
+                // Offer only a file this call actually created; a collision
+                // must not make cleanup delete somebody else's existing file.
+                if (created) handoff.offer(temp)
+                check(created) { "Cannot create temp capture file" }
                 temp.absolutePath
             }
         }
 
     override suspend fun promoteTempFile(tempRef: String, mimeType: String): AppResult<StoredFile> =
-        withContext(dispatchers.io) {
+        withResourceHandoff<File, StoredFile>(cleanup = { file -> file.delete() }) { handoff ->
             runCatchingAppErrorAsync(errorFactory = ::filesError) {
                 // Only refs inside the temp area may be promoted: resolving
                 // against the whole private root would let a stray ref move
@@ -223,43 +243,33 @@ class AppFileStore(
 
                 // Same rule as saveImageStream: never promote bytes that do
                 // not decode as an image — trusting the caller's mimeType
-                // would register a permanently broken library item. The
-                // temp file is left for the caller to delete on Failure.
+                // would register a permanently broken library item. Until a
+                // promoted file exists, the temp remains caller-owned and is
+                // deliberately not offered to the cleanup handoff.
                 val info = readImageInfo(temp) ?: throw NotAnImageException()
-                // Same cancel-after-promote protocol as saveImageStream: the
-                // caller (camera) only knows the temp ref, so a dest promoted
-                // into a discarded result must be removed here.
                 currentCoroutineContext().ensureActive()
-                val promoted = promote(temp, info.mimeType)
-                // Any failure after the move — cancellation at either
-                // activity check, or StoredFile validation rejecting the
-                // sniffed metadata — must remove the promoted file: the
-                // caller only knows the temp ref, and an unregistered
-                // img_* file would otherwise wait for the orphan grace
-                // sweep. (Mirrors promoteTempBlob's single-try protocol;
-                // the StoredFile construction previously sat outside the
-                // cleanup tries.)
-                try {
-                    currentCoroutineContext().ensureActive()
-                    val stored = StoredFile(
-                        ref = promoted.absolutePath,
-                        mimeType = info.mimeType,
-                        sizeBytes = promoted.length(),
-                        widthPx = info.widthPx,
-                        heightPx = info.heightPx,
-                    )
-                    // Final activity check before returning (see saveImageStream).
-                    currentCoroutineContext().ensureActive()
-                    stored
-                } catch (t: Throwable) {
-                    promoted.delete()
-                    throw t
-                }
+                // Once the move produces a destination, the store owns it
+                // until Success reaches the outer caller. Registering in the
+                // move helper also covers Errors before this function returns,
+                // and cancellation after the final activity check but before
+                // withContext resumes that caller.
+                val promoted = promote(temp, info.mimeType, onPromoted = handoff::offer)
+                currentCoroutineContext().ensureActive()
+                val stored = StoredFile(
+                    ref = promoted.absolutePath,
+                    mimeType = info.mimeType,
+                    sizeBytes = promoted.length(),
+                    widthPx = info.widthPx,
+                    heightPx = info.heightPx,
+                )
+                // Final activity check before returning (see saveImageStream).
+                currentCoroutineContext().ensureActive()
+                stored
             }
         }
 
     override suspend fun openReadStream(ref: String): AppResult<InputStream> =
-        withContext(dispatchers.io) {
+        withResourceHandoff<InputStream, InputStream>(cleanup = { stream -> stream.close() }) { handoff ->
             runCatchingAppErrorAsync(errorFactory = ::filesError) {
                 // Same confinement as delete/promote: media/tmp/survey only,
                 // canonical-path checked, so no ref can read another private
@@ -267,14 +277,26 @@ class AppFileStore(
                 val target = privateFile(ref, mediaDir, tmpDir, surveyDir)
                     ?: throw IllegalArgumentException("Ref outside private storage")
                 if (!target.isFile) throw IllegalStateException("Private file missing")
-                FileInputStream(target)
+                val stream = inputStreamOpener(target)
+                // If prompt cancellation discards the Success at the outer
+                // withContext boundary, the caller never receives this stream
+                // and the handoff closes it exactly once.
+                handoff.offer(stream)
+                stream
             }
         }
 
+    /**
+     * Saves at most [maxBytes] bytes (the boundary is inclusive). The caller
+     * must retain this cap and pass it to the three-argument [promoteTempBlob]
+     * overload so promotion enforces the same contract.
+     */
     override suspend fun saveStreamToTemp(
         input: InputStream,
         maxBytes: Long,
-    ): AppResult<StoredBlob> = withContext(dispatchers.io) {
+    ): AppResult<StoredBlob> = withResourceHandoff<File, StoredBlob>(
+        cleanup = { file -> file.delete() },
+    ) { handoff ->
         runCatchingAppErrorAsync(errorFactory = ::filesError) {
             // Same cancellable-copy protocol as saveImageStreamTo (close the
             // source on a daemon thread so a wedged read unblocks; partial
@@ -282,73 +304,92 @@ class AppFileStore(
             // bytes are the caller's responsibility, the cap + SHA-256 are
             // the store's.
             val temp = File(tmpDir, "blob_${UUID.randomUUID()}.tmp")
+            handoff.offer(temp)
             val digest = MessageDigest.getInstance("SHA-256")
-            try {
-                var total = 0L
-                suspendCancellableCoroutine<Unit> { continuation ->
-                    continuation.invokeOnCancellation {
-                        Thread { runCatching { input.close() } }
-                            .apply { isDaemon = true; name = "BlobStreamClose" }
-                            .start()
-                    }
-                    try {
-                        temp.outputStream().use { out ->
-                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                            var consecutiveZeroReads = 0
-                            while (true) {
-                                continuation.context.ensureActive()
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                if (read == 0) {
-                                    // Same zero-read spin guard as
-                                    // saveImageStreamTo.
-                                    if (++consecutiveZeroReads > MAX_CONSECUTIVE_ZERO_READS) {
-                                        throw IOException("Stream returned 0 bytes repeatedly")
-                                    }
-                                    continue
+            var total = 0L
+            suspendCancellableCoroutine<Unit> { continuation ->
+                continuation.invokeOnCancellation {
+                    Thread { runCatching { input.close() } }
+                        .apply { isDaemon = true; name = "BlobStreamClose" }
+                        .start()
+                }
+                try {
+                    temp.outputStream().use { out ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        var consecutiveZeroReads = 0
+                        while (true) {
+                            continuation.context.ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (read == 0) {
+                                // Same zero-read spin guard as
+                                // saveImageStreamTo.
+                                if (++consecutiveZeroReads > MAX_CONSECUTIVE_ZERO_READS) {
+                                    throw IOException("Stream returned 0 bytes repeatedly")
                                 }
-                                consecutiveZeroReads = 0
-                                total += read
-                                if (total > maxBytes) {
-                                    throw GenericTooLargeException(maxBytes)
-                                }
-                                digest.update(buffer, 0, read)
-                                out.write(buffer, 0, read)
+                                continue
                             }
+                            consecutiveZeroReads = 0
+                            total += read
+                            if (total > maxBytes) {
+                                throw GenericTooLargeException(maxBytes)
+                            }
+                            digest.update(buffer, 0, read)
+                            out.write(buffer, 0, read)
                         }
-                        if (continuation.isActive) continuation.resume(Unit)
-                    } catch (t: Throwable) {
-                        if (continuation.isActive) continuation.resumeWithException(t)
                     }
+                    if (continuation.isActive) continuation.resume(Unit)
+                } catch (t: Throwable) {
+                    if (continuation.isActive) continuation.resumeWithException(t)
                 }
-                currentCoroutineContext().ensureActive()
-                if (total <= 0L) {
-                    throw IllegalStateException("Empty blob stream")
-                }
-                StoredBlob(
-                    ref = temp.absolutePath,
-                    mimeType = "application/octet-stream",
-                    sizeBytes = total,
-                    sha256 = digest.digest().toHex(),
-                )
-            } catch (t: Throwable) {
-                // Covers cancellation at the post-copy activity check and
-                // any other failure: the partial temp must never survive.
-                temp.delete()
-                throw t
             }
+            currentCoroutineContext().ensureActive()
+            if (total <= 0L) {
+                throw IllegalStateException("Empty blob stream")
+            }
+            StoredBlob(
+                ref = temp.absolutePath,
+                mimeType = "application/octet-stream",
+                sizeBytes = total,
+                sha256 = digest.digest().toHex(),
+            )
         }
     }
 
+    /**
+     * Port-compatible blob promotion using [RemoteFilePort.DEFAULT_MAX_BYTES].
+     * Callers with a custom download cap should use the three-argument
+     * overload and pass the same cap given to [saveStreamToTemp].
+     */
     override suspend fun promoteTempBlob(
         tempRef: String,
         mimeType: String,
-    ): AppResult<StoredBlob> = withContext(dispatchers.io) {
+    ): AppResult<StoredBlob> = promoteTempBlob(
+        tempRef = tempRef,
+        mimeType = mimeType,
+        maxBytes = RemoteFilePort.DEFAULT_MAX_BYTES,
+    )
+
+    /**
+     * Moves a temp blob into permanent storage, enforcing [maxBytes] as an
+     * inclusive ceiling just like [saveStreamToTemp]. The caller must retain
+     * and reuse the download/save cap, and must not mutate the writable temp
+     * ref during promotion; promotion does not substitute the 100 MiB default
+     * for a caller-specific cap. Before the move, Failure
+     * leaves the temp caller-owned. After the move, the store cleans the
+     * promoted file unless a Success is delivered across the cancellation
+     * boundary. Bytes are NOT decoded: the caller vouches for them.
+     */
+    override suspend fun promoteTempBlob(
+        tempRef: String,
+        mimeType: String,
+        maxBytes: Long,
+    ): AppResult<StoredBlob> = withResourceHandoff<File, StoredBlob>(
+        cleanup = { file -> file.delete() },
+    ) { handoff ->
         runCatchingAppErrorAsync(errorFactory = ::filesError) {
-            // Temp-area confinement + size ceiling mirror promoteTempFile;
-            // the download ceiling (not the 25 MiB image ceiling) applies
-            // because generic blobs are not images. Bytes are NOT decoded:
-            // the caller vouches for them, the store only moves them.
+            // Temp-area confinement + the caller's download ceiling (not the
+            // 25 MiB image ceiling) apply because generic blobs are not images.
             val normalizedMime = mimeType.trim().lowercase(Locale.ROOT)
             if (!normalizedMime.isGenericMimeType()) {
                 throw IllegalArgumentException("Malformed MIME type")
@@ -357,29 +398,40 @@ class AppFileStore(
                 ?: throw IllegalArgumentException("Temp ref outside private temp storage")
             if (!temp.exists()) throw IllegalStateException("Temp blob missing")
             if (temp.length() <= 0L) throw IllegalStateException("Empty temp blob")
-            if (temp.length() > RemoteFilePort.DEFAULT_MAX_BYTES) {
-                throw GenericTooLargeException(RemoteFilePort.DEFAULT_MAX_BYTES)
+            if (temp.length() > maxBytes) {
+                throw GenericTooLargeException(maxBytes)
             }
             currentCoroutineContext().ensureActive()
-            val promoted = promoteBlob(temp, normalizedMime)
-            try {
-                currentCoroutineContext().ensureActive()
-                val stored = StoredBlob(
-                    ref = promoted.absolutePath,
-                    mimeType = normalizedMime,
-                    sizeBytes = promoted.length(),
-                    sha256 = sha256Hex(promoted),
-                )
-                currentCoroutineContext().ensureActive()
-                stored
-            } catch (t: Throwable) {
-                // Any failure/cancellation after the move (including an I/O
-                // error while hashing) must remove the promoted blob: it has
-                // no metadata row and blob_* files are exempt from the media
-                // orphan sweep.
-                promoted.delete()
-                throw t
+            // blob_* files are exempt from the media orphan sweep, so an
+            // unclaimed promoted destination must be removed by this handoff.
+            // Register immediately after the move, before hashing/sync Errors.
+            val promoted = promoteBlob(temp, normalizedMime, onPromoted = handoff::offer)
+            currentCoroutineContext().ensureActive()
+            // The temp ref is writable by callers. Bound the hash read and
+            // recheck the promoted length so growth during/after the move is
+            // not accepted merely because the pre-move check passed. The
+            // handoff already owns [promoted] and removes it on this Failure.
+            val sizeBeforeHash = promoted.length()
+            if (sizeBeforeHash > maxBytes) throw GenericTooLargeException(maxBytes)
+            val sha256 = sha256Hex(promoted, maxBytes)
+            val promotedSize = promoted.length()
+            if (promotedSize > maxBytes) throw GenericTooLargeException(maxBytes)
+            if (promotedSize != sizeBeforeHash) {
+                throw IllegalStateException("Blob changed during promotion")
             }
+            val stored = StoredBlob(
+                ref = promoted.absolutePath,
+                mimeType = normalizedMime,
+                sizeBytes = promotedSize,
+                sha256 = sha256,
+            )
+            currentCoroutineContext().ensureActive()
+            val finalSize = promoted.length()
+            if (finalSize > maxBytes) throw GenericTooLargeException(maxBytes)
+            if (finalSize != promotedSize) {
+                throw IllegalStateException("Blob changed during promotion")
+            }
+            stored
         }
     }
 
@@ -389,26 +441,48 @@ class AppFileStore(
                 // Deletion is confined to the media/temp areas for the same
                 // reason: no ref may ever remove another private file
                 // (e.g. DataStore) that happens to share the filesDir tree.
-                val target = privateFile(ref, mediaDir, tmpDir, surveyDir)
+                val requested = File(ref)
+                val roots = arrayOf(mediaDir, tmpDir, surveyDir)
+                val target = deleteTarget(requested, *roots)
                 if (target == null) {
                     // Refused (outside media/tmp, incl. symlink escapes):
                     // the file deliberately survives. Logged without the
                     // path (only the bare file name is safe to record).
                     // Idempotent Success: the refusal is the contract.
                     logger?.warn(TAG, "Refusing delete outside media/tmp/survey: ${File(ref).name}")
-                } else if (!target.exists()) {
-                    // Already gone: idempotent Success.
-                } else if (!target.isFile) {
-                    // Inside media/tmp but not a file (a directory ref):
-                    // never delete recursively — surface as Failure so the
-                    // caller's sweep/retry logic does not read it as healed.
-                    throw IllegalStateException("Refusing to delete non-file ref: ${target.name}")
-                } else if (!target.delete()) {
-                    // A real file we were asked to remove but could not:
-                    // Failure, not masked Success — callers (orphan sweep)
-                    // retry on Failure instead of consuming their retry flag.
-                    logger?.warn(TAG, "Delete returned false for private file: ${target.name}")
-                    throw IllegalStateException("Delete failed for private file: ${target.name}")
+                } else {
+                    // Inside media/tmp/survey but not a file (a non-symlink
+                    // directory ref): never delete recursively — surface as
+                    // Failure so the caller's sweep/retry logic does not read
+                    // it as healed. A confined symlink alias is unlinked
+                    // safely without deleting its target, even when that
+                    // target is a directory.
+                    requireDeletableTarget(target)
+                    beforeDeleteRecheck?.invoke()
+                    // Identity preflight and deletion are separate operations.
+                    // Re-resolve immediately before touching the directory
+                    // entry; an alias retargeted (or an entry replaced by a
+                    // directory/file/alias) in between must fail closed, not
+                    // delete its new target or a non-file ref.
+                    val confirmed = deleteTarget(requested, *roots)
+                    if (confirmed == null ||
+                        confirmed.resolved.path != target.resolved.path ||
+                        confirmed.isSymbolicLink != target.isSymbolicLink
+                    ) {
+                        logger?.warn(TAG, "Refusing delete after ref identity changed: ${requested.name}")
+                        throw IllegalStateException("Ref identity changed during delete")
+                    }
+                    requireDeletableTarget(confirmed)
+                    // Delete the canonical-parent entry derived during
+                    // validation, not the raw caller path: a retargeted parent
+                    // symlink must not redirect NIO deletion outside the roots.
+                    // NIO deletion does not follow a final symlink and is
+                    // idempotent for an already-missing regular file, so an
+                    // internal or broken confined alias is unlinked without
+                    // deleting its target. Ordinary refs returned by this store
+                    // are already canonical and behave as before.
+                    beforeDeleteUnlink?.invoke()
+                    Files.deleteIfExists(confirmed.entry.toPath())
                 }
                 Unit
             }
@@ -438,25 +512,66 @@ class AppFileStore(
             }
         }
 
-    override suspend fun exists(ref: String): Boolean =
+    /**
+     * Age-independent, media-confined existence with an explicit unknown
+     * state. Canonicalization, directory initialization, permission and other
+     * storage failures become typed Failure results; only a confirmed missing
+     * path or a confirmed non-regular file produces Success(false).
+     */
+    override suspend fun existsResult(ref: String): AppResult<Boolean> =
         withContext(dispatchers.io) {
-            // Age-independent existence (no grace filter), canonical-path
-            // confined to the media area: dangling-row reconciliation must
-            // not delete a row whose file merely *looks* fresh under a
-            // jumped wall clock. Unlike the Result-returning siblings this
-            // plain Boolean API must never throw: a storage-init failure
-            // (media dir uncreatable) or a canonicalization IOException on
-            // a malformed ref degrades to false (the sweep caller treats
-            // a false row as dangling and reconciles, which is the safe
-            // direction for a broken store).
-            try {
-                val target = privateFile(ref, mediaDir) ?: return@withContext false
-                target.isFile
-            } catch (t: CancellationException) {
-                throw t
-            } catch (t: Exception) {
-                logger?.warn(TAG, "exists() failed (${t.typeDisplayName()})")
-                false
+            runCatchingAppErrorAsync(errorFactory = ::filesError) {
+                val target = privateFile(ref, mediaDir)
+                    ?: throw IllegalArgumentException("Ref outside private media storage")
+                val attributes = readAttributesIfExists(target)
+                attributes != null && attributes.isRegularFile
+            }
+        }
+
+    /**
+     * Source-compatible legacy adapter. Ownership code uses [existsResult];
+     * uncertainty fails closed as `true`, never as absence.
+     */
+    @Deprecated("Use existsResult for ownership and failure-aware existence checks")
+    override suspend fun exists(ref: String): Boolean =
+        when (val result = existsResult(ref)) {
+            is Result.Success -> result.value
+            is Result.Failure -> true
+        }
+
+    /**
+     * Media ownership identity for the repository sweep. Both refs must
+     * resolve inside the permanent media area; outside-pointing symlinks and
+     * other confinement failures are Failure, never a distinctness proof.
+     * Canonical-path equality covers symlink aliases. For different canonical
+     * paths, confirmed missing paths are distinct, while two live paths use
+     * [Files.isSameFile] to cover hard links as well. Resolution/IO failures
+     * propagate as Failure so the repository preserves files and retries.
+     */
+    override suspend fun sameFile(firstRef: String, secondRef: String): AppResult<Boolean> =
+        withContext(dispatchers.io) {
+            runCatchingAppErrorAsync(errorFactory = ::filesError) {
+                val first = privateFile(firstRef, mediaDir)
+                    ?: throw RefOutsideStorageException("First ref outside private media storage")
+                val second = privateFile(secondRef, mediaDir)
+                    ?: throw RefOutsideStorageException("Second ref outside private media storage")
+                // Read attributes even for equal canonical paths: a storage
+                // permission failure must not be hidden by a path shortcut.
+                val firstAttributes = readAttributesIfExists(first)
+                val secondAttributes = readAttributesIfExists(second)
+                if (first.path == second.path) {
+                    // Canonical identity is sufficient for symlink aliases.
+                    // Confirmed absence is not an identity-resolution error;
+                    // the subsequent existence/delete phase handles it.
+                    true
+                } else if (firstAttributes == null || secondAttributes == null) {
+                    // A confirmed missing path cannot own the other live
+                    // path. This also lets a dangling row coexist with an
+                    // unrelated orphan without retrying forever.
+                    false
+                } else {
+                    Files.isSameFile(first.toPath(), second.toPath())
+                }
             }
         }
 
@@ -480,8 +595,118 @@ class AppFileStore(
 
     // -- internals ----------------------------------------------------------
 
-    /** Moves [source] into [destDir] under a fresh deterministic name. */
-    private fun promote(source: File, mimeType: String, destDir: File = mediaDir): File {
+    /**
+     * Owns resources produced on the IO worker until the outer caller either
+     * accepts a Success or the operation ends without delivering one.
+     *
+     * [withContext] has prompt-cancellation semantics: its block can compute a
+     * value, yet cancellation can win before the outer caller resumes and the
+     * value is then discarded. Offering only inside the IO block is therefore
+     * insufficient. This handoff keeps the resource reachable outside that
+     * block. [transfer] is called only after [withContext] returns Success;
+     * every other exit atomically claims the pending resources for cleanup.
+     *
+     * The atomic getAndSet makes terminal ownership transfer/cleanup a
+     * one-time claim. Structured concurrency prevents [offer] from racing the
+     * outer terminal claim: withContext cannot resume its caller until the
+     * producer has exited.
+     */
+    private class ResourceHandoff<T : Any> {
+        private val pending = AtomicReference<List<T>>(emptyList())
+
+        fun offer(resource: T) {
+            pending.updateAndGet { current -> current + resource }
+        }
+
+        fun transfer() {
+            pending.getAndSet(emptyList())
+        }
+
+        fun cleanup(cleanup: (T) -> Unit, primary: Throwable? = null) {
+            val resources = pending.getAndSet(emptyList())
+            for (resource in resources.asReversed()) {
+                try {
+                    cleanup(resource)
+                } catch (cleanupError: Throwable) {
+                    // Never replace the operation's Failure/cancellation/Error
+                    // with a secondary close/delete failure. There is no
+                    // throwable to enrich on a normally returned Failure, so
+                    // best-effort cleanup is simply completed there.
+                    if (primary != null && cleanupError !== primary) {
+                        try {
+                            primary.addSuppressed(cleanupError)
+                        } catch (_: Throwable) {
+                            // Even suppressed-exception bookkeeping must not
+                            // mask the primary outcome (for example under OOM).
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun <T : Any, R> withResourceHandoff(
+        cleanup: (T) -> Unit,
+        producer: suspend (ResourceHandoff<T>) -> AppResult<R>,
+    ): AppResult<R> {
+        val handoff = ResourceHandoff<T>()
+        try {
+            val result = withContext(dispatchers.io) {
+                try {
+                    val produced = producer(handoff)
+                    // Ordinary Failure cleanup stays on the IO worker. The
+                    // outer fallback below becomes a no-op via the same atomic
+                    // one-time claim if prompt cancellation races this return.
+                    if (produced !is Result.Success) handoff.cleanup(cleanup)
+                    produced
+                } catch (t: Throwable) {
+                    // In-block cancellation/Error cleanup also stays on IO.
+                    // If cancellation instead wins after a computed Success,
+                    // only the outer catch below still owns the pending resource.
+                    handoff.cleanup(cleanup, primary = t)
+                    throw t
+                }
+            }
+            if (result is Result.Success) {
+                // Normal return from withContext is the ownership-transfer
+                // linearization point: the caller is about to receive the
+                // Success, so none of these resources may be cleaned here.
+                handoff.transfer()
+            } else {
+                // Cleanup is blocking file IO: never on the caller's
+                // dispatcher (may be Main) unbounded.
+                withContext(NonCancellable + dispatchers.io) { handoff.cleanup(cleanup) }
+            }
+            return result
+        } catch (t: Throwable) {
+            // Includes prompt cancellation that discarded an already-computed
+            // Success, plus Errors not mapped by runCatchingAppErrorAsync.
+            // Same rule: the discarded-Success cleanup runs on IO under
+            // NonCancellable, never synchronously on the caller's thread
+            // (a stalled delete there would block Main uninterruptibly).
+            try {
+                withContext(NonCancellable + dispatchers.io) {
+                    handoff.cleanup(cleanup, primary = t)
+                }
+            } catch (_: Throwable) {
+                // Dispatch itself failed; the primary outcome must not be
+                // masked by a secondary cleanup-dispatch failure.
+            }
+            throw t
+        }
+    }
+
+    /**
+     * Moves [source] into [destDir] under a fresh deterministic name. [onPromoted]
+     * runs immediately after the move so the caller's ownership handoff covers
+     * every subsequent timestamp/durability failure as well as outer cancellation.
+     */
+    private fun promote(
+        source: File,
+        mimeType: String,
+        destDir: File = mediaDir,
+        onPromoted: (File) -> Unit,
+    ): File {
         val extension = when (mimeType) {
             "image/png" -> "png"
             "image/webp" -> "webp"
@@ -493,7 +718,9 @@ class AppFileStore(
             else -> "jpg"
         }
         val dest = File(destDir, "img_${clock.now().toEpochMilli()}_${UUID.randomUUID()}.$extension")
-        if (!source.renameTo(dest)) {
+        if (source.renameTo(dest)) {
+            onPromoted(dest)
+        } else {
             try {
                 source.copyTo(dest, overwrite = true)
             } catch (t: Throwable) {
@@ -501,6 +728,7 @@ class AppFileStore(
                 runCatching { dest.delete() }
                 throw t
             }
+            onPromoted(dest)
             if (!source.delete()) {
                 logger?.warn(TAG, "Temp source delete returned false after copy-promote")
             }
@@ -512,7 +740,8 @@ class AppFileStore(
         // old mtime would make this file look sweepable while its row
         // insert is still in flight.
         if (!dest.setLastModified(clock.now().toEpochMilli())) {
-            runCatching { dest.delete() }
+            // The destination is already in the caller's handoff, which
+            // deletes it without replacing this primary failure.
             throw IllegalStateException("Cannot set promotion timestamp")
         }
         // Durability: flush file data + the media directory entry BEFORE
@@ -532,24 +761,32 @@ class AppFileStore(
      * timestamp + durability protocol (fail on unset mtime, sync file and
      * directory before returning) is identical to the image path.
      */
-    private fun promoteBlob(source: File, normalizedMimeType: String): File {
+    private fun promoteBlob(
+        source: File,
+        normalizedMimeType: String,
+        onPromoted: (File) -> Unit,
+    ): File {
         val subtype = normalizedMimeType.substringAfter('/', "")
         val extension = subtype.filter { it.isLetterOrDigit() }.take(10)
             .ifEmpty { "bin" }
         val dest = File(mediaDir, "${BLOB_NAME_PREFIX}${clock.now().toEpochMilli()}_${UUID.randomUUID()}.$extension")
-        if (!source.renameTo(dest)) {
+        if (source.renameTo(dest)) {
+            onPromoted(dest)
+        } else {
             try {
                 source.copyTo(dest, overwrite = true)
             } catch (t: Throwable) {
                 runCatching { dest.delete() }
                 throw t
             }
+            onPromoted(dest)
             if (!source.delete()) {
                 logger?.warn(TAG, "Temp blob source delete returned false after copy-promote")
             }
         }
         if (!dest.setLastModified(clock.now().toEpochMilli())) {
-            runCatching { dest.delete() }
+            // The destination is already in the caller's handoff, which
+            // deletes it without replacing this primary failure.
             throw IllegalStateException("Cannot set promotion timestamp")
         }
         syncFileDurably(dest)
@@ -557,15 +794,26 @@ class AppFileStore(
         return dest
     }
 
-    /** Streaming SHA-256 hex of [file] (never loads the whole blob). */
-    private fun sha256Hex(file: File): String {
+    /**
+     * Streaming SHA-256 hex of [file] (never loads the whole blob). When
+     * [maxBytes] is supplied, reading stops with the same typed cap failure
+     * as soon as the stream exceeds that inclusive boundary.
+     */
+    private fun sha256Hex(file: File, maxBytes: Long? = null): String {
         val digest = MessageDigest.getInstance("SHA-256")
+        var total = 0L
         FileInputStream(file).use { input ->
             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
             while (true) {
                 val read = input.read(buffer)
                 if (read < 0) break
-                if (read > 0) digest.update(buffer, 0, read)
+                if (read > 0) {
+                    total += read
+                    if (maxBytes != null && total > maxBytes) {
+                        throw GenericTooLargeException(maxBytes)
+                    }
+                    digest.update(buffer, 0, read)
+                }
             }
         }
         return digest.digest().toHex()
@@ -607,6 +855,89 @@ class AppFileStore(
         } catch (t: Exception) {
             logger?.warn(TAG, "Media dir sync failed: ${t.typeDisplayName()}")
         }
+    }
+
+    /**
+     * Reads attributes only when absence is confirmed. `null` means the path
+     * is known not to exist; permission, loop, and other IO failures throw and
+     * are converted to Failure by the calling port method. The notExists
+     * precheck also handles providers that report absence without throwing.
+     */
+    private fun readAttributesIfExists(file: File): BasicFileAttributes? {
+        val path = file.toPath()
+        if (Files.notExists(path)) return null
+        return try {
+            Files.readAttributes(path, BasicFileAttributes::class.java)
+        } catch (_: NoSuchFileException) {
+            null
+        }
+    }
+
+    /** Returns the final link target, or null for a non-link directory entry. */
+    private fun readSymbolicLinkOrNull(path: java.nio.file.Path): String? {
+        if (!Files.isSymbolicLink(path)) return null
+        // Resolution/permission/loop failures propagate as uncertainty; they
+        // must never be reinterpreted as a regular-file proof.
+        return Files.readSymbolicLink(path).toString()
+    }
+
+    private data class DeleteTarget(
+        /** Canonical-parent directory entry that can be unlinked safely. */
+        val entry: File,
+        /** Final symlink target (or the canonical entry itself), confined to roots. */
+        val resolved: File,
+        /** True when [entry] itself is a final symlink alias. */
+        val isSymbolicLink: Boolean,
+    )
+
+    /**
+     * Rejects a non-symlink directory target before deletion; confined
+     * symlink aliases (even to directories) are unlinked without touching
+     * their targets. Already-missing entries remain idempotent.
+     */
+    private fun requireDeletableTarget(target: DeleteTarget) {
+        if (!target.isSymbolicLink &&
+            readAttributesIfExists(target.resolved)?.isRegularFile == false
+        ) {
+            throw IllegalStateException("Refusing to delete non-file ref: ${target.resolved.name}")
+        }
+    }
+
+    /**
+     * Delete-specific confinement that explicitly resolves a FINAL symlink.
+     * File.canonicalFile behavior is not sufficient as a no-follow deletion
+     * boundary on every runtime: read the link itself, resolve its target
+     * relative to the link's parent, and confine that target. The returned
+     * [DeleteTarget.entry] keeps the canonical parent directory so a later
+     * parent-symlink retarget cannot redirect unlinking outside the roots,
+     * while [DeleteTarget.resolved] carries the target identity used by the
+     * pre-delete recheck.
+     */
+    private fun deleteTarget(requested: File, vararg roots: File): DeleteTarget? {
+        val parent = requested.absoluteFile.parentFile?.canonicalFile ?: return null
+        val entry = File(parent, requested.name)
+        val entryInside = roots.any { root ->
+            entry.path.startsWith(root.canonicalFile.path + File.separator)
+        }
+        if (!entryInside) return null
+        val entryPath = entry.toPath()
+        val linkTarget = readSymbolicLinkOrNull(entryPath)
+        val resolved = if (linkTarget != null) {
+            val link = File(linkTarget).toPath()
+            val target = if (link.isAbsolute) {
+                link
+            } else {
+                entryPath.parent?.resolve(link) ?: link
+            }
+            target.toFile().canonicalFile
+        } else {
+            entry.canonicalFile
+        }
+        val inside = roots.any { root ->
+            val rootPath = root.canonicalFile.path
+            resolved.path.startsWith(rootPath + File.separator)
+        }
+        return if (inside) DeleteTarget(entry, resolved, isSymbolicLink = linkTarget != null) else null
     }
 
     /**
@@ -817,6 +1148,8 @@ class AppFileStore(
 
     private class NotAnImageException : IllegalStateException("Bytes are not a decodable image")
 
+    private class RefOutsideStorageException(message: String) : IllegalArgumentException(message)
+
     private fun unsupportedType(): AppError = AppError.Business(
         code = "ERR_FILE_UNSUPPORTED_TYPE",
         message = "Only image files can be imported",
@@ -843,6 +1176,12 @@ class AppFileStore(
                 code = "ERR_FILE_TOO_LARGE",
                 message = "File exceeds size cap",
                 userFacingKey = "media_error_too_large",
+            )
+            is RefOutsideStorageException -> AppError.System(
+                code = FileStorePort.ERR_REF_OUTSIDE_STORAGE,
+                message = "Ref outside private storage",
+                subsystem = AppError.Subsystem.FILES,
+                cause = t,
             )
             else -> AppError.System(
                 code = "ERR_FILE_IO_FAILED",

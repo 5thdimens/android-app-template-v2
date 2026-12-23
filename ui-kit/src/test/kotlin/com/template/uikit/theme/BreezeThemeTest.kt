@@ -1,5 +1,6 @@
 package com.template.uikit.theme
 
+import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -155,6 +156,40 @@ class BreezeThemeTest {
         assertEquals(BreezeTypography.bodyMedium, definition.typography.bodyMedium)
         assertEquals(BreezeShapes.medium, definition.shapes.medium)
         assertEquals(BreezeShapes.extraLarge, definition.shapes.extraLarge)
+    }
+
+    @Test fun lightBuilderDerivesEveryFixedRoleFromSentinelContainers() {
+        val spec = fixedRoleSentinelSpec()
+        assertFixedRolesMatchContainers(spec.toLightColorScheme(), spec)
+    }
+
+    @Test fun darkBuilderDerivesEveryFixedRoleFromSentinelContainers() {
+        val spec = fixedRoleSentinelSpec()
+        assertFixedRolesMatchContainers(spec.toDarkColorScheme(), spec)
+    }
+
+    private fun fixedRoleSentinelSpec() = BreezeLightSpec.copy(
+        primaryContainer = Color(0xFF110101),
+        onPrimaryContainer = Color(0xFF110102),
+        secondaryContainer = Color(0xFF220201),
+        onSecondaryContainer = Color(0xFF220202),
+        tertiaryContainer = Color(0xFF330301),
+        onTertiaryContainer = Color(0xFF330302),
+    )
+
+    private fun assertFixedRolesMatchContainers(scheme: ColorScheme, spec: ColorSchemeSpec) {
+        assertEquals(spec.primaryContainer, scheme.primaryFixed)
+        assertEquals(spec.primaryContainer, scheme.primaryFixedDim)
+        assertEquals(spec.onPrimaryContainer, scheme.onPrimaryFixed)
+        assertEquals(spec.onPrimaryContainer, scheme.onPrimaryFixedVariant)
+        assertEquals(spec.secondaryContainer, scheme.secondaryFixed)
+        assertEquals(spec.secondaryContainer, scheme.secondaryFixedDim)
+        assertEquals(spec.onSecondaryContainer, scheme.onSecondaryFixed)
+        assertEquals(spec.onSecondaryContainer, scheme.onSecondaryFixedVariant)
+        assertEquals(spec.tertiaryContainer, scheme.tertiaryFixed)
+        assertEquals(spec.tertiaryContainer, scheme.tertiaryFixedDim)
+        assertEquals(spec.onTertiaryContainer, scheme.onTertiaryFixed)
+        assertEquals(spec.onTertiaryContainer, scheme.onTertiaryFixedVariant)
     }
 
     @Test fun typographyIsFigtreeAtBreezeSizes() {

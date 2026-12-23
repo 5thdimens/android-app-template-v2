@@ -4,6 +4,7 @@ import com.template.core.foundation.error.AppError
 import com.template.core.foundation.log.Logger
 import com.template.core.foundation.result.Result
 import com.template.domain.camera.model.CameraConfig
+import com.template.domain.camera.port.CameraPreferencesPort
 import com.template.domain.camera.usecase.CapturePhotoUseCase
 import com.template.domain.camera.usecase.UpdateCameraConfigUseCase
 import com.template.domain.media.model.MediaItem
@@ -191,6 +192,31 @@ class UseCaseTest {
 
         assertTrue(result is Result.Failure)
         assertEquals(null, camera.lastConfig)
+    }
+
+    @Test
+    fun `update config uncertain write failure rolls back late-committed config`() = runTest {
+        val camera = FakeCameraPort()
+        val uncertainFailure = Result.Failure(
+            AppError.System(
+                code = "ERR_PREFS_CAMERA_UPDATE_FAILED",
+                message = "Saving camera prefs failed",
+                subsystem = AppError.Subsystem.PERSISTENCE,
+                metadata = mapOf(CameraPreferencesPort.METADATA_WRITE_UNCERTAIN to true),
+            ),
+        )
+        val prefs = FakeCameraPreferencesPort().apply {
+            persistBeforeFailure = true
+            updateFailure = uncertainFailure
+        }
+        val useCase = UpdateCameraConfigUseCase(camera, prefs)
+
+        val result = useCase(CameraConfig().flippedLens())
+
+        assertTrue(result is Result.Failure)
+        assertEquals("ERR_PREFS_CAMERA_UPDATE_FAILED", (result as Result.Failure).error.code)
+        assertEquals(CameraConfig(), prefs.config.first())
+        assertEquals(CameraConfig(), camera.lastConfig)
     }
 
     @Test
@@ -462,6 +488,38 @@ class UseCaseTest {
     }
 
     @Test
+    fun `update config apply failure still reapplies camera when persist rollback throws`() = runTest {
+        val camera = FakeCameraPort().apply {
+            updateFailure = Result.Failure(
+                AppError.System(
+                    code = "ERR_CAMERA_CONFIG_APPLY_FAILED",
+                    message = "apply failed",
+                    subsystem = AppError.Subsystem.CAMERA,
+                ),
+            )
+        }
+        val delegate = FakeCameraPreferencesPort()
+        var updateCalls = 0
+        val prefs = object : CameraPreferencesPort by delegate {
+            override suspend fun updateConfig(config: CameraConfig): Result<Unit> {
+                updateCalls++
+                if (updateCalls == 2) {
+                    throw IOException("rollback persist exploded")
+                }
+                return delegate.updateConfig(config)
+            }
+        }
+        val useCase = UpdateCameraConfigUseCase(camera, prefs)
+
+        val result = useCase(CameraConfig().flippedLens())
+
+        assertTrue(result is Result.Failure)
+        assertEquals("ERR_CAMERA_CONFIG_APPLY_FAILED", (result as Result.Failure).error.code)
+        assertEquals(2, updateCalls)
+        assertEquals("live camera rollback must not be skipped", CameraConfig(), camera.lastConfig)
+    }
+
+    @Test
     fun `update config error during apply rolls back and propagates`() = runTest {
         val camera = FakeCameraPort().apply {
             updateThrowable = AssertionError("simulated Error")
@@ -478,6 +536,65 @@ class UseCaseTest {
 
         assertTrue(propagated)
         assertEquals(CameraConfig(), prefs.config.first())
+    }
+
+    @Test
+    fun `update config cancellation during persist rolls back committed config`() = runTest {
+        val camera = FakeCameraPort()
+        val prefs = FakeCameraPreferencesPort().apply {
+            persistBeforeThrow = true
+            updateThrowable = CancellationException("cancelled after persist")
+        }
+        val useCase = UpdateCameraConfigUseCase(camera, prefs)
+
+        var propagated = false
+        try {
+            useCase(CameraConfig().flippedLens())
+        } catch (t: CancellationException) {
+            propagated = true
+        }
+
+        assertTrue(propagated)
+        assertEquals(CameraConfig(), prefs.config.first())
+        assertEquals(CameraConfig(), camera.lastConfig)
+    }
+
+    @Test
+    fun `update config error during persist rolls back committed config`() = runTest {
+        val camera = FakeCameraPort()
+        val prefs = FakeCameraPreferencesPort().apply {
+            persistBeforeThrow = true
+            updateThrowable = AssertionError("error after persist")
+        }
+        val useCase = UpdateCameraConfigUseCase(camera, prefs)
+
+        var propagated = false
+        try {
+            useCase(CameraConfig().flippedLens())
+        } catch (t: AssertionError) {
+            propagated = true
+        }
+
+        assertTrue(propagated)
+        assertEquals(CameraConfig(), prefs.config.first())
+        assertEquals(CameraConfig(), camera.lastConfig)
+    }
+
+    @Test
+    fun `update config exception during persist rolls back and returns typed failure`() = runTest {
+        val camera = FakeCameraPort()
+        val prefs = FakeCameraPreferencesPort().apply {
+            persistBeforeThrow = true
+            updateThrowable = IOException("persist acknowledgement failed")
+        }
+        val useCase = UpdateCameraConfigUseCase(camera, prefs)
+
+        val result = useCase(CameraConfig().flippedLens())
+
+        assertTrue(result is Result.Failure)
+        assertEquals("ERR_PREFS_CAMERA_UPDATE_FAILED", (result as Result.Failure).error.code)
+        assertEquals(CameraConfig(), prefs.config.first())
+        assertEquals(CameraConfig(), camera.lastConfig)
     }
 
     @Test

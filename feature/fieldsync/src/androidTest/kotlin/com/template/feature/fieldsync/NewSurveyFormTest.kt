@@ -26,6 +26,16 @@ import com.template.feature.fieldsync.common.surveyErrorKeyToUiText
 import com.template.domain.media.model.StoredFile
 import com.template.domain.media.model.StoredBlob
 import com.template.domain.media.port.FileStorePort
+import com.template.domain.location.model.LocationFix
+import com.template.domain.location.model.LocationRequest
+import com.template.domain.location.port.LocationPort
+import com.template.domain.location.usecase.GetCurrentLocationUseCase
+import com.template.domain.location.usecase.ObserveLocationUpdatesUseCase
+import com.template.domain.permission.model.AppPermission
+import com.template.domain.permission.model.PermissionState
+import com.template.domain.permission.port.PermissionPort
+import com.template.domain.permission.usecase.CheckPermissionUseCase
+import com.template.domain.permission.usecase.RecordPermissionOutcomeUseCase
 import com.template.domain.survey.model.ExposureCondition
 import com.template.domain.survey.model.Survey
 import com.template.domain.survey.model.VegetationType
@@ -153,6 +163,43 @@ private class FakeFileStore : FileStorePort {
     override suspend fun listMediaRefs(): AppResult<List<String>> = Result.Success(emptyList())
 }
 
+private class FakePermissionPort : PermissionPort {
+    var state: PermissionState = PermissionState.NotDetermined
+    private val flow = MutableStateFlow<PermissionState>(state)
+
+    override suspend fun check(permission: AppPermission): PermissionState = state
+
+    override fun observe(permission: AppPermission): Flow<PermissionState> = flow
+
+    override suspend fun recordRequestOutcome(permission: AppPermission, granted: Boolean) {
+        state = if (granted) PermissionState.Granted else PermissionState.Denied(canAskAgain = true)
+        flow.value = state
+    }
+}
+
+private class FakeLocationPort : LocationPort {
+    override suspend fun isEnabled(): Boolean = true
+
+    override suspend fun current(request: LocationRequest): AppResult<LocationFix> =
+        Result.Success(
+            LocationFix(
+                latitude = 45.5152,
+                longitude = -122.6784,
+                accuracyMeters = 8f,
+                capturedAtMillis = 1_700_000_000_000L,
+            ),
+        )
+
+    override fun updates(request: LocationRequest): Flow<AppResult<LocationFix>> =
+        MutableStateFlow<AppResult<LocationFix>>(Result.Success(
+            LocationFix(45.5152, -122.6784, capturedAtMillis = 1_700_000_000_000L),
+        ))
+
+    override suspend fun lastKnown(): AppResult<LocationFix> = current(LocationRequest.BALANCED)
+
+    override fun openLocationSettings() = Unit
+}
+
 @RunWith(AndroidJUnit4::class)
 class NewSurveyFormTest {
 
@@ -167,15 +214,22 @@ class NewSurveyFormTest {
         repo: FakeSurveyRepository,
         store: FakeFileStore,
         notifier: NotificationCenter = DefaultNotificationCenter(),
-    ) =
-        NewSurveyViewModel(
+    ): NewSurveyViewModel {
+        val permission = FakePermissionPort()
+        val location = FakeLocationPort()
+        return NewSurveyViewModel(
             surveyId = "",
             observeSurveyById = ObserveSurveyByIdUseCase(repo),
             saveSurvey = SaveSurveyUseCase(repo),
             importSurveyPhoto = ImportSurveyPhotoUseCase(store),
             deleteSurveyPhoto = DeleteSurveyPhotoUseCase(store),
             notifier = notifier,
+            checkPermission = CheckPermissionUseCase(permission),
+            recordPermissionOutcome = RecordPermissionOutcomeUseCase(permission),
+            getCurrentLocation = GetCurrentLocationUseCase(location),
+            observeLocationUpdates = ObserveLocationUpdatesUseCase(location),
         )
+    }
 
     private fun setForm(vm: NewSurveyViewModel, onSaved: () -> Unit) {
         composeRule.setContent {

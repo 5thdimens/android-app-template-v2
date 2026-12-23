@@ -17,6 +17,8 @@ import com.template.domain.media.port.FileStorePort
 import com.template.domain.media.port.MediaRepositoryPort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
@@ -33,6 +35,7 @@ import java.io.InputStream
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * [MediaRepositoryPort] implementation: Room rows (`:core:persistence`) +
@@ -208,11 +211,31 @@ class MediaRepositoryImpl(
         // Cancellation of the blocking copy is handled inside the file
         // store (it closes the stream from a cancellable-continuation hook).
 
-        val stored = stream.use { input ->
-            when (val saved = fileStore.saveImageStream(input, mimeType)) {
-                is Result.Success -> saved.value
-                is Result.Failure -> return@withContext saved
+        // Keep the store outcome primary when close() throws: a completed
+        // save has already promoted a private file, so masking it into an
+        // exception would lose the only handle and leak an unregistered file
+        // (a typed Failure must likewise not escape as an exception).
+        var saved: AppResult<StoredFile>? = null
+        try {
+            stream.use { input ->
+                saved = fileStore.saveImageStream(input, mimeType)
             }
+        } catch (t: CancellationException) {
+            // Real job cancellation always wins. A CE thrown by close()
+            // while the job is still ACTIVE is a stream defect, not
+            // cancellation: the completed save stays primary.
+            if (saved == null || !currentCoroutineContext().isActive) throw t
+        } catch (t: Error) {
+            // An Error from close() after a completed save must not discard
+            // the only handle to the promoted file; with no primary result
+            // the Error propagates per the kernel contract.
+            if (saved == null) throw t
+        } catch (t: Exception) {
+            saved ?: throw t
+        }
+        val stored = when (val result = saved ?: error("Import stream was not processed")) {
+            is Result.Success -> result.value
+            is Result.Failure -> return@withContext result
         }
 
         val registered = try {
@@ -244,14 +267,16 @@ class MediaRepositoryImpl(
                     ?: throw NoSuchElementException("Media item not found: $id")
                 try {
                     dao.deleteById(id)
-                } catch (t: CancellationException) {
-                    // Cancellation may have landed BEFORE Room ran the
-                    // transaction (suspended on the executor handoff), in
-                    // which case the row still exists and deleting its file
-                    // would leave a dangling row. Re-check under
-                    // NonCancellable: only clean up when the row is gone.
-                    if (!rowExistsAfterCancel(id)) {
-                        deleteFileAfterRowRemoval(entity.ref, "Delete")
+                } catch (t: Throwable) {
+                    // Any throwable can land AFTER Room committed the row
+                    // deletion (not just cancellation). Re-check under
+                    // NonCancellable before touching the file: if the row is
+                    // still present, deleting its file would create a
+                    // dangling row. Rethrow unchanged so ordinary failures
+                    // retain their typed Result and cancellation/Errors
+                    // retain their propagation contract.
+                    if (!rowExistsAfterFailedDelete(id)) {
+                        cleanupAfterFailedDelete(entity.ref, "Delete", t)
                     }
                     throw t
                 }
@@ -291,11 +316,13 @@ class MediaRepositoryImpl(
 
                         try {
                             dao.deleteById(entity.id)
-                        } catch (t: CancellationException) {
-                            // Same commit-then-cancel hazard as delete():
-                            // re-check the row before touching its file.
-                            if (!rowExistsAfterCancel(entity.id)) {
-                                deleteFileAfterRowRemoval(entity.ref, "Prune")
+                        } catch (t: Throwable) {
+                            // Same commit-then-throw hazard as delete():
+                            // ordinary exceptions and Errors can also follow
+                            // a committed row deletion. Re-check before file
+                            // cleanup, then preserve the original outcome.
+                            if (!rowExistsAfterFailedDelete(entity.id)) {
+                                cleanupAfterFailedDelete(entity.ref, "Prune", t)
                             }
                             throw t
                         }
@@ -310,11 +337,16 @@ class MediaRepositoryImpl(
 
     // -- internals ----------------------------------------------------------
 
-    private suspend fun register(stored: StoredFile, source: MediaSource): AppResult<MediaItem> =
-        withContext(dispatchers.io) {
-            mutationMutex.withLock {
-                var insertedId: String? = null
-                try {
+    private suspend fun register(stored: StoredFile, source: MediaSource): AppResult<MediaItem> {
+        // The id is recorded before the insert and kept outside the outer
+        // withContext: cancellation can win after the io block computes Success
+        // but before the outer caller resumes, discarding the result. In that
+        // case the caller deletes the promoted file, so the committed row must
+        // also be rolled back.
+        val insertedId = AtomicReference<String?>(null)
+        return try {
+            val result = withContext(dispatchers.io) {
+                mutationMutex.withLock {
                     runCatchingAppErrorAsync(errorFactory = ::mediaErrorFrom) {
                         val now = clock.now()
                         val entity = MediaEntity(
@@ -332,55 +364,70 @@ class MediaRepositoryImpl(
                         // caller deletes the file on Failure — a row inserted
                         // first would dangle).
                         val item = entity.toDomain()
-                        // Record the id BEFORE inserting: if cancellation
-                        // lands as the (non-cancellable) transaction commits,
-                        // the rollback below must still know which row to undo,
-                        // otherwise a row is left pointing at a deleted file.
-                        insertedId = entity.id
+                        // Record the id BEFORE inserting: any failure can
+                        // land as the (non-cancellable) transaction commits,
+                        // so the rollback below must know which row to undo.
+                        insertedId.set(entity.id)
                         dao.insert(entity)
                         item
                     }
-                } catch (t: CancellationException) {
-                    // The insert may have committed just before cancellation
-                    // landed: roll the row back so no row is left pointing
-                    // at a file the caller deletes during its cleanup.
-                    // Bounded retry: a single best-effort attempt that fails
-                    // (DB locked) would leave that dangling row behind; if
-                    // every attempt fails the startup sweep reconciles
-                    // rows whose files no longer exist.
-                    insertedId?.let { id ->
-                        withContext(NonCancellable) {
-                            var rolledBack = false
-                            var rollbackAttempt = 0
-                            while (!rolledBack && rollbackAttempt < MAX_ROLLBACK_ATTEMPTS) {
-                                try {
-                                    dao.deleteById(id)
-                                    rolledBack = true
-                                } catch (t: Exception) {
-                                    rollbackAttempt++
-                                    logger?.warn(
-                                        TAG,
-                                        "Register rollback delete failed " +
-                                            "(attempt $rollbackAttempt): ${t.typeDisplayName()}",
-                                    )
-                                    if (rollbackAttempt < MAX_ROLLBACK_ATTEMPTS) {
-                                        delay(ROLLBACK_BASE_DELAY_MS * (1L shl rollbackAttempt))
-                                    }
-                                }
-                            }
-                            if (!rolledBack) {
-                                logger?.error(
-                                    TAG,
-                                    "Register rollback exhausted; row $id may dangle " +
-                                        "until the next startup sweep",
-                                )
-                            }
+                }
+            }
+            if (result is Result.Success) {
+                insertedId.set(null)
+                result
+            } else {
+                // Ordinary insert failures are converted to Failure inside
+                // runCatchingAppErrorAsync; cancellation and Error escape the
+                // outer withContext to the catch below.
+                rollbackRegisteredRow(insertedId.getAndSet(null))
+                result
+            }
+        } catch (t: Throwable) {
+            rollbackRegisteredRow(insertedId.getAndSet(null))
+            throw t
+        }
+    }
+
+    /**
+     * Best-effort rollback for an insert whose outcome is unknown. The
+     * bounded retries and [NonCancellable] context are deliberately shared
+     * by ordinary failures, cancellation, and Errors. Rollback failures are
+     * logged and retried without ever replacing the primary insert outcome.
+     */
+    private suspend fun rollbackRegisteredRow(insertedId: String?) {
+        insertedId?.let { id ->
+            withContext(NonCancellable) {
+                var rolledBack = false
+                var rollbackAttempt = 0
+                while (!rolledBack && rollbackAttempt < MAX_ROLLBACK_ATTEMPTS) {
+                    try {
+                        dao.deleteById(id)
+                        rolledBack = true
+                    } catch (t: Throwable) {
+                        // Rollback is best-effort: a secondary cleanup failure
+                        // must never replace the primary insert outcome.
+                        rollbackAttempt++
+                        logger?.warn(
+                            TAG,
+                            "Register rollback delete failed " +
+                                "(attempt $rollbackAttempt): ${t.typeDisplayName()}",
+                        )
+                        if (rollbackAttempt < MAX_ROLLBACK_ATTEMPTS) {
+                            delay(ROLLBACK_BASE_DELAY_MS * (1L shl rollbackAttempt))
                         }
                     }
-                    throw t
+                }
+                if (!rolledBack) {
+                    logger?.error(
+                        TAG,
+                        "Register rollback exhausted; row $id may dangle " +
+                            "until the next startup sweep",
+                    )
                 }
             }
         }
+    }
 
     private suspend fun cleanupStaleTempFilesOnce() {
         if (sweepCompleted) return
@@ -500,35 +547,116 @@ class MediaRepositoryImpl(
                                 )
                             }
                         }
-                        for (ref in listed.value) {
-                            if (massOrphanGuardTripped) break
-                            if (ref in knownRefs) continue
-                            try {
-                                val deleted = withContext(NonCancellable) { fileStore.delete(ref) }
-                                if (deleted is Result.Failure) {
+                        // Resolve ownership identity PER REF (pass 63): the
+                        // self-check validates even an exact known ref and
+                        // catches an outside-pointing symlink when there are
+                        // no rows to compare against. A Failure/null is
+                        // uncertainty for THAT ref only — it skips the ref and
+                        // marks the sweep incomplete for a later retry, but
+                        // must not block deletion of every other ref proven
+                        // orphaned (one unresolvable link previously wedged
+                        // the whole sweep for the process lifetime).
+                        if (!massOrphanGuardTripped) {
+                            for (ref in listed.value) {
+                                var refUncertain = false
+                                when (val self = sameFileResult(ref, ref)) {
+                                    is Result.Success -> {
+                                        if (!self.value) {
+                                            // Reflexivity is required for a
+                                            // live listed ref; a false self-match
+                                            // is a broken/uncertain contract.
+                                            logger?.warn(TAG, "File identity self-check was false")
+                                            success = false
+                                            refUncertain = true
+                                        }
+                                    }
+                                    is Result.Failure -> {
+                                        logger?.warn(
+                                            TAG,
+                                            "File identity resolution failed: ${self.error.code}",
+                                        )
+                                        success = false
+                                        refUncertain = true
+                                    }
+                                    null -> {
+                                        success = false
+                                        refUncertain = true
+                                    }
+                                }
+                                if (refUncertain) continue
+                                if (ref in knownRefs) continue
+
+                                var owned = false
+                                var comparisonUncertain = false
+                                knownLoop@ for (knownRef in knownRefs) {
+                                    when (val same = sameFileResult(ref, knownRef)) {
+                                        is Result.Success -> {
+                                            if (same.value) {
+                                                owned = true
+                                                break@knownLoop
+                                            }
+                                        }
+                                        is Result.Failure -> {
+                                            if (same.error.code ==
+                                                FileStorePort.ERR_REF_OUTSIDE_STORAGE
+                                            ) {
+                                                // A corrupt row ref that resolves
+                                                // outside media cannot own a listed
+                                                // media file; skip it instead of
+                                                // permanently blocking every sweep.
+                                                logger?.warn(
+                                                    TAG,
+                                                    "Ignoring non-media row ref during orphan sweep",
+                                                )
+                                                continue@knownLoop
+                                            }
+                                            logger?.warn(
+                                                TAG,
+                                                "File ownership comparison failed: ${same.error.code}",
+                                            )
+                                            success = false
+                                            comparisonUncertain = true
+                                            break@knownLoop
+                                        }
+                                        null -> {
+                                            success = false
+                                            comparisonUncertain = true
+                                            break@knownLoop
+                                        }
+                                    }
+                                }
+                                // Delete only refs whose OWN resolution fully
+                                // succeeded and proved no row owns them. An
+                                // uncertain ref is preserved and retried next
+                                // collection (success=false), without blocking
+                                // the proven orphans around it.
+                                if (comparisonUncertain || owned) continue
+                                try {
+                                    val deleted = withContext(NonCancellable) { fileStore.delete(ref) }
+                                    if (deleted is Result.Failure) {
+                                        success = false
+                                        logger?.warn(
+                                            TAG,
+                                            "Orphan sweep delete failed: ${deleted.error.code}",
+                                        )
+                                    }
+                                } catch (t: CancellationException) {
+                                    throw t
+                                } catch (t: Exception) {
                                     success = false
                                     logger?.warn(
                                         TAG,
-                                        "Orphan sweep delete failed: ${deleted.error.code}",
+                                        "Orphan sweep delete threw: ${t.typeDisplayName()}",
                                     )
                                 }
-                            } catch (t: CancellationException) {
-                                throw t
-                            } catch (t: Exception) {
-                                success = false
-                                logger?.warn(
-                                    TAG,
-                                    "Orphan sweep delete threw: ${t.typeDisplayName()}",
-                                )
                             }
                         }
-                        // Reconcile the mirror image: a valid row older than
-                        // the grace period whose file is absent from the
-                        // (grace-filtered) listing is dangling — e.g. a
-                        // register rollback that exhausted its retries while
-                        // the caller deleted the file. Its file, had it
-                        // existed, would necessarily have been listed (file
-                        // mtime <= row time < cutoff), so absence = missing.
+
+                        // Reconcile the mirror image PER ROW (pass 63): each
+                        // row is deleted only on its own age-free existence
+                        // proof. An uncertain check preserves THAT row and
+                        // marks the sweep incomplete for retry, without
+                        // blocking rows already proven dangling.
                         val graceCutoff = clock.now().toEpochMilli() - ORPHAN_GRACE_MS
                         for ((entity, item) in valid) {
                             if (entity.createdAtEpochMs >= graceCutoff) continue
@@ -537,38 +665,49 @@ class MediaRepositoryImpl(
                             // proof of absence: a backward wall-clock jump
                             // between promote (file mtime) and register (row
                             // time) makes a live file look grace-fresh while
-                            // its row looks old. Confirm with an age-free
-                            // existence check before deleting the row.
-                            // Guarded like every neighboring sweep step: an
-                            // exists() failure (e.g. canonicalization IO)
-                            // retries next sweep instead of escaping.
-                            val exists = try {
-                                fileStore.exists(item.ref)
+                            // its row looks old. Confirm with an age-free,
+                            // failure-aware existence check before deleting.
+                            val existence = try {
+                                fileStore.existsResult(item.ref)
                             } catch (t: CancellationException) {
                                 throw t
                             } catch (t: Exception) {
-                                success = false
                                 logger?.warn(
                                     TAG,
-                                    "Dangling-row existence check failed: ${t.typeDisplayName()}",
+                                    "Dangling-row existence check threw: ${t.typeDisplayName()}",
                                 )
-                                continue
+                                null
                             }
-                            if (exists) continue
-                            try {
-                                dao.deleteById(entity.id)
-                                logger?.warn(
-                                    TAG,
-                                    "Removed dangling media row ${entity.id} (file missing)",
-                                )
-                            } catch (t: CancellationException) {
-                                throw t
-                            } catch (t: Exception) {
-                                success = false
-                                logger?.warn(
-                                    TAG,
-                                    "Dangling-row reconcile failed: ${t.typeDisplayName()}",
-                                )
+                            when (existence) {
+                                is Result.Success -> {
+                                    if (!existence.value) {
+                                        try {
+                                            dao.deleteById(entity.id)
+                                            logger?.warn(
+                                                TAG,
+                                                "Removed dangling media row ${entity.id} (file missing)",
+                                            )
+                                        } catch (t: CancellationException) {
+                                            throw t
+                                        } catch (t: Exception) {
+                                            success = false
+                                            logger?.warn(
+                                                TAG,
+                                                "Dangling-row reconcile failed: ${t.typeDisplayName()}",
+                                            )
+                                        }
+                                    }
+                                }
+                                is Result.Failure -> {
+                                    logger?.warn(
+                                        TAG,
+                                        "Dangling-row existence check failed: ${existence.error.code}",
+                                    )
+                                    success = false
+                                }
+                                null -> {
+                                    success = false
+                                }
                             }
                         }
                     }
@@ -579,17 +718,45 @@ class MediaRepositoryImpl(
     }
 
     /**
-     * Whether [id]'s row still exists after a cancelled delete. Defaults to
+     * Contains ordinary identity-resolution failures as an uncertain result.
+     * Cancellation and Errors retain the kernel propagation contract.
+     */
+    private suspend fun sameFileResult(firstRef: String, secondRef: String): AppResult<Boolean>? =
+        try {
+            fileStore.sameFile(firstRef, secondRef)
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Exception) {
+            logger?.warn(TAG, "File identity check threw: ${t.typeDisplayName()}")
+            null
+        }
+
+    /** Runs secondary cleanup without replacing the primary DAO throwable. */
+    private suspend fun cleanupAfterFailedDelete(
+        ref: String,
+        operation: String,
+        primary: Throwable,
+    ) {
+        try {
+            deleteFileAfterRowRemoval(ref, operation)
+        } catch (cleanup: Throwable) {
+            if (cleanup !== primary) primary.addSuppressed(cleanup)
+        }
+    }
+
+    /**
+     * Whether [id]'s row still exists after a failed delete. Defaults to
      * true (conservative: keep the file) when the re-check itself fails —
      * a leftover file is swept at startup, a dangling row is user-visible.
      */
-    private suspend fun rowExistsAfterCancel(id: String): Boolean =
+    private suspend fun rowExistsAfterFailedDelete(id: String): Boolean =
         withContext(NonCancellable) {
             try {
                 dao.getById(id) != null
-            } catch (t: CancellationException) {
-                true
-            } catch (t: Exception) {
+            } catch (t: Throwable) {
+                // Conservative even for an Error: never delete the file when
+                // ownership cannot be established, and never mask the primary
+                // DAO failure that brought us here.
                 true
             }
         }

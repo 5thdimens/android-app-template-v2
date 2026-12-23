@@ -29,8 +29,6 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.template.core.notifications.LocalNotificationCenter
-import com.template.core.notifications.UiText
 import com.template.domain.survey.model.Survey
 import com.template.domain.survey.model.SurveyCategory
 import com.template.domain.survey.model.SyncStatus
@@ -75,7 +73,6 @@ fun SubmissionDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val notifier = LocalNotificationCenter.current
     var showAlertsSheet by rememberSaveable { mutableStateOf(false) }
 
     // While a delete is in flight, system Back is swallowed and every
@@ -121,7 +118,7 @@ fun SubmissionDetailScreen(
             state = state,
             onRetry = viewModel::retry,
             onEdit = onEdit,
-            onShare = { notifier?.snackbar(UiText.Res(R.string.fs_share_unavailable)) },
+            onCopyDetails = viewModel::onCopyDetailsClicked,
             onDeleteClicked = viewModel::onDeleteClicked,
             modifier = Modifier
                 .fillMaxSize()
@@ -154,7 +151,7 @@ private fun SubmissionDetailContent(
     state: SubmissionDetailUiState,
     onRetry: () -> Unit,
     onEdit: (String) -> Unit,
-    onShare: () -> Unit,
+    onCopyDetails: () -> Unit,
     onDeleteClicked: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -308,11 +305,11 @@ private fun SubmissionDetailContent(
                                         testTag = "detail_edit_button",
                                     )
                                     CircleIconButton(
-                                        onClick = onShare,
-                                        icon = Icons.Share,
-                                        contentDescription = stringResource(R.string.fs_share),
+                                        onClick = onCopyDetails,
+                                        icon = Icons.Copy,
+                                        contentDescription = stringResource(R.string.fs_copy_details),
                                         enabled = !state.isDeleting,
-                                        testTag = "detail_share_button",
+                                        testTag = "detail_copy_button",
                                     )
                                     CircleIconButton(
                                         onClick = onDeleteClicked,
@@ -567,7 +564,7 @@ private fun SubmissionDetailPreview() {
             ),
             onRetry = {},
             onEdit = {},
-            onShare = {},
+            onCopyDetails = {},
             onDeleteClicked = {},
         )
     }

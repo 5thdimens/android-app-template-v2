@@ -2,7 +2,16 @@ package com.template.feature.fieldsync.newsurvey
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.template.core.foundation.error.AppError
 import com.template.core.foundation.result.Result
+import com.template.domain.location.model.LocationFix
+import com.template.domain.location.model.LocationRequest
+import com.template.domain.location.usecase.GetCurrentLocationUseCase
+import com.template.domain.location.usecase.ObserveLocationUpdatesUseCase
+import com.template.domain.permission.model.AppPermission
+import com.template.domain.permission.model.PermissionState
+import com.template.domain.permission.usecase.CheckPermissionUseCase
+import com.template.domain.permission.usecase.RecordPermissionOutcomeUseCase
 import com.template.domain.survey.model.ExposureCondition
 import com.template.domain.survey.model.Survey
 import com.template.domain.survey.model.SurveyCategory
@@ -28,6 +37,27 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.UUID
+
+/** Typed failure categories for the optional current-location autofill. */
+enum class SurveyLocationError {
+    PERMISSION_DENIED,
+    PROVIDER_OFF,
+    NO_FIX,
+    TIMEOUT,
+    UNAVAILABLE,
+}
+
+/**
+ * Optional GPS autofill state. Kept separate from the editable GPS text
+ * field so a failed or slow fix never clobbers what the user typed.
+ */
+data class SurveyLocationState(
+    val permission: PermissionState = PermissionState.NotDetermined,
+    val permissionResolved: Boolean = false,
+    val isLocating: Boolean = false,
+    val fix: LocationFix? = null,
+    val error: SurveyLocationError? = null,
+)
 
 data class NewSurveyUiState(
     val isLoadingExisting: Boolean = false,
@@ -55,6 +85,8 @@ data class NewSurveyUiState(
     val showErrors: Boolean = false,
     val isSaving: Boolean = false,
     val savedSurveyId: String? = null,
+    /** Optional "use current location" autofill state for the GPS field. */
+    val location: SurveyLocationState = SurveyLocationState(),
 ) {
     val canopyError: Boolean
         get() = showErrors && parsePercent(canopyCover) == null
@@ -138,6 +170,10 @@ class NewSurveyViewModel(
     private val importSurveyPhoto: ImportSurveyPhotoUseCase,
     private val deleteSurveyPhoto: DeleteSurveyPhotoUseCase,
     private val notifier: NotificationCenter,
+    private val checkPermission: CheckPermissionUseCase,
+    private val recordPermissionOutcome: RecordPermissionOutcomeUseCase,
+    private val getCurrentLocation: GetCurrentLocationUseCase,
+    private val observeLocationUpdates: ObserveLocationUpdatesUseCase,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(NewSurveyUiState())
@@ -146,6 +182,7 @@ class NewSurveyViewModel(
     private var saveInFlight = false
     private var existingPopulated = false
     private var existing: Survey? = null
+    private var locationRefreshInFlight = false
 
     init {
         if (surveyId.isNotBlank()) {
@@ -162,6 +199,158 @@ class NewSurveyViewModel(
                 }
             }
         }
+        onScreenResumed()
+    }
+
+    /**
+     * Refreshes location permission + provider state. Call on resume:
+     * the user may have granted permission or enabled location services
+     * in system Settings while the form was stopped.
+     */
+    fun onScreenResumed() {
+        if (locationRefreshInFlight) return
+        locationRefreshInFlight = true
+        viewModelScope.launch {
+            try {
+                val permission = (checkPermission(AppPermission.LOCATION_FINE) as? Result.Success)?.value
+                val providerEnabled = if (permission is PermissionState.Granted) {
+                    getCurrentLocation.isEnabled()
+                } else {
+                    null
+                }
+                _state.update { state ->
+                    val resolvedError = when {
+                        permission == null -> state.location.error
+                        permission is PermissionState.Denied && !permission.canAskAgain ->
+                            SurveyLocationError.PERMISSION_DENIED
+                        permission is PermissionState.Granted && providerEnabled == false ->
+                            SurveyLocationError.PROVIDER_OFF
+                        permission is PermissionState.Granted && providerEnabled == true -> null
+                        else -> null
+                    }
+                    state.copy(
+                        location = state.location.copy(
+                            permission = permission ?: state.location.permission,
+                            permissionResolved = true,
+                            error = if (state.location.isLocating) state.location.error else resolvedError,
+                        ),
+                    )
+                }
+            } finally {
+                locationRefreshInFlight = false
+            }
+        }
+    }
+
+    /** Result of the system location permission dialog. */
+    fun onLocationPermissionResult(granted: Boolean) {
+        viewModelScope.launch {
+            when (val result = recordPermissionOutcome(AppPermission.LOCATION_FINE, granted)) {
+                is Result.Success -> {
+                    _state.update { state ->
+                        state.copy(
+                            location = state.location.copy(
+                                permission = result.value,
+                                permissionResolved = true,
+                                error = if (granted) null else SurveyLocationError.PERMISSION_DENIED,
+                            ),
+                        )
+                    }
+                    if (granted) {
+                        fetchCurrentLocation()
+                    } else {
+                        showError("location_error_permission_denied")
+                    }
+                }
+                is Result.Failure -> {
+                    _state.update { state ->
+                        state.copy(
+                            location = state.location.copy(
+                                permissionResolved = true,
+                                error = SurveyLocationError.PERMISSION_DENIED,
+                            ),
+                        )
+                    }
+                    showError("location_error_permission_denied")
+                }
+            }
+        }
+    }
+
+    /**
+     * Fetches a one-shot high-accuracy fix and fills the editable GPS field
+     * with the same hemisphere/decimal format the parser understands.
+     * Double taps are ignored while a request is in flight; failures keep
+     * whatever the user already typed.
+     */
+    fun fetchCurrentLocation() {
+        if (_state.value.location.isLocating) return
+        _state.update { state ->
+            state.copy(
+                location = state.location.copy(
+                    isLocating = true,
+                    error = null,
+                ),
+            )
+        }
+        viewModelScope.launch {
+            when (val result = getCurrentLocation(LocationRequest.HIGH_ACCURACY)) {
+                is Result.Success -> {
+                    val fix = result.value
+                    _state.update { state ->
+                        state.copy(
+                            gpsText = formatCoordinates(fix.latitude, fix.longitude),
+                            location = state.location.copy(
+                                permission = PermissionState.Granted,
+                                permissionResolved = true,
+                                isLocating = false,
+                                fix = fix,
+                                error = null,
+                            ),
+                        )
+                    }
+                }
+                is Result.Failure -> {
+                    val kind = locationErrorKind(result.error)
+                    _state.update { state ->
+                        state.copy(
+                            location = state.location.copy(
+                                isLocating = false,
+                                error = kind,
+                                permission = if (kind == SurveyLocationError.PERMISSION_DENIED) {
+                                    PermissionState.Denied(canAskAgain = true)
+                                } else {
+                                    state.location.permission
+                                },
+                            ),
+                        )
+                    }
+                    showError(locationErrorKey(kind))
+                }
+            }
+        }
+    }
+
+    /** Deep-links to system location settings (provider off recovery). */
+    fun openLocationSettings() {
+        observeLocationUpdates.openLocationSettings()
+    }
+
+    private fun locationErrorKind(error: AppError): SurveyLocationError = when {
+        error is AppError.Business && error.userFacingKey == "location_error_permission_denied" ->
+            SurveyLocationError.PERMISSION_DENIED
+        error is AppError.Business && error.userFacingKey == "location_error_provider_off" ->
+            SurveyLocationError.PROVIDER_OFF
+        error is AppError.Network && error.code == "ERR_LOCATION_TIMEOUT" ->
+            SurveyLocationError.TIMEOUT
+        else -> SurveyLocationError.UNAVAILABLE
+    }
+
+    private fun locationErrorKey(kind: SurveyLocationError): String = when (kind) {
+        SurveyLocationError.PERMISSION_DENIED -> "location_error_permission_denied"
+        SurveyLocationError.PROVIDER_OFF -> "location_error_provider_off"
+        SurveyLocationError.TIMEOUT -> "location_error_timeout"
+        SurveyLocationError.NO_FIX, SurveyLocationError.UNAVAILABLE -> "location_error_no_fix"
     }
 
     fun onLocationChange(value: String) {

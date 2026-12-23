@@ -1,5 +1,6 @@
 package com.template.uikit.component
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
 import android.net.Uri
@@ -11,14 +12,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -38,9 +40,36 @@ import java.io.File
 private const val MAX_FINITE_ZOOM_SCALE: Float = 100f
 
 /**
+ * Applies a square decode-size cap without turning an existing request into
+ * nested request data. Coil's [ImageRequest.newBuilder] copies the original
+ * data, listeners, cache policies, extras, scale/precision and other options;
+ * only the size resolver is replaced. Non-positive caps retain the original
+ * model, matching Coil's layout-driven sizing behavior.
+ */
+internal fun imageModelWithSizeCap(
+    context: Context,
+    model: Any?,
+    maxDimensionPx: Int?,
+): Any? {
+    if (maxDimensionPx == null || maxDimensionPx <= 0) return model
+    return if (model is ImageRequest) {
+        model.newBuilder()
+            .size(maxDimensionPx, maxDimensionPx)
+            .build()
+    } else {
+        ImageRequest.Builder(context)
+            .data(model)
+            .size(maxDimensionPx, maxDimensionPx)
+            .crossfade(false)
+            .build()
+    }
+}
+
+/**
  * Design-system image (Coil-backed).
  * Accepts display models only (`File`, path `String`, `Uri`, `Drawable`,
- * `@DrawableRes Int`, `Bitmap`, `ImageBitmap`) — never domain entities.
+ * `@DrawableRes Int`, `Bitmap`, `ImageBitmap`, `ImageRequest`) — never domain
+ * entities.
  * `Bitmap`/`ImageBitmap` render directly via foundation `Image` (Coil 3
  * rejects `ImageBitmap` models and crashed composition — found by device
  * test). Drawable resource IDs route to Coil, which maps them natively
@@ -52,7 +81,8 @@ private const val MAX_FINITE_ZOOM_SCALE: Float = 100f
  *
  * [maxDimensionPx], when set, bounds the decode size via an explicit
  * [ImageRequest] (grid thumbnails pass a small cap so a huge-dimension file
- * can never be decoded at full resolution into a thumbnail cell). `null`
+ * can never be decoded at full resolution into a thumbnail cell). An existing
+ * request is copied with its options intact rather than nested as data. `null`
  * keeps Coil's layout-driven sizing (detail view).
  */
 @Composable
@@ -66,18 +96,10 @@ fun Image(
 ) {
     val context = LocalContext.current
     val requestModel: Any? = remember(model, maxDimensionPx, context) {
-        // Coil rejects size <= 0 during composition: treat a
-        // non-positive cap as "no cap" (e.g. derived from an
-        // unmeasured layout pass) instead of crashing the screen.
-        if (maxDimensionPx != null && maxDimensionPx > 0) {
-            ImageRequest.Builder(context)
-                .data(model)
-                .size(maxDimensionPx, maxDimensionPx)
-                .crossfade(false)
-                .build()
-        } else {
-            model
-        }
+        // Coil rejects size <= 0 during composition: the helper treats a
+        // non-positive cap as "no cap" (e.g. derived from an unmeasured
+        // layout pass) instead of crashing the screen.
+        imageModelWithSizeCap(context, model, maxDimensionPx)
     }
     Box(modifier.background(com.template.uikit.theme.Theme.colors.surfaceVariant)) {
         when (model) {
@@ -141,10 +163,27 @@ internal fun clampZoomOffset(
     )
 }
 
+/** Keep fresh [ImageBitmap] wrappers around the same platform bitmap on one identity. */
+private fun zoomableModelIdentity(model: Any?): Any? = when (model) {
+    is ImageBitmap -> try {
+        model.asAndroidBitmap()
+    } catch (_: UnsupportedOperationException) {
+        // Custom ImageBitmap implementations need not have an Android bitmap.
+        model
+    }
+    else -> model
+}
+
 /**
  * Pinch-to-zoom / pan image for detail screens. Double-tap toggles between
  * fit and [doubleTapScale]; pinch clamps to 1f..[maxScale] and resets pan
  * when back at fit. Same display-model contract as [Image].
+ *
+ * [identity] scopes saved scale/pan to an image or record and defaults to
+ * [model] (fresh [ImageBitmap] wrappers use their underlying platform bitmap).
+ * Supply a stable ID when model equality is transient or different records
+ * share a model. It must have stable equality/hash code across recreation and
+ * must change when the displayed image changes.
  */
 @Composable
 fun ZoomableImage(
@@ -154,14 +193,22 @@ fun ZoomableImage(
     contentScale: ContentScale = ContentScale.Fit,
     maxScale: Float = 5f,
     doubleTapScale: Float = 2.5f,
+    identity: Any? = null,
 ) {
-    // Keyed to model: zooming one photo must not leak into the next
-    // (e.g. pages of a HorizontalPager reusing this composable).
-    // Saveable (as primitive floats): rotation/fold/process recreation
-    // restores the user's zoom instead of snapping back to fit.
-    var scale by androidx.compose.runtime.saveable.rememberSaveable(model) { mutableFloatStateOf(1f) }
-    var offsetX by androidx.compose.runtime.saveable.rememberSaveable(model) { mutableFloatStateOf(0f) }
-    var offsetY by androidx.compose.runtime.saveable.rememberSaveable(model) { mutableFloatStateOf(0f) }
+    val stateIdentity = identity ?: zoomableModelIdentity(model)
+    // As with ExpandableText, saveable inputs alone do not validate the
+    // identity during restoration. Keyed groups scope the positional saved
+    // state to this model/record; primitive floats still restore for the
+    // same identity after rotation/fold/process recreation.
+    var scale by key(stateIdentity) {
+        androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(1f) }
+    }
+    var offsetX by key(stateIdentity) {
+        androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0f) }
+    }
+    var offsetY by key(stateIdentity) {
+        androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(0f) }
+    }
     // coerceIn(1f, maxScale) throws when maxScale < 1 (or NaN): sanitize
     // at entry so a bad caller value degrades to non-zoomable, not a crash.
     // +Infinity passes the NaN/<1 checks but would put a non-finite scale
@@ -178,7 +225,7 @@ fun ZoomableImage(
     // Clamping scale alone would leave a pan offset that the new scale
     // cannot justify (image shifted partly off-screen): reset it too —
     // the same reset double-tap uses.
-    LaunchedEffect(safeMaxScale) {
+    LaunchedEffect(stateIdentity, safeMaxScale) {
         if (scale.isNaN() || scale < 1f) scale = 1f
         if (scale > safeMaxScale) {
             scale = safeMaxScale
@@ -190,7 +237,7 @@ fun ZoomableImage(
         modifier = modifier
             .background(com.template.uikit.theme.Theme.colors.surfaceVariant)
             .testTag("zoomable_image")
-            .pointerInput(model, safeMaxScale, safeDoubleTapScale) {
+            .pointerInput(stateIdentity, safeMaxScale, safeDoubleTapScale) {
                 detectTransformGestures { _, pan, zoom, _ ->
                     if (zoom.isNaN()) return@detectTransformGestures
                     val newScale = (scale * zoom).coerceIn(1f, safeMaxScale)
@@ -205,7 +252,7 @@ fun ZoomableImage(
                     offsetY = clamped.y
                 }
             }
-            .pointerInput(model, safeMaxScale, safeDoubleTapScale) {
+            .pointerInput(stateIdentity, safeMaxScale, safeDoubleTapScale) {
                 detectTapGestures(onDoubleTap = {
                     if (scale > 1f) {
                         scale = 1f

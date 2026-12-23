@@ -196,7 +196,11 @@ class RemoteFileRepositoryDeviceTest {
         assertTrue(progress.isNotEmpty())
         assertEquals(payload.size.toLong(), progress.last().first)
 
-        val promoted = store.promoteTempBlob(blob.ref, "application/octet-stream")
+        val promoted = store.promoteTempBlob(
+            blob.ref,
+            "application/octet-stream",
+            maxBytes = 1_000_000,
+        )
         val stored = (promoted as Result.Success).value
         assertTrue(stored.ref.contains("/media/"))
         assertTrue(File(stored.ref).exists())

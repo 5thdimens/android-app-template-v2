@@ -8,8 +8,8 @@ library**: in-app CameraX capture + system Photo Picker import, with every
 file confined to app-private internal storage (never MediaStore, never
 external storage, no `FileProvider`, backup fully excluded).
 
-`AUDIT.md` is the running record of seven deep-audit passes (privacy,
-concurrency, lifecycle, release hardening).
+`AUDIT.md` is the running record of deep-audit passes (privacy,
+concurrency, lifecycle, component behavior, and release hardening).
 
 ## Modules
 
@@ -131,6 +131,19 @@ widgets: `NetworkStatusBanner` (hidden while online) and
 domain states. GPS is foreground-only and never persisted or transmitted
 by `:core:location`.
 
+Wired surfaces: the app shell renders `NetworkStatusBanner` for
+offline / no-internet / metered states (with a Settings action); FieldSync's
+"Transmit Pending Queue" blocks offline and asks confirmation on metered
+connections. New Survey's GPS section embeds `LocationStatusCard`:
+"Use current location" requests permission only after an in-app rationale,
+handles deny/retry/permanent-denial, provider-off and Settings-return
+states, and autofills the editable GPS field with the current fix.
+Submission Detail's Copy action writes a plain-text survey summary through
+`ClipboardPort` (no URIs/intents, success/failure snackbar). Debug builds
+add Settings → Diagnostics (never registered in release): it shows recent
+PII-scrubbed in-memory telemetry with Copy/Clear, and runs an explicit
+remote upload/download round-trip through the production ports.
+
 ## Remote API & file transfer
 
 Inject the domain `RemoteFilePort` (bound in `:app` to `:data`'s
@@ -149,12 +162,25 @@ when (val result = remoteFiles.upload(
 
 // Download into private temp storage (size-capped, SHA-256'd, partial temp
 // deleted on failure/cancel); promote/register when the bytes check out.
-when (val result = remoteFiles.download(url, maxBytes = RemoteFilePort.DEFAULT_MAX_BYTES)
+// Reuse the originating download cap at promotion (the boundary is inclusive).
+val downloadCap = RemoteFilePort.DEFAULT_MAX_BYTES
+when (val result = remoteFiles.download(url, maxBytes = downloadCap)
     { received, total -> /* progress UI */ }) {
-    is Result.Success -> store.promoteTempBlob(result.value.ref, "application/pdf")
+    is Result.Success -> store.promoteTempBlob(
+        result.value.ref,
+        "application/pdf",
+        maxBytes = downloadCap,
+    )
     is Result.Failure -> { /* AppError.Network: offline / HTTP status / IO */ }
 }
 ```
+
+`StoredBlob` does not retain the originating cap, so callers must thread the
+same save/download `maxBytes` into promotion and must not mutate the writable
+temp ref while promotion is running. A legacy `FileStorePort` that
+only implements two-arg promotion accepts the standard default cap through the
+compatibility default but returns `ERR_FILE_CAP_UNSUPPORTED` for a custom cap
+until it implements the cap-aware overload.
 
 Client behaviour (`:core:remote`): requests fail fast with
 `ERR_NETWORK_OFFLINE` when `NetworkPort` reports no validated internet;
@@ -230,6 +256,18 @@ The media journey also grants CAMERA and drains the notification queue
 in its own `@Before`, so it stays green in full-suite runs (AGP
 reinstalls wipe manual grants; the process-lifetime notification queue
 would otherwise render a previous test's snackbar over Capture).
+`LocationE2ETest` needs a fresh install (location not yet granted) and an
+emulator GPS feed, for example a host loop running
+`adb emu geo fix -122.6784 45.5152` while the test runs.
+`CameraJourneyE2ETest` also needs a fresh install to exercise the real
+system camera-permission dialog, and expects the rear-only emulator camera
+for the unavailable-lens recovery check.
+`DiagnosticsE2ETest#remoteUploadAndDownload_roundTripThroughProductionPorts`
+is skipped for the default placeholder backend; to exercise it, build with
+`-PapiBaseUrl=https://localhost:8443/api/`, run a local HTTPS mock with a
+test CA trusted only by the disposable emulator's user store (debug builds
+trust user CAs via `debug-overrides`; release keeps system trust only),
+and `adb reverse tcp:8443 tcp:8443`.
 CI runs the connected suites on an API 36 emulator (see
 `.github/workflows/build.yml`); verify release readiness locally with
 `./gradlew verifyModuleDag verifyUiKitOnly verifyDesignTokens lintDebug
@@ -260,10 +298,19 @@ keyPassword=...
 ```
 
 `.gitignore` covers `*.jks`, `*.keystore` and `key.properties` — never commit
-signing material. Without credentials the release APK is built unsigned
-(`app-release-unsigned.apk`). Keep rules live in `app/proguard-rules.pro`
-(serialization/Nav3, Room `_Impl`, Koin, enums); always verify a minified
-build on a real device after touching them.
+signing material. **Keep the keystore itself outside the repo tree**
+— anywhere outside it, e.g. `~/.config/android-app-template-v2/`: gitignoring a
+keystore inside the tree still leaks the release key when the directory is
+zipped/synced/shared (pass-63); point `storeFile`/TEMPLATE_KEYSTORE at the
+outside path. Without credentials the release APK is built unsigned
+(`app-release-unsigned.apk`) for local smoke builds, but the CI tag pipeline
+sets `TEMPLATE_REQUIRE_RELEASE_SIGNING=true`, which hard-gates
+`assembleRelease`/`bundleRelease` on complete credentials, a valid release
+URL, and certificate pins (`TEMPLATE_CERT_PINS` env or `-PapiCertPins=…`,
+comma-separated `hostname=sha256/<base64>`; tag builds also upload the
+signed APK/AAB as workflow artifacts). Keep rules live in
+`app/proguard-rules.pro` (serialization/Nav3, Room `_Impl`, Koin, enums);
+always verify a minified build on a real device after touching them.
 
 ## Privacy contract (non-negotiable when forking)
 

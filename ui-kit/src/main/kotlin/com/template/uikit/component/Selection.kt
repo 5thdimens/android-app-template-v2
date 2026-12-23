@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.tooling.preview.Preview
 import com.template.uikit.theme.Icons
 import com.template.uikit.theme.Theme
+import kotlin.math.abs
 
 enum class ToggleState { ON, OFF, INDETERMINATE }
 
@@ -159,10 +160,11 @@ private fun sanitizeRange(range: ClosedFloatingPointRange<Float>): ClosedFloatin
 
 /**
  * Upper bound on slider [Slider]-style discrete steps. Material builds a
- * tick array of `steps + 1` entries: `Int.MAX_VALUE` steps overflows that
- * size to a negative array length and crashes composition (probed), and
- * even a merely huge count would draw thousands of ticks per frame.
- * 1000 ticks is far beyond any real discrete slider.
+ * tick array of `steps + 2` entries (both endpoints plus interior ticks):
+ * `Int.MAX_VALUE` steps overflows that size to a negative array length and
+ * crashes composition (probed), and even a merely huge count would draw
+ * thousands of ticks per frame. 1000 ticks is far beyond any real
+ * discrete slider.
  */
 private const val MAX_SLIDER_STEPS = 1000
 
@@ -172,6 +174,53 @@ private fun sanitizeSteps(steps: Int): Int = steps.coerceIn(0, MAX_SLIDER_STEPS)
  * would poison the thumb fraction: degrade NaN to the range start. */
 private fun Float.sanitizedValueIn(range: ClosedFloatingPointRange<Float>): Float =
     if (isNaN()) range.start else coerceIn(range)
+
+/**
+ * The single controlled-value policy for initial and external slider values.
+ * Continuous sliders only clamp; discrete sliders use Material's nearest-tick
+ * calculation, with the lower tick winning an exact tie. [range] and [steps]
+ * must already be sanitized. Applying this before Material's constructor is
+ * essential: constructors retain raw off-tick values while setters snap them.
+ */
+internal fun Float.controlledValueIn(
+    range: ClosedFloatingPointRange<Float>,
+    steps: Int,
+): Float {
+    val coerced = sanitizedValueIn(range)
+    if (steps <= 0) return coerced
+
+    val lastIndex = steps + 1
+    var closest = coerced
+    var closestDistance = Float.POSITIVE_INFINITY
+    for (index in 0..lastIndex) {
+        // Keep Material's Double interpolation and Float distance comparison so
+        // wrapper-controlled values land on exactly the same ticks as setters.
+        val tick = (range.start.toDouble() +
+            (range.endInclusive.toDouble() - range.start.toDouble()) *
+            index.toDouble() / lastIndex.toDouble()).toFloat()
+        val distance = abs(tick - coerced)
+        if (distance < closestDistance) {
+            closest = tick
+            closestDistance = distance
+        }
+    }
+    return closest
+}
+
+/**
+ * Applies an ordered, already-controlled target without letting the old opposite
+ * thumb clamp a disjoint translation. Moving above the old end requires writing
+ * the end first; downward translations and overlapping targets write start first.
+ */
+internal fun RangeSliderState.setControlledRange(start: Float, end: Float) {
+    if (start > endValue) {
+        endValue = end
+        startValue = start
+    } else {
+        startValue = start
+        endValue = end
+    }
+}
 
 /** Single-value slider. Identify the value with a label/`Text` at the call site. */
 @Composable
@@ -194,20 +243,20 @@ fun Slider(
     // that throw inside SliderState; sanitize instead of crashing.
     val safeRange = sanitizeRange(valueRange)
     val safeSteps = sanitizeSteps(steps)
+    val controlledValue = value.controlledValueIn(safeRange, safeSteps)
     val sliderState = remember(safeRange, safeSteps) {
-        SliderState(value.sanitizedValueIn(safeRange), safeSteps, safeRange)
+        SliderState(controlledValue, safeSteps, safeRange)
     }
-    val currentValue by rememberUpdatedState(value)
-    LaunchedEffect(value, safeRange, safeSteps) {
-        if (!sliderState.isDragging && sliderState.value != value) {
-            sliderState.value = value.sanitizedValueIn(safeRange)
+    val currentValue by rememberUpdatedState(controlledValue)
+    LaunchedEffect(controlledValue, safeRange, safeSteps) {
+        if (!sliderState.isDragging && sliderState.value != controlledValue) {
+            sliderState.value = controlledValue
         }
     }
     LaunchedEffect(sliderState) {
         snapshotFlow { sliderState.isDragging }.collect { dragging ->
             if (!dragging) {
-                val target = currentValue.sanitizedValueIn(safeRange)
-                if (sliderState.value != target) sliderState.value = target
+                if (sliderState.value != currentValue) sliderState.value = currentValue
             }
         }
     }
@@ -424,37 +473,46 @@ fun RangeSlider(
     // valueRange/steps the same way as [Slider].
     val safeRange = sanitizeRange(valueRange)
     val safeSteps = sanitizeSteps(steps)
-    val orderedStart = minOf(value.start, value.endInclusive).sanitizedValueIn(safeRange)
-    val orderedEnd = maxOf(value.start, value.endInclusive).sanitizedValueIn(safeRange)
+    val controlledStart = minOf(value.start, value.endInclusive)
+        .controlledValueIn(safeRange, safeSteps)
+    val controlledEnd = maxOf(value.start, value.endInclusive)
+        .controlledValueIn(safeRange, safeSteps)
     val rangeState = remember(safeRange, safeSteps) {
         RangeSliderState(
-            orderedStart,
-            orderedEnd,
+            controlledStart,
+            controlledEnd,
             safeSteps,
             safeRange,
         )
     }
-    LaunchedEffect(value, safeRange, safeSteps) {
-        if (rangeState.startValue != orderedStart || rangeState.endValue != orderedEnd) {
-            rangeState.startValue = orderedStart
-            rangeState.endValue = orderedEnd
+    // RangeSliderState exposes no public dragging flag, so drag state is
+    // tracked from the value-change callbacks: external values must not be
+    // written into the state mid-drag (a transforming parent — snap,
+    // min-separation — would fight the thumb the gesture is driving and
+    // the thumbs jitter until drag end). External changes apply while
+    // idle; the parent's authoritative range is resynced at drag end.
+    var isDragging by remember { mutableStateOf(false) }
+    LaunchedEffect(controlledStart, controlledEnd, safeRange, safeSteps, isDragging) {
+        if (!isDragging &&
+            (rangeState.startValue != controlledStart || rangeState.endValue != controlledEnd)
+        ) {
+            rangeState.setControlledRange(controlledStart, controlledEnd)
         }
     }
-    // RangeSliderState exposes no public dragging flag, so a transforming
-    // parent's mid-drag value is resynced here at drag end (the external
-    // effect above may also have applied it mid-drag; both converge to
-    // the same authoritative range).
-    val currentStart by rememberUpdatedState(orderedStart)
-    val currentEnd by rememberUpdatedState(orderedEnd)
+    val currentStart by rememberUpdatedState(controlledStart)
+    val currentEnd by rememberUpdatedState(controlledEnd)
     MaterialRangeSlider(
         state = rangeState,
-        onValueChange = onValueChange,
+        onValueChange = { range ->
+            isDragging = true
+            onValueChange(range)
+        },
         modifier = modifier,
         enabled = enabled,
         onValueChangeFinished = {
+            isDragging = false
             if (rangeState.startValue != currentStart || rangeState.endValue != currentEnd) {
-                rangeState.startValue = currentStart
-                rangeState.endValue = currentEnd
+                rangeState.setControlledRange(currentStart, currentEnd)
             }
             onValueChangeFinished?.invoke()
         },

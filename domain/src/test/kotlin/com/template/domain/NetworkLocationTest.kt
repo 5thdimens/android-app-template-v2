@@ -1,6 +1,7 @@
 package com.template.domain
 
 import com.template.core.foundation.error.AppError
+import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
 import com.template.domain.location.model.LocationFix
 import com.template.domain.location.model.LocationPriority
@@ -180,6 +181,26 @@ class NetworkLocationTest {
     }
 
     @Test
+    fun observeNetwork_synchronousGetterFailure_isRetriedAndContained() = runTest {
+        var acquisitions = 0
+        val port = object : NetworkPort {
+            override val state: Flow<NetworkState>
+                get() {
+                    acquisitions++
+                    throw IllegalStateException("getter died")
+                }
+
+            override suspend fun current(): NetworkState = NetworkState.OFFLINE
+            override fun openNetworkSettings() = Unit
+        }
+
+        val emissions = ObserveNetworkUseCase(port)().toList()
+
+        assertEquals(listOf(NetworkState.OFFLINE), emissions)
+        assertEquals(4, acquisitions) // initial acquisition + three retries
+    }
+
+    @Test
     fun observeNetwork_persistentFailureAfterSeed_degradesInsteadOfLooping() = runTest {
         // Port re-emits its OFFLINE seed before EVERY failed registration.
         // The seed must not reset the retry budget per resubscribe, or
@@ -284,6 +305,24 @@ class NetworkLocationTest {
         val failure = emissions.single() as Result.Failure
         assertTrue(failure.error is AppError.System)
         assertEquals("ERR_LOCATION_OBSERVE_FAILED", failure.error.code)
+    }
+
+    @Test
+    fun observeLocationUpdates_synchronousFactoryFailure_isRetriedAndContained() = runTest {
+        var acquisitions = 0
+        val port = object : FakeLocationPort() {
+            override fun updates(request: LocationRequest): Flow<AppResult<LocationFix>> {
+                acquisitions++
+                throw IllegalStateException("factory died")
+            }
+        }
+
+        val emissions = ObserveLocationUpdatesUseCase(port)().toList()
+
+        assertEquals(1, emissions.size)
+        val failure = emissions.single() as Result.Failure
+        assertEquals("ERR_LOCATION_OBSERVE_FAILED", failure.error.code)
+        assertEquals(4, acquisitions) // initial acquisition + three retries
     }
 
     @Test

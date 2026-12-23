@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.template.core.foundation.result.Result
 import com.template.core.notifications.NotificationCenter
 import com.template.core.notifications.NotificationSeverity
+import com.template.core.notifications.UiText
+import com.template.domain.network.usecase.ObserveNetworkUseCase
 import com.template.domain.survey.model.Survey
 import com.template.domain.survey.model.SurveyCategory
 import com.template.domain.survey.model.SyncStatus
@@ -16,6 +18,7 @@ import com.template.domain.survey.usecase.ObserveSurveysUseCase
 import com.template.domain.survey.usecase.ObserveTemplatesDownloadedUseCase
 import com.template.domain.survey.usecase.SignOutUseCase
 import com.template.domain.survey.usecase.SyncAllPendingUseCase
+import com.template.feature.fieldsync.R
 import com.template.feature.fieldsync.common.surveyErrorKeyToUiText
 import com.template.feature.fieldsync.common.toSurveyUiText
 import kotlinx.coroutines.CancellationException
@@ -88,6 +91,7 @@ class SurveysViewModel(
     private val signOut: SignOutUseCase,
     private val deleteSurveyPhoto: DeleteSurveyPhotoUseCase,
     private val notifier: NotificationCenter,
+    private val observeNetwork: ObserveNetworkUseCase,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SurveysUiState())
@@ -149,6 +153,27 @@ class SurveysViewModel(
         syncInFlight = true
         viewModelScope.launch {
             try {
+                val network = (observeNetwork.current() as? Result.Success)?.value
+                if (network == null) {
+                    showGenericError()
+                    return@launch
+                }
+                if (!network.isOnline) {
+                    notifier.snackbar(
+                        UiText.Res(R.string.fs_error_offline_sync),
+                        severity = NotificationSeverity.WARNING,
+                    )
+                    return@launch
+                }
+                if (network.isMetered) {
+                    val proceed = notifier.confirmDialog(
+                        title = UiText.Res(R.string.fs_metered_sync_title),
+                        message = UiText.Res(R.string.fs_metered_sync_message),
+                        confirmLabel = UiText.Res(R.string.fs_continue),
+                        dismissLabel = UiText.Res(R.string.fs_cancel),
+                    )
+                    if (!proceed) return@launch
+                }
                 if (syncAllPending() is Result.Failure) {
                     showGenericError()
                 }

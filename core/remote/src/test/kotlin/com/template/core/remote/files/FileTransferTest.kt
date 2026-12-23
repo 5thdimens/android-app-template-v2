@@ -11,6 +11,10 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
+import okio.BufferedSource
+import okio.Source
+import okio.Timeout
+import okio.buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -18,6 +22,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 import retrofit2.Response
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.time.Instant
 
@@ -28,6 +33,27 @@ private class TrackingInputStream(bytes: ByteArray) : ByteArrayInputStream(bytes
     override fun close() {
         closed = true
         super.close()
+    }
+}
+
+private class CloseThrowingSource(
+    private val bytes: ByteArray,
+    private val failure: Throwable = IOException("body close failed"),
+) : Source {
+    private var offset = 0
+
+    override fun read(sink: Buffer, byteCount: Long): Long {
+        if (offset >= bytes.size) return -1L
+        val count = minOf(byteCount, (bytes.size - offset).toLong()).toInt()
+        sink.write(bytes, offset, count)
+        offset += count
+        return count.toLong()
+    }
+
+    override fun timeout(): Timeout = Timeout.NONE
+
+    override fun close() {
+        throw failure
     }
 }
 
@@ -211,6 +237,46 @@ class FileTransferTest {
         val error = (result as Result.Failure).error
         assertEquals("ERR_HTTP_503", error.code)
         assertEquals(0, store.saveCalls)
+    }
+
+    @Test
+    fun saveToTemp_bodyCloseThrows_returnsStoreSuccessWithoutMaskingBlob() = runBlocking {
+        val store = FakeFileStore()
+        val body = object : okhttp3.ResponseBody() {
+            override fun contentType() = "application/octet-stream".toMediaType()
+            override fun contentLength(): Long = 5L
+            override fun source(): BufferedSource =
+                CloseThrowingSource("hello".toByteArray()).buffer()
+        }
+        val response: Response<okhttp3.ResponseBody> = Response.success(body)
+
+        val result = response.saveToTemp(store, maxBytes = 1024)
+
+        assertTrue("close failure must not discard a stored temp blob, was $result", result is Result.Success)
+        assertEquals("hello", store.savedBytes?.decodeToString())
+        assertEquals("private://tmp/blob_5.bin", (result as Result.Success).value.ref)
+    }
+
+    @Test
+    fun saveToTemp_bodyCloseThrowsError_returnsStoreSuccessWithoutMaskingBlob() = runBlocking {
+        // Pass-63 S2: an Error (not just Exception) from close() after a
+        // completed save must not discard the stored temp blob's ref.
+        val store = FakeFileStore()
+        val body = object : okhttp3.ResponseBody() {
+            override fun contentType() = "application/octet-stream".toMediaType()
+            override fun contentLength(): Long = 5L
+            override fun source(): BufferedSource =
+                CloseThrowingSource(
+                    "hello".toByteArray(),
+                    failure = AssertionError("close boom"),
+                ).buffer()
+        }
+        val response: Response<okhttp3.ResponseBody> = Response.success(body)
+
+        val result = response.saveToTemp(store, maxBytes = 1024)
+
+        assertTrue("close Error must not discard a stored temp blob, was $result", result is Result.Success)
+        assertEquals("private://tmp/blob_5.bin", (result as Result.Success).value.ref)
     }
 
     @Test

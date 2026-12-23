@@ -25,6 +25,8 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.security.MessageDigest
 import java.time.Instant
 
@@ -446,14 +448,144 @@ class AppFileStoreTest {
         val outside = File(context.cacheDir, "escape-target.txt").apply { writeText("x") }
         val mediaDir = File(context.filesDir, "media").apply { mkdirs() }
         val link = File(mediaDir, "escape-link.jpg")
-        android.system.Os.symlink(outside.absolutePath, link.absolutePath)
+        Files.createSymbolicLink(link.toPath(), outside.toPath())
+        assertEquals(
+            "symlink precondition",
+            outside.absolutePath,
+            Files.readSymbolicLink(link.toPath()).toString(),
+        )
 
         val result = store.delete(link.absolutePath)
 
         assertTrue(result is Result.Success)
         assertTrue("symlink target outside media must survive", outside.exists())
+        assertEquals(
+            "outside-pointing link itself must survive refusal",
+            outside.absolutePath,
+            Files.readSymbolicLink(link.toPath()).toString(),
+        )
         link.delete()
         outside.delete()
+    }
+
+    @Test
+    fun delete_refusesOutsideRootSymlinkEntryPointingInsideMedia() = runTest {
+        val mediaDir = File(context.filesDir, "media").apply { mkdirs() }
+        val target = File(mediaDir, "inside-${System.nanoTime()}.jpg").apply {
+            writeBytes(byteArrayOf(1, 2, 3))
+        }
+        val outsideLink = File(context.filesDir, "stray-link-${System.nanoTime()}")
+        Files.createSymbolicLink(outsideLink.toPath(), target.toPath())
+        try {
+            val result = store.delete(outsideLink.absolutePath)
+
+            assertTrue(result is Result.Success)
+            assertTrue(
+                "a symlink entry outside media/tmp/survey must survive refused delete",
+                Files.isSymbolicLink(outsideLink.toPath()),
+            )
+            assertTrue("the inside target must survive", target.exists())
+        } finally {
+            outsideLink.delete()
+            target.delete()
+        }
+    }
+
+    @Test
+    fun delete_internalSymlinkUnlinksAliasWithoutDeletingTarget() = runTest {
+        val stored = (store.saveImageStream(ByteArrayInputStream(pngBytes()), "image/png")
+            as Result.Success).value
+        val target = File(stored.ref)
+        val alias = File(target.parentFile, "delete-alias-${target.name}")
+        Files.createSymbolicLink(alias.toPath(), target.toPath())
+        try {
+            val result = store.delete(alias.absolutePath)
+
+            assertTrue(result is Result.Success)
+            assertFalse("the confined alias entry should be unlinked", alias.exists())
+            assertTrue("deleting an alias must not delete its target", target.exists())
+        } finally {
+            alias.delete()
+            target.delete()
+        }
+    }
+
+    @Test
+    fun delete_internalDirectorySymlinkUnlinksAliasWithoutDeletingTarget() = runTest {
+        val mediaDir = File(context.filesDir, "media").apply { mkdirs() }
+        val targetDir = File(mediaDir, "dir-${System.nanoTime()}").apply { mkdirs() }
+        val kept = File(targetDir, "keep.txt").apply { writeText("keep") }
+        val alias = File(mediaDir, "dir-alias-${System.nanoTime()}")
+        Files.createSymbolicLink(alias.toPath(), targetDir.toPath())
+        try {
+            val result = store.delete(alias.absolutePath)
+
+            assertTrue(result is Result.Success)
+            assertFalse(
+                "a confined directory alias entry must be unlinked",
+                Files.exists(alias.toPath(), LinkOption.NOFOLLOW_LINKS),
+            )
+            assertTrue("the target directory must survive", targetDir.isDirectory)
+            assertTrue("the target directory contents must survive", kept.exists())
+        } finally {
+            Files.deleteIfExists(alias.toPath())
+            kept.delete()
+            targetDir.delete()
+        }
+    }
+
+    @Test
+    fun delete_fileReplacedByDirectoryBeforeRecheck_isRefusedAndDirectorySurvives() = runTest {
+        val mediaDir = File(context.filesDir, "media").apply { mkdirs() }
+        val target = File(mediaDir, "swap-${System.nanoTime()}").apply {
+            writeBytes(byteArrayOf(1, 2, 3))
+        }
+        store.beforeDeleteRecheck = {
+            assertTrue(target.delete())
+            assertTrue(target.mkdirs())
+        }
+        try {
+            val result = store.delete(target.absolutePath)
+
+            assertTrue("a ref that became a directory must fail closed", result is Result.Failure)
+            assertTrue("the replacement directory must survive", target.isDirectory)
+        } finally {
+            store.beforeDeleteRecheck = null
+            target.delete()
+        }
+    }
+
+    @Test
+    fun delete_parentSymlinkRetargetAfterConfirmation_doesNotDeleteOutsideFile() = runTest {
+        val mediaDir = File(context.filesDir, "media").apply { mkdirs() }
+        val insideDir = File(mediaDir, "inside-${System.nanoTime()}").apply { mkdirs() }
+        val outsideDir = File(context.cacheDir, "outside-${System.nanoTime()}").apply { mkdirs() }
+        val insideFile = File(insideDir, "target.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val outsideFile = File(outsideDir, "target.jpg").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+        val parentLink = File(mediaDir, "parent-link-${System.nanoTime()}")
+        Files.createSymbolicLink(parentLink.toPath(), insideDir.toPath())
+        val ref = File(parentLink, "target.jpg").absolutePath
+        store.beforeDeleteUnlink = {
+            Files.delete(parentLink.toPath())
+            Files.createSymbolicLink(parentLink.toPath(), outsideDir.toPath())
+        }
+        try {
+            val result = store.delete(ref)
+
+            assertTrue(result is Result.Success)
+            assertTrue(
+                "parent-symlink retarget must not redirect delete outside roots",
+                outsideFile.exists(),
+            )
+            assertFalse("the originally confined entry is unlinked", insideFile.exists())
+        } finally {
+            store.beforeDeleteUnlink = null
+            Files.deleteIfExists(parentLink.toPath())
+            insideFile.delete()
+            insideDir.delete()
+            outsideFile.delete()
+            outsideDir.delete()
+        }
     }
 
     @Test
@@ -467,6 +599,31 @@ class AppFileStoreTest {
         assertTrue(result is Result.Success)
         assertTrue("non-media private file must survive delete(ref)", stray.exists())
         stray.delete()
+    }
+
+    @Test
+    fun existsResult_malformedRefIsFailureNotProvenAbsence() = runTest {
+        val result = store.existsResult("malformed\u0000ref")
+
+        assertTrue("canonicalization/ref resolution failure must be explicit", result is Result.Failure)
+        assertEquals("ERR_FILE_IO_FAILED", (result as Result.Failure).error.code)
+    }
+
+    @Test
+    fun existsResult_storageInitializationFailureIsFailureNotProvenAbsence() = runTest {
+        val media = File(context.filesDir, "media")
+        media.deleteRecursively()
+        assertTrue("test setup must replace media dir with a file", media.createNewFile())
+        val brokenStore = AppFileStore(context)
+        try {
+            val result = brokenStore.existsResult(File(media, "row.jpg").absolutePath)
+
+            assertTrue("storage initialization failure must be explicit", result is Result.Failure)
+            assertEquals("ERR_FILE_IO_FAILED", (result as Result.Failure).error.code)
+        } finally {
+            media.delete()
+            media.mkdirs()
+        }
     }
 
     // -- Generic blob APIs (remote download/upload support) -----------------
@@ -574,7 +731,7 @@ class AppFileStoreTest {
         val outside = File(context.cacheDir, "escape-target.txt").apply { writeText("x") }
         val tmpDir = File(context.filesDir, "tmp").apply { mkdirs() }
         val link = File(tmpDir, "escape-link.bin")
-        android.system.Os.symlink(outside.absolutePath, link.absolutePath)
+        Files.createSymbolicLink(link.toPath(), outside.toPath())
 
         val result = store.openReadStream(link.absolutePath)
 

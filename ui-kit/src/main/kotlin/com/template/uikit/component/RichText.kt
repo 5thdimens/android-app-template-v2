@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -17,6 +18,10 @@ import com.template.uikit.theme.Theme
  * Long-form text clamped to [collapsedMaxLines] with an expand/collapse
  * affordance (read-more pattern for notes/observations). Expansion state
  * survives config changes. Copy is caller-supplied/localised.
+ *
+ * [identity] scopes the saved expansion to a record. It defaults to [text];
+ * supply a stable record ID when different records can have identical copy.
+ * The identity must have stable equality/hash code across recreation.
  */
 @Composable
 fun ExpandableText(
@@ -28,15 +33,23 @@ fun ExpandableText(
     role: TextRole = TextRole.BODY_MEDIUM,
     color: TextColor = TextColor.DEFAULT,
     initiallyExpanded: Boolean = false,
+    identity: Any? = null,
 ) {
-    // Keyed by the text itself: a rebound slot (list recycling, a new
-    // record in the same position) must not inherit the previous
-    // record's expanded state.
-    var expanded by rememberSaveable(text, collapsedMaxLines) { mutableStateOf(initiallyExpanded) }
+    val stateIdentity = identity ?: text
+    // rememberSaveable inputs are not validated during restoration. A keyed
+    // composition group changes the positional saveable key, so a restored
+    // value is consumed only for the same record, while same-record
+    // recreation still restores it. This retains positional scoping (unlike
+    // rememberSaveable's deprecated custom `key` parameter).
+    var expanded by key(stateIdentity, collapsedMaxLines) {
+        rememberSaveable { mutableStateOf(initiallyExpanded) }
+    }
     // The toggle only makes sense when the collapsed layout actually
     // ellipsizes (or the text is currently expanded): short text that
     // fits showed a no-op "Read more" that merely flipped its label.
-    var showToggle by remember(text, collapsedMaxLines) { mutableStateOf(initiallyExpanded) }
+    var showToggle by remember(stateIdentity, text, collapsedMaxLines) {
+        mutableStateOf(initiallyExpanded)
+    }
     Column(modifier = modifier.testTag("expandable_text")) {
         Text(
             text = text,

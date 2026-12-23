@@ -426,7 +426,11 @@ fun AdaptiveNavigation(
                             label = item.label,
                             selected = index == selectedIndex,
                             onClick = { onSelect(index) },
-                            icon = item.icon,
+                            icon = if (index == selectedIndex) {
+                                item.selectedIcon ?: item.icon
+                            } else {
+                                item.icon
+                            },
                             badgeText = item.badgeText,
                             badgeDot = item.badgeDot,
                             enabled = item.enabled,

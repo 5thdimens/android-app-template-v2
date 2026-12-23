@@ -23,9 +23,16 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.template.core.notifications.NotificationCenter
+import com.template.domain.survey.port.SessionPort
+import com.template.domain.survey.port.SurveyRepositoryPort
+import kotlinx.coroutines.runBlocking
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koin.core.context.GlobalContext
 
 /**
  * End-to-end FieldSync journey against the real app on a physical device:
@@ -45,6 +52,16 @@ class FieldSyncJourneyE2ETest {
 
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
+
+    @Before
+    fun resetFieldSyncState() {
+        runBlocking {
+            val koin = GlobalContext.get()
+            koin.get<SurveyRepositoryPort>().clearAllSurveys()
+            koin.get<SessionPort>().signOut()
+            koin.get<NotificationCenter>().clear()
+        }
+    }
 
     /**
      * Dismisses the IME the way a user reading search results would.
@@ -79,6 +96,12 @@ class FieldSyncJourneyE2ETest {
         // after the credential replacements the IME window is still
         // settling its insets on a loaded emulator, and a bare
         // assertIsDisplayed races that layout.
+        // API 37: semantics replacements focus the fields and raise the
+        // IME, which covers the lower card (the button sits below the
+        // fold until the keyboard is dismissed — prod side now also
+        // imePads the scroll viewport, pass 65). Dismiss it like a user
+        // would before asserting the CTA is displayed.
+        dismissIme()
         composeRule.waitUntil(timeoutMillis = 10_000) {
             runCatching {
                 composeRule.onNodeWithText("Sign in").assertIsDisplayed()

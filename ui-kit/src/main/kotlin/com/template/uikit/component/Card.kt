@@ -15,9 +15,7 @@ import androidx.compose.material3.ListItem as MaterialListItem
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface as MaterialSurface
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -292,30 +290,20 @@ fun ListItem(
     leadingIcon: Icons? = null,
     trailingText: String? = null,
 ) {
-    // MaterialListItem has no enabled/dimmed variant of its own; a disabled
-    // row dims via the ambient content color (all slots use role=null /
-    // IconTint.DEFAULT, i.e. ambient) plus disabled() semantics.
-    val ambientContent = LocalContentColor.current
-    val itemModifier = if (enabled) {
-        modifier
-    } else {
-        modifier.semantics { disabled() }
-    }
-    CompositionLocalProvider(
-        LocalContentColor provides
-            if (enabled) ambientContent else Theme.colors.onSurfaceVariant,
+    // Material's current non-clickable overload owns both disabled semantics
+    // and the disabled container/slot colors. Forwarding enabled keeps those
+    // behaviors in one place instead of overriding its ambient content color.
+    MaterialListItem(
+        modifier = modifier,
+        enabled = enabled,
+        supportingContent = supporting?.let { text -> { Text(text = text, role = null) } },
+        overlineContent = overline?.let { text -> { Text(text = text, role = null) } },
+        leadingContent = leadingIcon?.let { glyph ->
+            { Icon(icon = glyph, contentDescription = null) }
+        },
+        trailingContent = trailingText?.let { text -> { Text(text = text, role = null) } },
     ) {
-        MaterialListItem(
-            modifier = itemModifier,
-            supportingContent = supporting?.let { text -> { Text(text = text, role = null) } },
-            overlineContent = overline?.let { text -> { Text(text = text, role = null) } },
-            leadingContent = leadingIcon?.let { glyph ->
-                { Icon(icon = glyph, contentDescription = null) }
-            },
-            trailingContent = trailingText?.let { text -> { Text(text = text, role = null) } },
-        ) {
-            Text(text = headline, role = null)
-        }
+        Text(text = headline, role = null)
     }
 }
 

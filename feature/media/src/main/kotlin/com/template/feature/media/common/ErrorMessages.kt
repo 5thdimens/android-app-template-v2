@@ -14,6 +14,7 @@ fun messageKeyToRes(key: String): Int = when (key) {
     "media_error_not_found" -> R.string.media_error_not_found
     "media_error_camera_busy" -> R.string.media_error_camera_busy
     "media_error_camera_timeout" -> R.string.media_error_camera_timeout
+    "media_error_camera_unavailable" -> R.string.media_error_camera_unavailable
     "location_error_permission_denied" -> R.string.media_error_location_permission_denied
     "location_error_provider_off" -> R.string.media_error_location_provider_off
     "location_error_no_fix" -> R.string.media_error_location_no_fix
@@ -41,6 +42,7 @@ fun AppError.userFacingKeyOrGeneric(): String =
         ) {
             "ERR_CAMERA_BUSY" -> "media_error_camera_busy"
             "ERR_CAMERA_CAPTURE_TIMEOUT" -> "media_error_camera_timeout"
+            "ERR_CAMERA_UNAVAILABLE" -> "media_error_camera_unavailable"
             "ERR_LOCATION_TIMEOUT" -> "location_error_timeout"
             else -> "media_error_generic"
         }

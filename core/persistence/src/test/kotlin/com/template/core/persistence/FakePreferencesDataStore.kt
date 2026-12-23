@@ -54,6 +54,9 @@ internal class FakePreferencesDataStore : DataStore<Preferences> {
      */
     var writeDelayMillis: Long = 0
 
+    /** When true, [updateData] commits + notifies, then throws (lost ack). */
+    var commitThenThrowWrites: Boolean = false
+
     var dataCollections: Int = 0
     var updateCalls: Int = 0
 
@@ -81,6 +84,24 @@ internal class FakePreferencesDataStore : DataStore<Preferences> {
         }
         current = transform(current)
         updates.emit(current) // notify ACTIVE collectors (hot store semantics)
+        if (commitThenThrowWrites) throw IOException("lost ack after commit")
         return current
     }
+}
+
+/** DataStore whose [data] GETTER fails before a flow can be returned. */
+internal class GetterFailingDataStore(
+    private val delegate: DataStore<Preferences>,
+) : DataStore<Preferences> by delegate {
+    var failuresBeforeSuccess: Int = 0
+    var acquisitions: Int = 0
+
+    override val data: Flow<Preferences>
+        get() {
+            acquisitions++
+            if (acquisitions <= failuresBeforeSuccess) {
+                throw IOException("synchronous data getter failure")
+            }
+            return delegate.data
+        }
 }

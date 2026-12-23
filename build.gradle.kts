@@ -61,8 +61,114 @@ tasks.register("verifyModuleDag") {
     val allowedTestOnly = mapOf(":data" to setOf(":core:files"))
 
     doLast {
-        // Positional and named-path forms, with either quote style.
-        val projectDep = Regex("""project\(\s*(?:path\s*=\s*)?["']([^"']+)["']\s*\)""")
+        // Strips // comments outside string/char literals and counts parens
+        // only in Kotlin syntax, so URLs/parentheses inside strings cannot
+        // desynchronize statement boundaries in the dependency scanner.
+        class LineScanner {
+            private var inRawString = false
+            private var inString = false
+            private var escaped = false
+            private var inBlockComment = false
+
+            fun scan(rawLine: String): Pair<String, Int> {
+                val out = StringBuilder(rawLine.length)
+                var parenDelta = 0
+                var index = 0
+                while (index < rawLine.length) {
+                    if (inBlockComment) {
+                        if (rawLine.startsWith("*/", index)) {
+                            inBlockComment = false
+                            index += 2
+                        } else {
+                            index++
+                        }
+                        continue
+                    }
+                    if (inRawString) {
+                        if (rawLine.startsWith("\"\"\"", index)) {
+                            inRawString = false
+                            out.append("\"\"\"")
+                            index += 3
+                        } else {
+                            out.append(rawLine[index])
+                            index++
+                        }
+                        continue
+                    }
+                    if (inString) {
+                        val char = rawLine[index++]
+                        out.append(char)
+                        if (escaped) {
+                            escaped = false
+                        } else if (char == '\\') {
+                            escaped = true
+                        } else if (char == '"') {
+                            inString = false
+                        }
+                        continue
+                    }
+                    if (rawLine.startsWith("\"\"\"", index)) {
+                        inRawString = true
+                        out.append("\"\"\"")
+                        index += 3
+                        continue
+                    }
+                    val char = rawLine[index]
+                    when {
+                        char == '"' -> {
+                            inString = true
+                            out.append(char)
+                            index++
+                        }
+                        char == '\'' -> {
+                            // Character literal; copy it whole so parentheses
+                            // inside (for example '(') stay inert.
+                            out.append(char)
+                            index++
+                            if (index < rawLine.length) {
+                                if (rawLine[index] == '\\' && index + 1 < rawLine.length) {
+                                    out.append(rawLine[index])
+                                    out.append(rawLine[index + 1])
+                                    index += 2
+                                } else {
+                                    out.append(rawLine[index])
+                                    index++
+                                }
+                            }
+                            if (index < rawLine.length && rawLine[index] == '\'') {
+                                out.append('\'')
+                                index++
+                            }
+                        }
+                        char == '/' && index + 1 < rawLine.length && rawLine[index + 1] == '/' -> {
+                            break
+                        }
+                        char == '/' && index + 1 < rawLine.length && rawLine[index + 1] == '*' -> {
+                            inBlockComment = true
+                            index += 2
+                        }
+                        else -> {
+                            if (char == '(') parenDelta++
+                            else if (char == ')') parenDelta--
+                            out.append(char)
+                            index++
+                        }
+                    }
+                }
+                // Ordinary double-quoted strings cannot span lines in Kotlin.
+                inString = false
+                escaped = false
+                return out.toString() to parenDelta
+            }
+        }
+
+        // Positional and named-path forms, with either quote style. Trailing
+        // arguments (project(":x", configuration = "default")) are accepted
+        // as the same literal edge. Anything else project-shaped is caught
+        // fail-closed by the non-literal check in scanDeps below.
+        val projectDep = Regex("""project\(\s*(?:path\s*=\s*)?["']([^"']+)["']\s*(?:,[^)]*)?\)""")
+        val projectCall = Regex("""\bproject\s*\(""")
+        val quotedLiteral = Regex("\"[^\"]*\"|'[^']*'")
         // Only the two test configurations are test edges. Every other
         // configuration (including debug/release/testFixtures variants)
         // fails closed as a main edge instead of being silently ignored.
@@ -75,8 +181,23 @@ tasks.register("verifyModuleDag") {
         val settingsText = file("settings.gradle.kts").readLines()
             .joinToString("\n") { it.substringBefore("//") }
         val quotedModule = Regex("""["']([^"']+)["']""")
-        val includedModules = Regex("""include\((.*?)\)""", RegexOption.DOT_MATCHES_ALL)
+        val includeCalls = Regex("""include\((.*?)\)""", RegexOption.DOT_MATCHES_ALL)
             .findAll(settingsText)
+            .toList()
+        // Fail closed: include(someVar) would otherwise smuggle a module
+        // past the scan entirely (its build file is never parsed).
+        for (call in includeCalls) {
+            if (!quotedModule.containsMatchIn(call.groupValues[1])) {
+                violations += "settings.gradle.kts: non-literal include(...) argument: ${call.value.take(80)}"
+            }
+        }
+        if (Regex("""\bincludeBuild\s*\(""").containsMatchIn(settingsText)) {
+            violations += "settings.gradle.kts: includeBuild(...) is outside the module DAG scan"
+        }
+        if (Regex("""\bdependencySubstitution\b""").containsMatchIn(settingsText)) {
+            violations += "settings.gradle.kts: dependencySubstitution is outside the module DAG scan"
+        }
+        val includedModules = includeCalls
             .flatMap { quotedModule.findAll(it.groupValues[1]) }
             .map { it.groupValues[1] }
             .toSet()
@@ -93,27 +214,55 @@ tasks.register("verifyModuleDag") {
             val testDeps = mutableSetOf<String>()
             fun scanDeps(text: String) {
                 val isTestEdge = testConfiguration.containsMatchIn(text)
+                var literalCalls = 0
                 for (match in projectDep.findAll(text)) {
+                    literalCalls++
                     (if (isTestEdge) testDeps else mainDeps) += match.groupValues[1]
                 }
-            }
-            // Per-line scan with a rolling buffer: a dependency split
-            // across lines (`implementation(\n project(":x")\n)`) must not
-            // slip past — accumulate until the closing paren lands, then
-            // classify by the configuration keyword on the first line.
-            var pending: String? = null
-            for (rawLine in buildFile.readLines()) {
-                // Strip // line comments first so a commented-out
-                // dependency cannot false-positive (or mask real edges).
-                val stripped = rawLine.substringBefore("//")
-                val text = pending?.let { "$it $stripped" } ?: stripped
-                val openIndex = text.indexOf("project(")
-                if (openIndex >= 0 && text.indexOf(')', openIndex) < 0) {
-                    pending = text
-                    continue
+                // Fail closed (pass 63): a project(...) call that is not a
+                // quoted literal (variable, concatenation, template) cannot
+                // be classified by regex — reject the statement instead of
+                // silently missing the edge. Quoted contents are blanked
+                // first so "project(" inside a string cannot false-trip.
+                val blanked = quotedLiteral.replace(text, "\"\"")
+                val totalCalls = projectCall.findAll(blanked).count()
+                if (totalCalls > literalCalls) {
+                    violations += "$module: non-literal project(...) dependency: ${text.take(120).trim()}"
                 }
-                pending = null
-                scanDeps(text)
+                // Dependency forms with no project edge and no lockfile
+                // coverage are outside the DAG contract entirely.
+                if (Regex("""\bfiles\s*\(""").containsMatchIn(blanked) ||
+                    Regex("""\bflatDir\b""").containsMatchIn(blanked) ||
+                    Regex("""\bmavenLocal\s*\(""").containsMatchIn(blanked)
+                ) {
+                    violations += "$module: unscanned dependency form (files(/flatDir/mavenLocal): ${text.take(120).trim()}"
+                }
+            }
+            // Scan complete parenthesized statements, not isolated lines.
+            // In particular, `testImplementation(` followed by
+            // `project(":x")` on the next line must retain its test-only
+            // classification; looking only for an unclosed `project(` loses
+            // the configuration keyword and misclassifies it as a main edge.
+            var pending: String? = null
+            var parenDepth = 0
+            val lineScanner = LineScanner()
+            for (rawLine in buildFile.readLines()) {
+                // Strip // comments with quote awareness so URLs such as
+                // "https://" do not truncate the line and desynchronize
+                // parenthesis tracking below.
+                val (stripped, parenDelta) = lineScanner.scan(rawLine)
+                val text = pending?.let { "$it $stripped" } ?: stripped
+                parenDepth += parenDelta
+                if (pending != null || parenDepth > 0) {
+                    pending = text
+                    if (parenDepth > 0) continue
+                    scanDeps(text)
+                    pending = null
+                    parenDepth = 0
+                } else {
+                    scanDeps(text)
+                    parenDepth = 0
+                }
             }
             pending?.let(::scanDeps)
             for (dep in mainDeps - allowed) {
@@ -148,7 +297,69 @@ tasks.register("verifyUiKitOnly") {
     notCompatibleWithConfigurationCache("Reads source files at execution time.")
 
     doLast {
-        val forbidden = Regex("""androidx\.compose\.material3\.|androidx\.compose\.material\.icons\.""")
+        // Whole-file scan (pass 63): per-line substring matching missed
+        // line-split qualified names, was truncated by "//" inside string
+        // literals, and ignored Java sources. String CONTENTS are blanked
+        // first (so URLs/comments inside strings cannot truncate or hide
+        // code), then // and /* */ comments are stripped, then a
+        // whitespace-tolerant (multiline) pattern runs over the result.
+        // Reflection into Material types is banned outright: there is no
+        // legitimate Class.forName in a feature/app UI source.
+        val forbidden = Regex("""androidx\s*\.\s*compose\s*\.\s*material3\s*\.|""" +
+            """androidx\s*\.\s*compose\s*\.\s*material\s*\.\s*icons\s*\.|""" +
+            """\bClass\s*\.\s*forName\s*\(""")
+        // Linear scanner (regex blanking stack-overflowed on whole files):
+        // blanks string/char literal contents and strips both comment
+        // kinds in one pass, preserving newlines for line reporting.
+        fun stripStringsAndComments(text: String): String {
+            val out = StringBuilder(text.length)
+            var i = 0
+            fun skipQuoted(quote: Char, raw: Boolean) {
+                if (raw) {
+                    val end = text.indexOf("\"\"\"", i + 3)
+                    i = if (end < 0) text.length else end + 3
+                } else {
+                    i++
+                    while (i < text.length) {
+                        val c = text[i]
+                        if (c == '\\') {
+                            i += 2
+                        } else if (c == quote) {
+                            i++
+                            break
+                        } else if (c == '\n') {
+                            break
+                        } else {
+                            i++
+                        }
+                    }
+                }
+                out.append("\"\"")
+            }
+            while (i < text.length) {
+                when {
+                    text.startsWith("\"\"\"", i) -> skipQuoted('"', raw = true)
+                    text[i] == '"' -> skipQuoted('"', raw = false)
+                    text[i] == '\'' -> skipQuoted('\'', raw = false)
+                    text.startsWith("//", i) -> {
+                        while (i < text.length && text[i] != '\n') i++
+                    }
+                    text.startsWith("/*", i) -> {
+                        i += 2
+                        while (i < text.length && !text.startsWith("*/", i)) {
+                            if (text[i] == '\n') out.append('\n')
+                            i++
+                        }
+                        i = (i + 2).coerceAtMost(text.length)
+                    }
+                    else -> {
+                        out.append(text[i])
+                        i++
+                    }
+                }
+            }
+            return out.toString()
+        }
         val mainRoots = mutableListOf(file("app/src/main"))
         file("feature").listFiles()?.filter { it.isDirectory }?.forEach { featureDir ->
             mainRoots += File(featureDir, "src/main")
@@ -156,13 +367,15 @@ tasks.register("verifyUiKitOnly") {
         val violations = mutableListOf<String>()
         for (root in mainRoots) {
             if (!root.exists()) continue
-            for (source in root.walkTopDown().filter { it.isFile && it.extension == "kt" }) {
-                source.readLines().forEachIndexed { index, rawLine ->
-                    val line = rawLine.substringBefore("//")
-                    if (forbidden.containsMatchIn(line)) {
-                        val rel = source.path.removePrefix(rootProject.projectDir.path + "/")
-                        violations += "$rel:${index + 1}: ${line.trim()}"
-                    }
+            for (source in root.walkTopDown().filter {
+                it.isFile && (it.extension == "kt" || it.extension == "java")
+            }) {
+                val raw = source.readText()
+                val code = stripStringsAndComments(raw)
+                val rel = source.path.removePrefix(rootProject.projectDir.path + "/")
+                for (match in forbidden.findAll(code)) {
+                    val lineNo = code.substring(0, match.range.first).count { it == '\n' } + 1
+                    violations += "$rel:$lineNo: ${match.value.replace(Regex("""\s+"""), " ").take(100)}"
                 }
             }
         }
@@ -187,9 +400,10 @@ tasks.register("verifyUiKitOnly") {
  *    (border strokes, window-size breakpoints, placeholder/preview
  *    geometry, stitch-spec one-offs already commented at the site).
  *  - Hex may live only in `theme/Theme.kt` (the reference palette +
- *    bundled Breeze specs); new brand token sheets quote hex as
- *    `Color(0x…)` in `:app`, which is the composition root — feature
- *    code still may not.
+ *    bundled Breeze specs) — including for new brand token sheets,
+ *    whose definitions belong in `:ui-kit` theme code; `:app` registers
+ *    them without quoting raw hex (pass-63 comment correction: the
+ *    consumer scan below bans hex in `:app` with no exception).
  * Run in CI: `./gradlew verifyDesignTokens`.
  */
 tasks.register("verifyDesignTokens") {
@@ -199,9 +413,16 @@ tasks.register("verifyDesignTokens") {
 
     doLast {
         val violations = mutableListOf<String>()
-        val hex = Regex("""\bColor\(0x""")
-        val dpLiteral = Regex("""\b\d+(\.\d+)?\.(dp|sp)\b""")
-        val palette = Regex("""\bPalette\.""")
+        // Pass-63 widening: uppercase 0X, space before '(', spaced/paren
+        // dp forms ("16 .dp", "(16).dp"), the Dp(...) constructor, and any
+        // bare Palette reference (alias `Palette as P` still flags the
+        // import line). String contents are blanked before brace counting
+        // so a "{" literal cannot latch preview suppression (below).
+        val hex = Regex("""\bColor\s*\(\s*0[xX]""")
+        val dpLiteral = Regex("""\b\d+(\.\d+)?\s*\.\s*(dp|sp)\b|\(\s*\d+(\.\d+)?\s*\)\s*\.\s*(dp|sp)\b|\bDp\s*\(""")
+        val palette = Regex("""\bPalette\b""")
+        val stringLiteral = Regex("\"\"\"[\\s\\S]*?\"\"\"|\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])'")
+        val equalsBody = Regex("""\)\s*="""")
         val materialTheme = Regex("""\bMaterialTheme\b""")
         val rawLocal = Regex("""\b(LocalSpacing|LocalStatusColors|LocalMotion)\b""")
         // Documented component-tier geometry (see site comments):
@@ -243,14 +464,25 @@ tasks.register("verifyDesignTokens") {
                 // of any file containing a preview.)
                 var inPreview = false
                 var previewBaseDepth = 0
+                var previewBaseParen = 0
                 var previewEntered = false
+                var previewSawEquals = false
                 var braceDepth = 0
+                var parenDepth = 0
                 source.readLines().forEachIndexed { index, rawLine ->
                     val line = rawLine.substringBefore("//")
+                    // Brace/paren tracking runs on the string-blanked line:
+                    // a "{" inside a string literal must not keep the
+                    // preview scope open for the rest of the file.
+                    val codeLine = stringLiteral.replace(line, "\"\"")
                     if (line.contains("@Preview")) {
                         inPreview = true
                         previewBaseDepth = braceDepth
+                        previewBaseParen = parenDepth
                         previewEntered = false
+                        previewSawEquals = equalsBody.containsMatchIn(codeLine)
+                    } else if (inPreview && equalsBody.containsMatchIn(codeLine)) {
+                        previewSawEquals = true
                     }
                     fun bad(rule: String) {
                         violations += "$rel:${index + 1} [$rule] ${line.trim()}"
@@ -282,11 +514,19 @@ tasks.register("verifyDesignTokens") {
                             if (dpLiteral.containsMatchIn(line) && !inPreview) bad("dp/sp literal")
                         }
                     }
-                    braceDepth += line.count { it == '{' } - line.count { it == '}' }
+                    braceDepth += codeLine.count { it == '{' } - codeLine.count { it == '}' }
+                    parenDepth += codeLine.count { it == '(' } - codeLine.count { it == ')' }
                     if (inPreview) {
                         if (braceDepth > previewBaseDepth) {
                             previewEntered = true
-                        } else if (previewEntered && braceDepth <= previewBaseDepth) {
+                        } else if (braceDepth <= previewBaseDepth &&
+                            (previewEntered ||
+                                (previewSawEquals && parenDepth <= previewBaseParen))
+                        ) {
+                            // Block-body previews end when braces unwind.
+                            // Expression-body previews (no braces ever) end
+                            // via the equals-body + paren-balance condition —
+                            // without it the old latch stayed open forever.
                             inPreview = false
                         }
                     }

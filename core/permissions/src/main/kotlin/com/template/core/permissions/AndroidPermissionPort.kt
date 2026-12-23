@@ -86,6 +86,19 @@ class AndroidPermissionPort(
 
     private val closed = AtomicBoolean(false)
 
+    /**
+     * Short arbiter for the terminal transition and authoritative StateFlow
+     * writes. It is never held while querying or doing preference IO.
+     */
+    private val publicationLock = Any()
+
+    /**
+     * Serializes flag snapshot/mutation/commit/rollback on IO. close()
+     * deliberately does not acquire this lock: waiting for commit() here could
+     * block a main-thread caller on disk.
+     */
+    private val preferenceWriteLock = Any()
+
     /** Guards [resumedActivity] assignment vs close()'s nulling (no leak race). */
     private val activityLock = Any()
 
@@ -142,11 +155,11 @@ class AndroidPermissionPort(
             // Record BEFORE re-checking, inside the same lock: a concurrent
             // resume check can only run before or after the whole recording,
             // never observe the half-recorded state.
-            withContext(dispatchers.io) {
+            val recorded = withContext(dispatchers.io) {
                 // commit=true (already on IO): the flag must survive process
                 // death immediately — an async apply() flush lost to a kill
                 // would misread a permanent denial as NotDetermined.
-                commitFlagEdit {
+                commitRequestedFlagIfOpen(permission) {
                     if (granted) {
                         // Grant clears "requested": if the user later revokes
                         // in Settings, rationale=false + requested=false maps
@@ -157,6 +170,7 @@ class AndroidPermissionPort(
                     }
                 }
             }
+            if (!recorded) checkOpen()
             checkLocked(permission)
         }
     }
@@ -167,9 +181,19 @@ class AndroidPermissionPort(
      * cancels the warm-up scope, and drops the resumed-Activity ref.
      * [observe] keeps emitting the last cached state (no authoritative
      * updates after close). The production singleton is never closed.
+     * A preference write racing the final closed check or already inside
+     * SharedPreferences cannot be recalled by this non-suspending API; it is
+     * post-checked and compensated on a best-effort basis (see
+     * [commitRequestedFlagIfOpen]).
      */
     override fun close() {
-        if (!closed.compareAndSet(false, true)) return
+        // A state publication either completes before this terminal transition
+        // or observes closed and fails without writing. Do not acquire
+        // preferenceWriteLock here: close() must not wait for disk IO.
+        val firstClose = synchronized(publicationLock) {
+            closed.compareAndSet(false, true)
+        }
+        if (!firstClose) return
         warmupScope.cancel()
         (appContext as? Application)?.unregisterActivityLifecycleCallbacks(lifecycleCallbacks)
         synchronized(activityLock) { resumedActivity = null }
@@ -180,22 +204,71 @@ class AndroidPermissionPort(
     }
 
     /**
-     * Synchronous flag persistence (IO dispatcher only): commit() so the
-     * flag survives process death immediately. If the synchronous disk
-     * write fails (commit returns false — memory is already updated),
-     * queue an async apply() of the same editor as a fallback: it may
-     * land once transient disk pressure clears, instead of the flag
-     * being silently lost until the next recording.
+     * Synchronous flag persistence (IO dispatcher only), guarded against close.
+     *
+     * The editor is abandoned when close is observed before commit. If close
+     * wins in the final check-to-commit window or while commit() is in flight,
+     * restoration of the previous value is attempted before returning false.
+     * This is deliberately best-effort: SharedPreferences has no
+     * cancellable or transactional commit, so a non-suspending close cannot
+     * wait for disk without risking a main-thread disk wait. Callers still
+     * checkOpen() after this function; a false result means close won.
+     *
+     * commit() is used so the flag survives process death immediately. If the
+     * synchronous disk write fails (commit returns false — memory is already
+     * updated), queue an async apply() of the same editor as a fallback while
+     * the port is open, preserving the existing transient-disk-pressure
+     * behavior. An already queued apply() cannot be recalled through this API.
      */
-    private fun commitFlagEdit(mutation: SharedPreferences.Editor.() -> Unit) {
+    private fun commitRequestedFlagIfOpen(
+        permission: AppPermission,
+        mutation: SharedPreferences.Editor.() -> Unit,
+    ): Boolean = synchronized(preferenceWriteLock) {
+        if (closed.get()) return@synchronized false
+
+        val key = requestedKey(permission)
+        val wasPresent = prefs.contains(key)
+        val previousValue = prefs.getBoolean(key, false)
+
+        // Neither the snapshot reads nor editor construction may turn into a
+        // post-close commit. Editor mutations are staged until commit/apply.
+        if (closed.get()) return@synchronized false
         val editor = prefs.edit()
         editor.mutation()
+        if (closed.get()) return@synchronized false
+
+        val commitSucceeded = editor.commit()
+        if (!commitSucceeded && !closed.get()) {
+            editor.apply()
+        }
+
+        if (closed.get()) {
+            // The write may already be visible in memory (and possibly on
+            // disk). Compensate on IO, then let the caller fail closed.
+            restoreRequestedFlag(key, wasPresent, previousValue)
+            return@synchronized false
+        }
+        true
+    }
+
+    /** Best-effort compensation for a commit that raced close(); IO only. */
+    private fun restoreRequestedFlag(
+        key: String,
+        wasPresent: Boolean,
+        previousValue: Boolean,
+    ) {
+        val editor = prefs.edit()
+        if (wasPresent) {
+            editor.putBoolean(key, previousValue)
+        } else {
+            editor.remove(key)
+        }
         if (!editor.commit()) {
             editor.apply()
         }
     }
 
-    /** Assigns the flow value inside the main block, under [refreshMutex]. */
+    /** Assigns the flow value on main under [refreshMutex] and [publicationLock]. */
     private suspend fun checkLocked(permission: AppPermission): PermissionState {
         checkOpen()
         // Guarantee the SharedPreferences LOAD completes on IO, never as a
@@ -209,22 +282,41 @@ class AndroidPermissionPort(
         val state = withContext(dispatchers.main) {
             checkOpen()
             val result = query(permission)
-            flowFor(permission).value = result
+            publishState(permission, result)
             result
         }
         // A grant observed outside the system dialog (e.g. granted in
         // Settings) must also clear "requested": otherwise a later revoke in
         // Settings maps to permanent denial instead of NotDetermined/askable.
         if (state is PermissionState.Granted) {
-            withContext(dispatchers.io) {
-                if (closed.get()) return@withContext
-                if (prefs.getBoolean(requestedKey(permission), false)) {
-                    commitFlagEdit { remove(requestedKey(permission)) }
+            val cleared = withContext(dispatchers.io) {
+                if (closed.get()) {
+                    false
+                } else if (prefs.getBoolean(requestedKey(permission), false)) {
+                    commitRequestedFlagIfOpen(permission) {
+                        remove(requestedKey(permission))
+                    }
+                } else {
+                    true
                 }
             }
+            if (!cleared) checkOpen()
         }
         checkOpen()
         return state
+    }
+
+    /**
+     * Atomically checks the terminal state and publishes an authoritative
+     * value. flowFor() stays outside the arbiter because it may launch the
+     * asynchronous seed check; no callback runs under publicationLock.
+     */
+    private fun publishState(permission: AppPermission, state: PermissionState) {
+        val flow = flowFor(permission)
+        synchronized(publicationLock) {
+            checkOpen()
+            flow.value = state
+        }
     }
 
     private fun query(permission: AppPermission): PermissionState {

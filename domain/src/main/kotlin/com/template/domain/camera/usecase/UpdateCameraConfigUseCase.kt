@@ -21,16 +21,14 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Applies a new camera configuration to the live camera and persists it as
  * the user's preference for the next session.
  *
- * Persistence runs first: if saving fails the live camera is left untouched,
- * so UI state (driven by the persisted config) and the bound camera can never
- * silently disagree. If applying to the live camera then fails, the previous
- * persisted config is rolled back (and re-applied best-effort) so persisted
- * and live config are restored to agreement before the failure is reported.
- * [CancellationException] propagates (after the same rollback — a cancel
- * landing during apply must not leave persisted ≠ live); [Error]s likewise
- * roll back and then propagate, per the kernel contract; other port
- * throwables become typed failures. Invocations are serialized on a mutex:
- * the read-persist-apply sequence is not atomic across concurrent calls.
+ * Persistence runs first. Any uncertain persistence outcome (including a
+ * commit followed by a thrown acknowledgement) rolls the previous config
+ * back best-effort before the failure is reported. If applying to the live
+ * camera then fails, the same rollback restores persisted + live agreement.
+ * [CancellationException] propagates after rollback; [Error]s likewise roll
+ * back and then propagate, per the kernel contract; other port throwables
+ * become typed failures. Invocations are serialized on a mutex: the
+ * read-persist-apply sequence is not atomic across concurrent calls.
  */
 class UpdateCameraConfigUseCase(
     private val cameraPort: CameraPort,
@@ -61,11 +59,28 @@ class UpdateCameraConfigUseCase(
         val persisted = try {
             cameraPreferences.updateConfig(config)
         } catch (t: CancellationException) {
+            // The port may have committed before cancellation was delivered.
+            rollbackTo(previous)
+            throw t
+        } catch (t: Error) {
+            rollbackTo(previous)
             throw t
         } catch (t: Exception) {
+            // Ordinary port failures have the same ambiguous commit window.
+            rollbackTo(previous)
             return Result.Failure(prefsError(t))
         }
-        if (persisted is Result.Failure) return persisted
+        // An explicit Failure normally means the port did NOT persist and the
+        // live camera must remain untouched. A bounded-write timeout can still
+        // commit late on the DataStore actor, however; the persistence port
+        // marks that uncertain outcome in metadata so the previous value is
+        // restored instead of allowing persisted/live divergence.
+        if (persisted is Result.Failure) {
+            if (persisted.error.metadata[CameraPreferencesPort.METADATA_WRITE_UNCERTAIN] == true) {
+                rollbackTo(previous)
+            }
+            return persisted
+        }
 
         val applied = try {
             cameraPort.updateConfig(config)
@@ -95,20 +110,30 @@ class UpdateCameraConfigUseCase(
 
     /**
      * Best-effort restore of [previous]: persist first (the source of truth
-     * the UI observes), then re-apply to the live camera. Runs under
-     * [NonCancellable] and never throws — rollback failures are logged,
-     * because the original apply failure is what the caller must see.
+     * the UI observes), then re-apply to the live camera. The two steps are
+     * isolated so a throwing persist rollback cannot skip the live-camera
+     * re-apply. Runs under [NonCancellable] and never throws — rollback
+     * failures are logged, because the original failure is what the caller
+     * must see.
      */
     private suspend fun rollbackTo(previous: CameraConfig) {
         try {
             withContext(NonCancellable) {
-                val restored = cameraPreferences.updateConfig(previous)
-                if (restored is Result.Failure) {
-                    logger.warn(TAG, "Config rollback persist failed: ${restored.error.code}")
+                try {
+                    val restored = cameraPreferences.updateConfig(previous)
+                    if (restored is Result.Failure) {
+                        logger.warn(TAG, "Config rollback persist failed: ${restored.error.code}")
+                    }
+                } catch (t: Throwable) {
+                    logger.warn(TAG, "Config rollback persist threw: ${t.typeDisplayName()}")
                 }
-                val reapplied = cameraPort.updateConfig(previous)
-                if (reapplied is Result.Failure) {
-                    logger.warn(TAG, "Config rollback apply failed: ${reapplied.error.code}")
+                try {
+                    val reapplied = cameraPort.updateConfig(previous)
+                    if (reapplied is Result.Failure) {
+                        logger.warn(TAG, "Config rollback apply failed: ${reapplied.error.code}")
+                    }
+                } catch (t: Throwable) {
+                    logger.warn(TAG, "Config rollback apply threw: ${t.typeDisplayName()}")
                 }
             }
         } catch (t: Throwable) {
