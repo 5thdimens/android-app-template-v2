@@ -276,6 +276,12 @@ skipped (`assumeFalse`); run it in its own `pm clear`ed invocation when
 validating the denial path. `CameraPermissionBackE2ETest` has the same
 fresh-install precondition (own `pm clear`ed invocation) and verifies that
 pressing Back on the system camera dialog stays askable and can still grant.
+`FieldSyncPrFixesE2ETest#newSurveyCameraWithoutPermission_…` also needs
+CAMERA not yet granted (fresh install / its own `pm clear`ed invocation) to
+exercise the New Survey form permission-request path. `NetworkFixesDeviceTest`
+(certificate pins, refresh redirects, dropped download classification) and
+`DatabaseLossMarkerDeviceTest` (persistent DB-loss marker) run against real
+Android TLS/filesystem/Room inside the emulator.
 `RootToolbarBackE2ETest` starts at `START_AT_CORE_LAB` and checks that toolbar
 Back at root finishes the activity instead of crashing `NavDisplay`.
 `DiagnosticsE2ETest#remoteUploadAndDownload_roundTripThroughProductionPorts`

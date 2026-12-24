@@ -81,8 +81,8 @@ fun SubmissionDetailScreen(
     // or strand the user on a detail whose VM is deleting underneath.
     BackHandler(enabled = state.isDeleting) { }
 
-    LaunchedEffect(state.deleted) {
-        if (state.deleted) onBack()
+    LaunchedEffect(state.deleted, state.cleared) {
+        if (state.deleted || state.cleared) onBack()
     }
     Scaffold(
         modifier = modifier,
@@ -132,10 +132,11 @@ fun SubmissionDetailScreen(
             pendingCount = state.pendingCount,
             onDismiss = { showAlertsSheet = false },
             onSyncPending = viewModel::onSyncAllPending,
-            onClearTemplates = {
-                viewModel.onClearAllSurveys()
-                onBack()
-            },
+            // Wait for the confirmation dialog + cleanup; the ViewModel
+            // latches `cleared` and the LaunchedEffect above pops only after
+            // the clear actually succeeded (popping immediately cancelled the
+            // ViewModel scope before the confirmation could even complete).
+            onClearTemplates = viewModel::onClearAllSurveys,
             onSignOut = {
                 viewModel.onSignOut()
                 onSignedOut()

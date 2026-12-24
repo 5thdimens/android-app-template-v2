@@ -62,6 +62,8 @@ class MediaRepositoryImpl(
      * (see the mass-orphan guard in the sweep).
      */
     private val databaseWasRecreated: () -> Boolean = { false },
+    /** Persists a detected loss so later processes keep refusing deletion. */
+    private val rememberDatabaseLoss: () -> Unit = {},
 ) : MediaRepositoryPort {
 
     /**
@@ -529,6 +531,7 @@ class MediaRepositoryImpl(
                             databaseWasRecreated() ||
                                 (entities.isEmpty() && listed.value.size > 1)
                         if (massOrphanGuardTripped) {
+                            rememberDatabaseLoss()
                             // Refusal is a COMPLETED sweep for this process,
                             // not a failure: the guard condition (recreated
                             // DB / empty rows) cannot change by re-running,

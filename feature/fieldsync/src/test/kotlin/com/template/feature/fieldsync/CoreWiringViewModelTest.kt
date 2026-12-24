@@ -1,5 +1,7 @@
 package com.template.feature.fieldsync
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
 import com.template.core.foundation.clipboard.ClipboardPort
 import com.template.core.foundation.error.AppError
 import com.template.core.foundation.result.AppResult
@@ -39,10 +41,13 @@ import com.template.domain.survey.usecase.SyncAllPendingUseCase
 import com.template.domain.survey.port.SessionPort
 import com.template.domain.survey.model.SurveyCategory
 import com.template.domain.survey.model.SyncStatus
+import com.template.domain.survey.model.ExposureCondition
+import com.template.domain.survey.model.VegetationType
 import com.template.feature.fieldsync.detail.SubmissionDetailViewModel
 import com.template.feature.fieldsync.newsurvey.NewSurveyViewModel
 import com.template.feature.fieldsync.newsurvey.SurveyLocationError
 import com.template.feature.fieldsync.surveys.SurveysViewModel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -65,20 +70,28 @@ import java.time.Instant
 private class FakeSurveyRepo : SurveyRepositoryPort {
     val surveys = MutableStateFlow<List<Survey>>(emptyList())
     var syncCalls = 0
+    var clearCalls = 0
+    val saved = mutableListOf<Survey>()
     override fun observeSurveys(): Flow<AppResult<List<Survey>>> =
         surveys.map { Result.Success(it) }
     override fun observeSurveyById(id: String): Flow<AppResult<Survey?>> =
         surveys.map { Result.Success(it.firstOrNull { s -> s.id == id }) }
     override fun observeTemplatesDownloaded(): Flow<Boolean> = MutableStateFlow(true)
     override suspend fun downloadTemplates(): AppResult<Unit> = Result.Success(Unit)
-    override suspend fun saveSurvey(survey: Survey): AppResult<Unit> = Result.Success(Unit)
+    override suspend fun saveSurvey(survey: Survey): AppResult<Unit> {
+        saved += survey
+        return Result.Success(Unit)
+    }
     override suspend fun deleteSurvey(id: String): AppResult<Unit> = Result.Success(Unit)
     override suspend fun syncAllPending(): AppResult<Unit> {
         syncCalls++
         surveys.value = surveys.value.map { it.copy(syncStatus = SyncStatus.SYNCED) }
         return Result.Success(Unit)
     }
-    override suspend fun clearAllSurveys(): AppResult<Unit> = Result.Success(Unit)
+    override suspend fun clearAllSurveys(): AppResult<Unit> {
+        clearCalls++
+        return Result.Success(Unit)
+    }
 }
 
 private class FakeSession : SessionPort {
@@ -138,10 +151,15 @@ private class FakeLocation : LocationPort {
 }
 
 private class NoopFileStore : com.template.domain.media.port.FileStorePort {
+    val deleted = mutableListOf<String>()
+    var deleteGate: CompletableDeferred<Unit>? = null
+    private var surveyImages = 0
     override suspend fun saveImageStream(input: InputStream, mimeType: String?, maxBytes: Long): AppResult<com.template.domain.media.model.StoredFile> =
         Result.Failure(AppError.System("TEST", "noop", AppError.Subsystem.FILES))
     override suspend fun saveSurveyImageStream(input: InputStream, mimeType: String?, maxBytes: Long): AppResult<com.template.domain.media.model.StoredFile> =
-        saveImageStream(input, mimeType, maxBytes)
+        Result.Success(
+            com.template.domain.media.model.StoredFile("/survey/new-${++surveyImages}.jpg", "image/jpeg", 1),
+        )
     override suspend fun createTempFile(): AppResult<String> =
         Result.Failure(AppError.System("TEST", "noop", AppError.Subsystem.FILES))
     override suspend fun promoteTempFile(tempRef: String, mimeType: String): AppResult<com.template.domain.media.model.StoredFile> =
@@ -152,7 +170,11 @@ private class NoopFileStore : com.template.domain.media.port.FileStorePort {
         Result.Failure(AppError.System("TEST", "noop", AppError.Subsystem.FILES))
     override suspend fun promoteTempBlob(tempRef: String, mimeType: String): AppResult<com.template.domain.media.model.StoredBlob> =
         Result.Failure(AppError.System("TEST", "noop", AppError.Subsystem.FILES))
-    override suspend fun delete(ref: String): AppResult<Unit> = Result.Success(Unit)
+    override suspend fun delete(ref: String): AppResult<Unit> {
+        deleted += ref
+        deleteGate?.await()
+        return Result.Success(Unit)
+    }
     override suspend fun cleanupTempFiles(olderThan: Instant): AppResult<Unit> = Result.Success(Unit)
     override suspend fun listMediaRefs(): AppResult<List<String>> = Result.Success(emptyList())
 }
@@ -340,5 +362,158 @@ class CoreWiringViewModelTest {
         assertFalse(vm.state.value.location.permissionResolved.not())
         assertEquals(SurveyLocationError.PERMISSION_DENIED, vm.state.value.location.error)
         assertEquals(PermissionState.Denied(canAskAgain = true), vm.state.value.location.permission)
+    }
+
+    private fun editVm(repo: FakeSurveyRepo, files: NoopFileStore) = NewSurveyViewModel(
+        surveyId = "sv-104",
+        observeSurveyById = ObserveSurveyByIdUseCase(repo),
+        saveSurvey = SaveSurveyUseCase(repo),
+        importSurveyPhoto = ImportSurveyPhotoUseCase(files),
+        deleteSurveyPhoto = DeleteSurveyPhotoUseCase(files),
+        notifier = DefaultNotificationCenter(),
+        checkPermission = CheckPermissionUseCase(FakeSurveyPermission()),
+        recordPermissionOutcome = RecordPermissionOutcomeUseCase(FakeSurveyPermission()),
+        getCurrentLocation = GetCurrentLocationUseCase(FakeLocation()),
+        observeLocationUpdates = ObserveLocationUpdatesUseCase(FakeLocation()),
+    )
+
+    private fun storedSurvey() = survey().copy(
+        category = SurveyCategory.FAUNA,
+        vegetationType = VegetationType.CONIFER_EVERGREEN,
+        exposure = ExposureCondition.DENSE_CANOPY,
+        metricSummary = "15 spp",
+        latitude = 45.513812,
+        photoRef = "/survey/old.jpg",
+    )
+
+    private fun clearViewModel(vm: ViewModel) = ViewModelStore().run {
+        put("vm", vm)
+        clear()
+    }
+
+    @Test
+    fun editWithoutChanges_keepsEveryStoredValue() = runTest {
+        val repo = FakeSurveyRepo().apply { surveys.value = listOf(storedSurvey()) }
+        val files = NoopFileStore()
+
+        editVm(repo, files).onQueueSync()
+
+        assertEquals(storedSurvey(), repo.saved.single())
+        assertTrue(files.deleted.isEmpty())
+    }
+
+    @Test
+    fun removingSavedPhoto_thenLeaving_keepsTheFile() = runTest {
+        val repo = FakeSurveyRepo().apply { surveys.value = listOf(storedSurvey()) }
+        val files = NoopFileStore()
+        val vm = editVm(repo, files)
+
+        vm.onPhotoRemoved()
+        clearViewModel(vm)
+
+        assertTrue(files.deleted.isEmpty())
+    }
+
+    @Test
+    fun replacingPhoto_deletesOldFileOnlyAfterSave() = runTest {
+        val repo = FakeSurveyRepo().apply { surveys.value = listOf(storedSurvey()) }
+        val files = NoopFileStore()
+        val vm = editVm(repo, files)
+
+        vm.onPhotoBytesPicked(byteArrayOf(1))
+        assertTrue(files.deleted.isEmpty())
+        vm.onSaveDraft()
+        clearViewModel(vm)
+
+        assertEquals(listOf("/survey/old.jpg"), files.deleted)
+        assertEquals("/survey/new-1.jpg", repo.saved.single().photoRef)
+    }
+
+    @Test
+    fun abandonedImport_isDeletedWhenTheFormCloses() = runTest {
+        val repo = FakeSurveyRepo().apply { surveys.value = listOf(storedSurvey()) }
+        val files = NoopFileStore()
+        val vm = editVm(repo, files)
+
+        vm.onPhotoBytesPicked(byteArrayOf(1))
+        clearViewModel(vm)
+
+        assertEquals(listOf("/survey/new-1.jpg"), files.deleted)
+    }
+
+    @Test
+    fun removingUnsavedPhoto_whileDeletePending_retriesOnClose() = runTest {
+        val repo = FakeSurveyRepo().apply { surveys.value = listOf(storedSurvey()) }
+        val files = NoopFileStore()
+        val gate = CompletableDeferred<Unit>()
+        files.deleteGate = gate
+        val vm = editVm(repo, files)
+
+        vm.onPhotoBytesPicked(byteArrayOf(1))
+        vm.onPhotoRemoved()
+        assertEquals(listOf("/survey/new-1.jpg"), files.deleted)
+
+        clearViewModel(vm)
+        gate.complete(Unit)
+        assertEquals(
+            "abandoned delete must be retried after the first was cancelled",
+            listOf("/survey/new-1.jpg", "/survey/new-1.jpg"),
+            files.deleted,
+        )
+    }
+
+    @Test
+    fun detailClearAll_requiresConfirmation_thenLatchesAfterPhotoCleanup() = runTest {
+        val repo = FakeSurveyRepo().apply {
+            surveys.value = listOf(survey().copy(photoRef = "/survey/old.jpg"))
+        }
+        val files = NoopFileStore()
+        val center = DefaultNotificationCenter()
+        val vm = SubmissionDetailViewModel(
+            surveyId = "sv-104",
+            observeSurveyById = ObserveSurveyByIdUseCase(repo),
+            deleteSurvey = DeleteSurveyUseCase(repo),
+            observeSurveys = ObserveSurveysUseCase(repo),
+            observeSessionEmail = ObserveSessionEmailUseCase(FakeSession()),
+            syncAllPending = SyncAllPendingUseCase(repo),
+            clearAllSurveys = ClearAllSurveysUseCase(repo),
+            signOut = SignOutUseCase(FakeSession()),
+            deleteSurveyPhoto = DeleteSurveyPhotoUseCase(files),
+            notifier = center,
+            clipboard = FakeClipboard(),
+            observeNetwork = ObserveNetworkUseCase(FakeNetwork(online())),
+        )
+
+        vm.onClearAllSurveys()
+        center.dismissCurrentDialog()
+        assertEquals(0, repo.clearCalls)
+        assertTrue(center.dialogs.value.isEmpty())
+        assertFalse(vm.state.value.cleared)
+
+        vm.onClearAllSurveys()
+        val dialog = center.dialogs.value.single()
+        center.completeDialog(
+            dialog.id,
+            dialog.actions.first { it.role == DialogActionRole.DESTRUCTIVE }.id,
+        )
+        assertEquals(1, repo.clearCalls)
+        assertEquals(listOf("/survey/old.jpg"), files.deleted)
+        assertTrue("cleared latch must fire only after clear + cleanup", vm.state.value.cleared)
+    }
+
+    @Test
+    fun clearAll_needsConfirmation() = runTest {
+        val repo = FakeSurveyRepo().apply { surveys.value = listOf(survey()) }
+        val center = DefaultNotificationCenter()
+        val vm = surveysVm(repo, FakeNetwork(online()), center)
+
+        vm.onClearAllSurveys()
+        center.dismissCurrentDialog()
+        assertEquals(0, repo.clearCalls)
+
+        vm.onClearAllSurveys()
+        val dialog = center.dialogs.value.single()
+        center.completeDialog(dialog.id, dialog.actions.first { it.role == DialogActionRole.DESTRUCTIVE }.id)
+        assertEquals(1, repo.clearCalls)
     }
 }

@@ -48,7 +48,9 @@
     <string name="fs_alerts_sync_title">Transmit Pending Queue</string>
     <string name="fs_alerts_sync_subtitle">Mark queued logs as Synced</string>
     <string name="fs_alerts_clear_title">Clear Local Templates</string>
-    <string name="fs_alerts_clear_subtitle">Reset downloaded templates to inspect empty state</string>
+    <string name="fs_alerts_clear_subtitle">Delete all local surveys, including drafts</string>
+    <string name="fs_clear_confirm_title">Delete all local surveys?</string>
+    <string name="fs_clear_confirm_message">Surveys to delete: %1$d, including drafts and unsynced records. This cannot be undone.</string>
     <string name="fs_alerts_settings_title">Settings</string>
     <string name="fs_alerts_settings_subtitle">Appearance and onboarding preferences</string>
     <string name="fs_alerts_signout_title">Sign Out</string>
@@ -201,6 +203,7 @@
     <string name="fs_error_gps">Enter coordinates like 37.7749 N, 122.4194 W.</string>
     <string name="fs_error_photo_failed">Couldn\'t attach that photo. Try a JPEG or PNG up to 25 MB.</string>
     <string name="fs_error_photo_launch">No camera or photo app is available to pick from.</string>
+    <string name="fs_error_camera_permission">Camera permission wasn\'t granted. Allow it in system Settings, or choose a file instead.</string>
     <string name="fs_error_offline_sync">You\'re offline. Connect to the internet to sync.</string>
     <string name="fs_metered_sync_title">Metered connection</string>
     <string name="fs_metered_sync_message">Transmit pending logs using mobile data?</string>

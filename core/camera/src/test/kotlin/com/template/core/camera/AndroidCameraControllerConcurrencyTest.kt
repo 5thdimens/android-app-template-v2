@@ -181,6 +181,31 @@ class AndroidCameraControllerConcurrencyTest {
     }
 
     @Test
+    fun attachAfterShutter_stillReturnsThePhoto() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val platform = FakeCameraPlatform()
+        val files = FakeControllerFileStore(context.cacheDir)
+        val controller = newController(context, platform, files, testScheduler)
+        try {
+            controller.attach(previewView(context), FakeLifecycleOwner())
+            runCurrent()
+            val binding = platform.cameraProvider.bindings.single()
+
+            val capture = async { controller.capture(CameraConfig()) }
+            runCurrent()
+            binding.takePictureStarted.await()
+            controller.attach(previewView(context), FakeLifecycleOwner())
+            binding.succeed(0)
+            val result = capture.await()
+
+            assertTrue("a taken photo must be kept, was $result", result is Result.Success)
+            assertEquals(1, files.promoteCalls.get())
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
     fun callerDeadlineDuringProvider_propagatesWithoutBindCleanupOrFailurePublication() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val platform = FakeCameraPlatform()

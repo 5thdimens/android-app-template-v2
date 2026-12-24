@@ -175,6 +175,15 @@ class LocationE2ETest {
 
         // Provider off: background/foreground triggers ON_RESUME refresh.
         shell("cmd location set-location-enabled false")
+        // Stock API 37 Google APIs images surface a GMS "No location access"
+        // warning activity over the app; close it so ActivityScenario can
+        // resume the screen and observe ON_RESUME.
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        val gmsClose = device.wait(Until.findObject(By.text("Close")), 5_000)
+        if (gmsClose != null) {
+            gmsClose.click()
+            device.waitForIdle()
+        }
         composeRule.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         composeRule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         waitForText("Location services are turned off. Turn them on to autofill coordinates.")

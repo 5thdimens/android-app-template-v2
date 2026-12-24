@@ -158,6 +158,31 @@ class MediaRepositoryImplTest {
     }
 
     @Test
+    fun rowsLostOnce_orphansSurviveNewRowsAndLaterProcesses() = runTest {
+        val first = (fileStore.saveImageStream(ByteArrayInputStream(pngBytes()), "image/png") as Result.Success).value
+        val second = (fileStore.saveImageStream(ByteArrayInputStream(pngBytes()), "image/png") as Result.Success).value
+        val aged = System.currentTimeMillis() - 120_000L
+        assertTrue(File(first.ref).setLastModified(aged))
+        assertTrue(File(second.ref).setLastModified(aged))
+        var lost = false
+        fun newProcess() = MediaRepositoryImpl(
+            db.mediaDao(),
+            fileStore,
+            databaseWasRecreated = { lost },
+            rememberDatabaseLoss = { lost = true },
+        )
+
+        val repo = newProcess()
+        repo.observeLibrary().first()
+        val stored = (fileStore.saveImageStream(ByteArrayInputStream(pngBytes()), "image/png") as Result.Success).value
+        repo.registerCaptured(stored)
+        newProcess().observeLibrary().first()
+
+        assertTrue(File(first.ref).exists())
+        assertTrue(File(second.ref).exists())
+    }
+
+    @Test
     fun pruneLibrary_keeps_newest_and_enforces_count_cap() = runTest {
         val first = (repository.importPicked({ ByteArrayInputStream(pngBytes()) }, "image/png") as Result.Success).value
         val second = (repository.importPicked({ ByteArrayInputStream(pngBytes()) }, "image/png") as Result.Success).value

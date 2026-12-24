@@ -49,7 +49,12 @@ object RetrofitFactory {
         }
         if (config.certificatePins.isNotEmpty()) {
             val pinner = CertificatePinner.Builder()
-                .apply { config.certificatePins.forEach { add(it) } }
+                .apply {
+                    config.certificatePins.forEach { entry ->
+                        val (host, pin) = entry.split('=', limit = 2)
+                        add(host, pin)
+                    }
+                }
                 .build()
             builder.certificatePinner(pinner)
         }
@@ -110,12 +115,15 @@ fun OkHttpClient.withRedirectsDisabled(): OkHttpClient = newBuilder()
  * authenticator's 45s bound. The refresh call itself must fail as a
  * plain typed 401 when the presented refresh credential is rejected —
  * with the authenticator attached it would recurse into a refresh
- * while the single-flight mutex is held.
+ * while the single-flight mutex is held. Redirects are off because a
+ * 307/308 would re-POST the refresh token to the target host.
  */
 fun OkHttpClient.withoutAuthenticator(): OkHttpClient {
     val builder = newBuilder()
         .authenticator(Authenticator.NONE)
         .dispatcher(Dispatcher())
+        .followRedirects(false)
+        .followSslRedirects(false)
     val interceptors = builder.interceptors()
     val iterator = interceptors.listIterator()
     while (iterator.hasNext()) {

@@ -17,6 +17,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
 import androidx.test.platform.app.InstrumentationRegistry
 import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
@@ -38,6 +40,8 @@ import com.template.domain.permission.usecase.CheckPermissionUseCase
 import com.template.domain.permission.usecase.RecordPermissionOutcomeUseCase
 import com.template.domain.survey.model.ExposureCondition
 import com.template.domain.survey.model.Survey
+import com.template.domain.survey.model.SurveyCategory
+import com.template.domain.survey.model.SyncStatus
 import com.template.domain.survey.model.VegetationType
 import com.template.domain.survey.port.SurveyRepositoryPort
 import com.template.domain.survey.usecase.DeleteSurveyPhotoUseCase
@@ -50,6 +54,7 @@ import com.template.uikit.theme.Theme
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -58,6 +63,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -214,11 +220,12 @@ class NewSurveyFormTest {
         repo: FakeSurveyRepository,
         store: FakeFileStore,
         notifier: NotificationCenter = DefaultNotificationCenter(),
+        surveyId: String = "",
     ): NewSurveyViewModel {
         val permission = FakePermissionPort()
         val location = FakeLocationPort()
         return NewSurveyViewModel(
-            surveyId = "",
+            surveyId = surveyId,
             observeSurveyById = ObserveSurveyByIdUseCase(repo),
             saveSurvey = SaveSurveyUseCase(repo),
             importSurveyPhoto = ImportSurveyPhotoUseCase(store),
@@ -231,12 +238,16 @@ class NewSurveyFormTest {
         )
     }
 
-    private fun setForm(vm: NewSurveyViewModel, onSaved: () -> Unit) {
+    private fun setForm(
+        vm: NewSurveyViewModel,
+        isEdit: Boolean = false,
+        onSaved: () -> Unit,
+    ) {
         composeRule.setContent {
             Theme {
                 NewSurveyScreen(
                     viewModel = vm,
-                    isEdit = false,
+                    isEdit = isEdit,
                     onBack = {},
                     onSaved = onSaved,
                     onSelectTab = {},
@@ -381,5 +392,102 @@ class NewSurveyFormTest {
         composeRule.waitUntil(timeoutMillis = 5_000) { vm.state.value.photoRef == null }
         composeRule.waitForIdle()
         assertFalse("removed photo file must be deleted", file.exists())
+    }
+
+    private fun storedSurveyWithPhoto(photoRef: String): Survey = Survey(
+        id = "sv-edit-e2e",
+        locationName = "Existing Site",
+        category = SurveyCategory.FLORA,
+        sector = Survey.DEFAULT_SECTOR,
+        collectedAt = Instant.parse("2026-12-09T14:22:00Z"),
+        syncStatus = SyncStatus.PENDING,
+        metricSummary = "24.5 VWC",
+        latitude = 45.5152,
+        longitude = -122.6784,
+        canopyCoverPct = 74.5,
+        vegetationType = VegetationType.DECIDUOUS_BROADLEAF,
+        soilMoisturePct = 24.5,
+        exposure = ExposureCondition.FULL_SUN,
+        notes = "old notes",
+        photoRef = photoRef,
+    )
+
+    private fun clearViewModel(vm: ViewModel) {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            ViewModelStore().run {
+                put("vm", vm)
+                clear()
+            }
+        }
+    }
+
+    @Test
+    fun editSurvey_replacingSavedPhoto_deletesOldOnlyAfterSave() {
+        val repo = FakeSurveyRepository()
+        val store = FakeFileStore()
+        val old = runBlocking {
+            (store.saveSurveyImageStream(
+                ByteArrayInputStream(byteArrayOf(1, 2, 3, 4)),
+                "image/jpeg",
+                1024,
+            ) as Result.Success).value
+        }
+        val oldFile = File(old.ref)
+        repo.surveys.value = listOf(storedSurveyWithPhoto(old.ref))
+        val vm = newViewModel(repo, store, surveyId = "sv-edit-e2e")
+        setForm(vm, isEdit = true) {}
+        composeRule.waitUntil(timeoutMillis = 5_000) { vm.state.value.photoRef == old.ref }
+        assertTrue("seed saved photo must exist", oldFile.isFile)
+
+        vm.onPhotoBytesPicked(byteArrayOf(9, 8, 7))
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            val ref = vm.state.value.photoRef
+            ref != null && ref != old.ref
+        }
+        val newRef = vm.state.value.photoRef!!
+        val newFile = File(newRef)
+        assertTrue("new import must exist", newFile.isFile)
+        assertTrue("saved photo must survive replacement before save", oldFile.isFile)
+
+        vm.onSaveDraft()
+        composeRule.waitUntil(timeoutMillis = 10_000) { repo.saved?.photoRef == newRef }
+        composeRule.waitForIdle()
+        assertFalse("old saved photo is deleted only after the save completes", oldFile.isFile)
+        assertTrue("new saved photo remains", newFile.isFile)
+        newFile.delete()
+    }
+
+    @Test
+    fun editSurvey_removeSavedPhotoAndAbandonImport_keepsSavedDeletesUnsaved() {
+        val repo = FakeSurveyRepository()
+        val store = FakeFileStore()
+        val old = runBlocking {
+            (store.saveSurveyImageStream(
+                ByteArrayInputStream(byteArrayOf(1, 2, 3, 4)),
+                "image/jpeg",
+                1024,
+            ) as Result.Success).value
+        }
+        val oldFile = File(old.ref)
+        repo.surveys.value = listOf(storedSurveyWithPhoto(old.ref))
+        val vm = newViewModel(repo, store, surveyId = "sv-edit-e2e")
+        setForm(vm, isEdit = true) {}
+        composeRule.waitUntil(timeoutMillis = 5_000) { vm.state.value.photoRef == old.ref }
+
+        vm.onPhotoRemoved()
+        composeRule.waitUntil(timeoutMillis = 5_000) { vm.state.value.photoRef == null }
+        assertTrue("removing a saved photo before saving must keep its file", oldFile.isFile)
+
+        vm.onPhotoBytesPicked(byteArrayOf(5, 6, 7))
+        composeRule.waitUntil(timeoutMillis = 5_000) { vm.state.value.photoRef != null }
+        val newRef = vm.state.value.photoRef!!
+        val newFile = File(newRef)
+        assertTrue("abandoned import must exist before leaving", newFile.isFile)
+
+        clearViewModel(vm)
+        composeRule.waitUntil(timeoutMillis = 5_000) { !newFile.exists() }
+        assertTrue("saved survey photo must survive leaving without saving", oldFile.isFile)
+        assertNull("no survey was saved", repo.saved)
+        oldFile.delete()
     }
 }

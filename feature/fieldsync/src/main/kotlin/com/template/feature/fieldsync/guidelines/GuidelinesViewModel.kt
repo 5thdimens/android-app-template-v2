@@ -15,6 +15,7 @@ import com.template.core.notifications.UiText
 import com.template.domain.network.usecase.ObserveNetworkUseCase
 import com.template.domain.survey.usecase.SyncAllPendingUseCase
 import com.template.feature.fieldsync.R
+import com.template.feature.fieldsync.common.confirmClearSurveys
 import com.template.feature.fieldsync.common.surveyErrorKeyToUiText
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,6 +50,8 @@ class GuidelinesViewModel(
 
     /** Photo refs of all currently observed surveys (clear-all cleanup). */
     private var allPhotoRefs: List<String> = emptyList()
+    private var surveyCount = 0
+    private var clearInFlight = false
     private var syncInFlight = false
 
     private val _state = MutableStateFlow(GuidelinesUiState())
@@ -64,6 +67,7 @@ class GuidelinesViewModel(
             observeSurveys().collect { result ->
                 if (result is Result.Success) {
                     allPhotoRefs = result.value.mapNotNull { it.photoRef }
+                    surveyCount = result.value.size
                     _state.update { state ->
                         state.copy(
                             pendingCount = result.value.count { survey ->
@@ -113,10 +117,18 @@ class GuidelinesViewModel(
     }
 
     fun onClearAllSurveys() {
+        if (clearInFlight) return
+        clearInFlight = true
         viewModelScope.launch {
-            when (clearAllSurveys()) {
-                is Result.Success -> allPhotoRefs.forEach { deleteSurveyPhoto(it) }
-                is Result.Failure -> showGenericError()
+            try {
+                if (!notifier.confirmClearSurveys(surveyCount)) return@launch
+                val photoRefs = allPhotoRefs
+                when (clearAllSurveys()) {
+                    is Result.Success -> photoRefs.forEach { deleteSurveyPhoto(it) }
+                    is Result.Failure -> showGenericError()
+                }
+            } finally {
+                clearInFlight = false
             }
         }
     }

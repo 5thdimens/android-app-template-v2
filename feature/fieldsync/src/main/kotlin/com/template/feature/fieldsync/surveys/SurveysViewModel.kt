@@ -19,6 +19,7 @@ import com.template.domain.survey.usecase.ObserveTemplatesDownloadedUseCase
 import com.template.domain.survey.usecase.SignOutUseCase
 import com.template.domain.survey.usecase.SyncAllPendingUseCase
 import com.template.feature.fieldsync.R
+import com.template.feature.fieldsync.common.confirmClearSurveys
 import com.template.feature.fieldsync.common.surveyErrorKeyToUiText
 import com.template.feature.fieldsync.common.toSurveyUiText
 import kotlinx.coroutines.CancellationException
@@ -189,10 +190,10 @@ class SurveysViewModel(
         clearInFlight = true
         viewModelScope.launch {
             try {
+                if (!notifier.confirmClearSurveys(_state.value.surveys.size)) return@launch
+                val photoRefs = _state.value.surveys.mapNotNull { it.photoRef }
                 when (clearAllSurveys()) {
-                    is Result.Success -> _state.value.surveys
-                        .mapNotNull { it.photoRef }
-                        .forEach { deleteSurveyPhoto(it) }
+                    is Result.Success -> photoRefs.forEach { deleteSurveyPhoto(it) }
                     is Result.Failure -> showGenericError()
                 }
             } finally {

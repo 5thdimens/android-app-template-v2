@@ -203,6 +203,7 @@ fun NewSurveyScreen(
             onPhotoPickFailed = viewModel::onPhotoPickFailed,
             onPhotoRemoved = viewModel::onPhotoRemoved,
             onPhotoLaunchFailed = viewModel::onPhotoLaunchFailed,
+            onCameraPermissionDenied = viewModel::onCameraPermissionDenied,
             onSaveDraft = viewModel::onSaveDraft,
             onQueueSync = viewModel::onQueueSync,
             modifier = Modifier
@@ -248,6 +249,7 @@ private fun NewSurveyContent(
     onPhotoPickFailed: () -> Unit,
     onPhotoRemoved: () -> Unit,
     onPhotoLaunchFailed: () -> Unit,
+    onCameraPermissionDenied: () -> Unit,
     onSaveDraft: () -> Unit,
     onQueueSync: () -> Unit,
     modifier: Modifier = Modifier,
@@ -504,6 +506,7 @@ private fun NewSurveyContent(
                         model = state.photoModel,
                         enabled = !state.isPhotoImporting && formEnabled,
                         onLaunchError = onPhotoLaunchFailed,
+                        onCameraPermissionDenied = onCameraPermissionDenied,
                         onImagePicked = { picked ->
                             // Bytes are copied into private storage by the
                             // ViewModel immediately; the picker Uri/Bitmap
@@ -716,6 +719,7 @@ private fun NewSurveyPreview() {
             onPhotoPickFailed = {},
             onPhotoRemoved = {},
             onPhotoLaunchFailed = {},
+            onCameraPermissionDenied = {},
             onSaveDraft = {},
             onQueueSync = {},
         )

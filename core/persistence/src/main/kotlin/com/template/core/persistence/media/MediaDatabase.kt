@@ -40,13 +40,25 @@ abstract class MediaDatabase : RoomDatabase() {
     abstract fun mediaDao(): MediaDao
 
     /**
-     * True when [create] found a bad SQLite header on this instance's
-     * file — i.e. the platform open path will (or did) recreate the
-     * database empty. The repository's orphan sweep reads this to
-     * refuse mass deletion after a corruption-driven recreate.
+     * True once this install has lost database rows (bad header, or
+     * [rememberDatabaseLoss]). Persisted, because files that lost their rows
+     * stay unowned after new rows arrive; the orphan sweep must never
+     * delete them.
      */
     var recreatedAfterCorruption: Boolean = false
         internal set
+
+    private var lossMarker: java.io.File? = null
+
+    fun rememberDatabaseLoss() {
+        recreatedAfterCorruption = true
+        lossMarker?.let { marker ->
+            runCatching {
+                marker.parentFile?.mkdirs()
+                marker.createNewFile()
+            }
+        }
+    }
 
     companion object {
 
@@ -83,7 +95,12 @@ abstract class MediaDatabase : RoomDatabase() {
             )
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                 .build()
-                .also { it.recreatedAfterCorruption = headerCorrupt }
+                .also {
+                    val marker = java.io.File(dbFile.path + ".rows-lost")
+                    it.lossMarker = marker
+                    it.recreatedAfterCorruption = marker.exists()
+                    if (headerCorrupt) it.rememberDatabaseLoss()
+                }
         }
 
         private fun hasSqliteHeader(file: java.io.File): Boolean = runCatching {

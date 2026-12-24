@@ -135,7 +135,8 @@ fun appModule(
     single<ClipboardPort> { AndroidClipboardPort(appContext) }
 
     // Permissions (:core:permissions)
-    single<PermissionPort> { AndroidPermissionPort(appContext, get()) }
+    // Eager: it must see the first Activity to tell "denied forever" from "ask again".
+    single<PermissionPort>(createdAtStart = true) { AndroidPermissionPort(appContext, get()) }
 
     // Network + foreground GPS (:core:network / :core:location): platform
     // ConnectivityManager/LocationManager behind domain ports; ViewModels
@@ -219,6 +220,7 @@ fun appModule(
             clock = get(),
             logger = get(),
             databaseWasRecreated = { get<MediaDatabase>().recreatedAfterCorruption },
+            rememberDatabaseLoss = { get<MediaDatabase>().rememberDatabaseLoss() },
         )
     }
 

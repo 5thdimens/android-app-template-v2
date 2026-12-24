@@ -19,6 +19,7 @@ import com.template.core.notifications.NotificationSeverity
 import com.template.core.notifications.UiText
 import com.template.domain.survey.usecase.SyncAllPendingUseCase
 import com.template.feature.fieldsync.R
+import com.template.feature.fieldsync.common.confirmClearSurveys
 import com.template.feature.fieldsync.common.formatCoordinates
 import com.template.feature.fieldsync.common.formatDecimal
 import com.template.feature.fieldsync.common.formatDetailTimestamp
@@ -39,6 +40,8 @@ data class SubmissionDetailUiState(
     val loadFailed: Boolean = false,
     val isDeleting: Boolean = false,
     val deleted: Boolean = false,
+    /** Latches once clear-all finished (incl. photo cleanup) so the host can pop safely. */
+    val cleared: Boolean = false,
     /** Alerts-sheet data: signed-in email + queued submission count. */
     val sessionEmail: String = "",
     val pendingCount: Int = 0,
@@ -62,6 +65,8 @@ class SubmissionDetailViewModel(
 
     /** Photo refs of all currently observed surveys (clear-all cleanup). */
     private var allPhotoRefs: List<String> = emptyList()
+    private var surveyCount = 0
+    private var clearInFlight = false
 
     private val _state = MutableStateFlow(SubmissionDetailUiState())
     val state: StateFlow<SubmissionDetailUiState> = _state.asStateFlow()
@@ -81,6 +86,7 @@ class SubmissionDetailViewModel(
             observeSurveys().collect { result ->
                 if (result is Result.Success) {
                     allPhotoRefs = result.value.mapNotNull { it.photoRef }
+                    surveyCount = result.value.size
                     _state.update { state ->
                         state.copy(
                             pendingCount = result.value.count { survey ->
@@ -226,12 +232,23 @@ class SubmissionDetailViewModel(
         }
     }
 
-    /** Drops every survey incl. this one; the host pops back to the list. */
+    /** Drops every survey incl. this one; [SubmissionDetailUiState.cleared] pops the host. */
     fun onClearAllSurveys() {
+        if (clearInFlight) return
+        clearInFlight = true
         viewModelScope.launch {
-            when (clearAllSurveys()) {
-                is Result.Success -> allPhotoRefs.forEach { deleteSurveyPhoto(it) }
-                is Result.Failure -> showGenericError()
+            try {
+                if (!notifier.confirmClearSurveys(surveyCount)) return@launch
+                val photoRefs = allPhotoRefs
+                when (clearAllSurveys()) {
+                    is Result.Success -> {
+                        photoRefs.forEach { deleteSurveyPhoto(it) }
+                        _state.update { it.copy(cleared = true) }
+                    }
+                    is Result.Failure -> showGenericError()
+                }
+            } finally {
+                clearInFlight = false
             }
         }
     }

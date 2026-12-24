@@ -1,5 +1,6 @@
 package com.template.uikit.component
 
+import android.Manifest
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
@@ -38,6 +39,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -148,6 +150,78 @@ class FieldInputsRegressionTest {
         val accepted = Uri.parse("content://media/accepted-after-camera")
         dispatchResult(owner.registry, launchIndex = 1, result = accepted)
         assertEquals(listOf<Any>(accepted), picked)
+    }
+
+    @Test
+    fun imageCamera_declaredButNotGranted_asksBeforeCapture() {
+        val owner = RecordingRegistryOwner()
+        var denied = 0
+        setRegistryContent(owner) {
+            ImageField(
+                model = null,
+                onImagePicked = {},
+                onRemove = {},
+                onCameraPermissionDenied = { denied++ },
+                emptyTitle = "No photo",
+                emptySubtitle = "JPEG",
+                attachedTitle = "Photo",
+                attachedSubtitle = "Attached",
+                takePhotoLabel = "Take photo",
+                chooseFileLabel = "Choose photo",
+                removeLabel = "Remove photo",
+            )
+        }
+        composeRule.runOnIdle {
+            val app = composeRule.activity
+            shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName)
+                .requestedPermissions = arrayOf(Manifest.permission.CAMERA)
+        }
+
+        composeRule.onNodeWithText("Take photo").performClick()
+        assertTrue(owner.registry.launches[0].contract is ActivityResultContracts.RequestPermission)
+        dispatchResult(owner.registry, launchIndex = 0, result = false)
+        composeRule.runOnIdle { assertEquals(1, denied) }
+
+        composeRule.onNodeWithText("Take photo").performClick()
+        dispatchResult(owner.registry, launchIndex = 1, result = true)
+        composeRule.runOnIdle {
+            assertTrue(owner.registry.launches[2].contract is ActivityResultContracts.TakePicturePreview)
+        }
+    }
+
+    @Test
+    fun imageCamera_permissionLaunchFailure_surfacesErrorAndRearmsGuard() {
+        val owner = RecordingRegistryOwner()
+        var launchErrors = 0
+        setRegistryContent(owner) {
+            ImageField(
+                model = null,
+                onImagePicked = {},
+                onRemove = {},
+                onLaunchError = { launchErrors++ },
+                emptyTitle = "No photo",
+                emptySubtitle = "JPEG",
+                attachedTitle = "Photo",
+                attachedSubtitle = "Attached",
+                takePhotoLabel = "Take photo",
+                chooseFileLabel = "Choose photo",
+                removeLabel = "Remove photo",
+            )
+        }
+        composeRule.runOnIdle {
+            val app = composeRule.activity
+            shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName)
+                .requestedPermissions = arrayOf(Manifest.permission.CAMERA)
+        }
+
+        owner.registry.launchThrowable = IllegalStateException("launcher unavailable")
+        composeRule.onNodeWithText("Take photo").performClick()
+        assertEquals(1, launchErrors)
+
+        owner.registry.launchThrowable = null
+        composeRule.onNodeWithText("Choose photo").performClick()
+        assertEquals(1, owner.registry.launches.size)
+        assertTrue(owner.registry.launches[0].contract is ActivityResultContracts.PickVisualMedia)
     }
 
     @Test
@@ -405,6 +479,7 @@ private data class RecordedLaunch(
 
 private class RecordingActivityResultRegistry : ActivityResultRegistry() {
     val launches = mutableListOf<RecordedLaunch>()
+    var launchThrowable: Throwable? = null
 
     override fun <I, O> onLaunch(
         requestCode: Int,
@@ -412,6 +487,7 @@ private class RecordingActivityResultRegistry : ActivityResultRegistry() {
         input: I,
         options: ActivityOptionsCompat?,
     ) {
+        launchThrowable?.let { throw it }
         launches += RecordedLaunch(requestCode, contract, input)
     }
 }
