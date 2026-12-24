@@ -27,6 +27,7 @@ import com.template.domain.location.model.LocationPriority
 import com.template.domain.location.model.LocationRequest
 import com.template.domain.location.port.LocationPort
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -116,24 +117,43 @@ class AndroidLocationPort(
     override suspend fun current(request: LocationRequest): AppResult<LocationFix> {
         val manager = locationManager ?: return Result.Failure(systemErrorUnavailable())
         return try {
-            // Start the deadline before the IO handoff: dispatcher queueing and
-            // permission/provider preflight consume the same budget as the fetch.
-            // Binder-backed platform checks still run off the caller's thread.
-            val result = withTimeoutOrNull(request.timeoutMs) {
-                val preflightFailure = withContext(dispatchers.io) {
-                    preflightInterceptor?.invoke()
-                    preflight(manager)
+            coroutineScope {
+                // The GPS head start is part of the same request budget: start
+                // its timer before preflight so slow permission/provider checks
+                // cannot leave the held fallback fix waiting past the deadline.
+                val headStartMs = if (request.priority == LocationPriority.HIGH_ACCURACY) {
+                    minOf(GPS_HEAD_START_MS, request.timeoutMs / 2)
+                } else {
+                    0L
                 }
-                preflightFailure ?: fetchFirstFix(manager, request)
-            }
-            // Null means the deadline fired before preflight or the provider race
-            // settled; both otherwise return their typed result above. Parent
-            // cancellation always wins over timeout classification.
-            if (result != null) {
-                result
-            } else {
-                currentCoroutineContext().ensureActive()
-                Result.Failure(noFixError(request, manager))
+                val headStartSignal = if (headStartMs > 0L) {
+                    async { delay(headStartMs) }
+                } else {
+                    null
+                }
+                try {
+                    // Start the deadline before the IO handoff: dispatcher queueing and
+                    // permission/provider preflight consume the same budget as the fetch.
+                    // Binder-backed platform checks still run off the caller's thread.
+                    val result = withTimeoutOrNull(request.timeoutMs) {
+                        val preflightFailure = withContext(dispatchers.io) {
+                            preflightInterceptor?.invoke()
+                            preflight(manager)
+                        }
+                        preflightFailure ?: fetchFirstFix(manager, request, headStartSignal)
+                    }
+                    // Null means the deadline fired before preflight or the provider race
+                    // settled; both otherwise return their typed result above. Parent
+                    // cancellation always wins over timeout classification.
+                    if (result != null) {
+                        result
+                    } else {
+                        currentCoroutineContext().ensureActive()
+                        Result.Failure(noFixError(request, manager))
+                    }
+                } finally {
+                    headStartSignal?.cancel()
+                }
             }
         } catch (t: CancellationException) {
             throw t
@@ -396,6 +416,7 @@ class AndroidLocationPort(
     private suspend fun fetchFirstFix(
         manager: LocationManager,
         request: LocationRequest,
+        headStartSignal: Deferred<Unit>?,
     ): AppResult<LocationFix> {
         // Newest cached fix across candidate providers wins if it is
         // already fresh — instant answer without waking hardware. Skipped
@@ -427,8 +448,7 @@ class AndroidLocationPort(
         val fix = raceFirstFix(
             providers = providers,
             preferred = preferred,
-            // Half the timeout at most, so the held fix is never lost to the deadline.
-            preferredWaitMs = minOf(GPS_HEAD_START_MS, request.timeoutMs / 2),
+            headStartSignal = headStartSignal,
         ) { provider -> fetchFromProvider(manager, provider) }
         return if (fix != null) {
             Result.Success(fix.fix)
@@ -1086,21 +1106,25 @@ internal fun Location.toPlatformFixOrNull(nowElapsedMs: Long): PlatformFix? {
  * remaining provider coroutines immediately. Without the cancellation a
  * silent provider (e.g. GPS indoors) would keep [coroutineScope] waiting
  * until the caller's outer timeout, discarding a valid fix from another
- * provider. While [preferredWaitMs] runs and [preferred] has not answered,
- * other providers' fixes are only held as a fallback.
+ * provider. While [headStartSignal] (or the local [preferredWaitMs] fallback)
+ * has not fired and [preferred] has not answered, other providers' fixes are
+ * only held as a fallback.
  * Internal so the race contract is JVM-testable.
  */
 internal suspend fun <T> raceFirstFix(
     providers: List<String>,
     preferred: String? = null,
     preferredWaitMs: Long = 0L,
+    headStartSignal: Deferred<Unit>? = null,
     fetch: suspend (String) -> T?,
 ): T? = coroutineScope {
     val pending = providers.map { provider -> provider to async { fetch(provider) } }.toMutableList()
-    val headStart = if (preferred in providers && preferredWaitMs > 0L) {
-        async { delay(preferredWaitMs) }
-    } else {
-        null
+    var ownedHeadStart: Deferred<Unit>? = null
+    val headStart = when {
+        preferred !in providers -> null
+        headStartSignal != null -> headStartSignal
+        preferredWaitMs > 0L -> async { delay(preferredWaitMs) }.also { ownedHeadStart = it }
+        else -> null
     }
     var waiting = headStart != null
     var fallback: T? = null
@@ -1122,7 +1146,7 @@ internal suspend fun <T> raceFirstFix(
         if (!waiting && found == null) found = fallback
     }
     pending.forEach { it.second.cancel() }
-    headStart?.cancel()
+    ownedHeadStart?.cancel()
     found ?: fallback
 }
 

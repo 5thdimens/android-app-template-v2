@@ -415,7 +415,11 @@ fun ImageField(
                     if (launchGuard.tryAcquire()) {
                         // The capture intent throws for an app that declares but lacks CAMERA.
                         if (context.needsCameraPermission()) {
-                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            runCatching { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) }
+                                .onFailure {
+                                    launchGuard.release()
+                                    onLaunchError?.invoke()
+                                }
                         } else {
                             launchCamera()
                         }

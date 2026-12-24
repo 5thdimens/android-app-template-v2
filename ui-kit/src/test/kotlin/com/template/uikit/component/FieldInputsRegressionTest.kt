@@ -190,6 +190,41 @@ class FieldInputsRegressionTest {
     }
 
     @Test
+    fun imageCamera_permissionLaunchFailure_surfacesErrorAndRearmsGuard() {
+        val owner = RecordingRegistryOwner()
+        var launchErrors = 0
+        setRegistryContent(owner) {
+            ImageField(
+                model = null,
+                onImagePicked = {},
+                onRemove = {},
+                onLaunchError = { launchErrors++ },
+                emptyTitle = "No photo",
+                emptySubtitle = "JPEG",
+                attachedTitle = "Photo",
+                attachedSubtitle = "Attached",
+                takePhotoLabel = "Take photo",
+                chooseFileLabel = "Choose photo",
+                removeLabel = "Remove photo",
+            )
+        }
+        composeRule.runOnIdle {
+            val app = composeRule.activity
+            shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName)
+                .requestedPermissions = arrayOf(Manifest.permission.CAMERA)
+        }
+
+        owner.registry.launchThrowable = IllegalStateException("launcher unavailable")
+        composeRule.onNodeWithText("Take photo").performClick()
+        assertEquals(1, launchErrors)
+
+        owner.registry.launchThrowable = null
+        composeRule.onNodeWithText("Choose photo").performClick()
+        assertEquals(1, owner.registry.launches.size)
+        assertTrue(owner.registry.launches[0].contract is ActivityResultContracts.PickVisualMedia)
+    }
+
+    @Test
     fun fileField_lateResultWhileDisabled_skipsCallbackAndUriPermissionThenRearms() {
         val owner = RecordingRegistryOwner()
         var enabled by mutableStateOf(true)
@@ -444,6 +479,7 @@ private data class RecordedLaunch(
 
 private class RecordingActivityResultRegistry : ActivityResultRegistry() {
     val launches = mutableListOf<RecordedLaunch>()
+    var launchThrowable: Throwable? = null
 
     override fun <I, O> onLaunch(
         requestCode: Int,
@@ -451,6 +487,7 @@ private class RecordingActivityResultRegistry : ActivityResultRegistry() {
         input: I,
         options: ActivityOptionsCompat?,
     ) {
+        launchThrowable?.let { throw it }
         launches += RecordedLaunch(requestCode, contract, input)
     }
 }

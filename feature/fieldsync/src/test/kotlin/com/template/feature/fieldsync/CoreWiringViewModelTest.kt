@@ -47,6 +47,7 @@ import com.template.feature.fieldsync.detail.SubmissionDetailViewModel
 import com.template.feature.fieldsync.newsurvey.NewSurveyViewModel
 import com.template.feature.fieldsync.newsurvey.SurveyLocationError
 import com.template.feature.fieldsync.surveys.SurveysViewModel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -151,6 +152,7 @@ private class FakeLocation : LocationPort {
 
 private class NoopFileStore : com.template.domain.media.port.FileStorePort {
     val deleted = mutableListOf<String>()
+    var deleteGate: CompletableDeferred<Unit>? = null
     private var surveyImages = 0
     override suspend fun saveImageStream(input: InputStream, mimeType: String?, maxBytes: Long): AppResult<com.template.domain.media.model.StoredFile> =
         Result.Failure(AppError.System("TEST", "noop", AppError.Subsystem.FILES))
@@ -170,6 +172,7 @@ private class NoopFileStore : com.template.domain.media.port.FileStorePort {
         Result.Failure(AppError.System("TEST", "noop", AppError.Subsystem.FILES))
     override suspend fun delete(ref: String): AppResult<Unit> {
         deleted += ref
+        deleteGate?.await()
         return Result.Success(Unit)
     }
     override suspend fun cleanupTempFiles(olderThan: Instant): AppResult<Unit> = Result.Success(Unit)
@@ -439,6 +442,27 @@ class CoreWiringViewModelTest {
     }
 
     @Test
+    fun removingUnsavedPhoto_whileDeletePending_retriesOnClose() = runTest {
+        val repo = FakeSurveyRepo().apply { surveys.value = listOf(storedSurvey()) }
+        val files = NoopFileStore()
+        val gate = CompletableDeferred<Unit>()
+        files.deleteGate = gate
+        val vm = editVm(repo, files)
+
+        vm.onPhotoBytesPicked(byteArrayOf(1))
+        vm.onPhotoRemoved()
+        assertEquals(listOf("/survey/new-1.jpg"), files.deleted)
+
+        clearViewModel(vm)
+        gate.complete(Unit)
+        assertEquals(
+            "abandoned delete must be retried after the first was cancelled",
+            listOf("/survey/new-1.jpg", "/survey/new-1.jpg"),
+            files.deleted,
+        )
+    }
+
+    @Test
     fun clearAll_needsConfirmation() = runTest {
         val repo = FakeSurveyRepo().apply { surveys.value = listOf(survey()) }
         val center = DefaultNotificationCenter()
@@ -450,7 +474,7 @@ class CoreWiringViewModelTest {
 
         vm.onClearAllSurveys()
         val dialog = center.dialogs.value.single()
-        center.completeDialog(dialog.id, dialog.actions.first { it.role == DialogActionRole.CONFIRM }.id)
+        center.completeDialog(dialog.id, dialog.actions.first { it.role == DialogActionRole.DESTRUCTIVE }.id)
         assertEquals(1, repo.clearCalls)
     }
 }

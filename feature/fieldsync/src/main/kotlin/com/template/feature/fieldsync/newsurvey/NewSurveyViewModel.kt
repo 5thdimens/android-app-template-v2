@@ -187,6 +187,9 @@ class NewSurveyViewModel(
     /** Photos imported by this form that no saved survey refers to yet. */
     private val unsavedPhotoRefs = mutableSetOf<String>()
 
+    /** Unsaved refs whose delete is already running (avoid duplicate work). */
+    private val photoDeletesInFlight = mutableSetOf<String>()
+
     init {
         if (surveyId.isNotBlank()) {
             _state.update { it.copy(isLoadingExisting = true) }
@@ -424,8 +427,8 @@ class NewSurveyViewModel(
                             photoModel = java.io.File(stored.ref),
                         )
                     }
-                    if (previousRef != stored.ref && unsavedPhotoRefs.remove(previousRef)) {
-                        deleteSurveyPhoto(previousRef)
+                    if (previousRef != null && previousRef != stored.ref) {
+                        deleteUnsavedPhoto(previousRef)
                     }
                 }
                 is Result.Failure -> {
@@ -440,10 +443,27 @@ class NewSurveyViewModel(
     fun onPhotoRemoved() {
         val ref = _state.value.photoRef ?: return
         _state.update { it.copy(photoRef = null, photoModel = null) }
-        if (!unsavedPhotoRefs.remove(ref)) return
+        deleteUnsavedPhoto(ref, reportFailure = true)
+    }
+
+    /**
+     * Deletes an unsaved photo while keeping it tracked until the store
+     * confirms success: leaving the form mid-delete can then retry it in
+     * [onCleared] instead of orphaning the file. A saved survey's photo is
+     * never in [unsavedPhotoRefs], so early removal cannot touch it.
+     */
+    private fun deleteUnsavedPhoto(ref: String, reportFailure: Boolean = false) {
+        if (ref !in unsavedPhotoRefs || !photoDeletesInFlight.add(ref)) return
         viewModelScope.launch {
-            if (deleteSurveyPhoto(ref) is Result.Failure) {
-                showError("survey_error_photo_failed")
+            try {
+                val result = deleteSurveyPhoto(ref)
+                if (result is Result.Success) {
+                    unsavedPhotoRefs.remove(ref)
+                } else if (reportFailure) {
+                    showError("survey_error_photo_failed")
+                }
+            } finally {
+                photoDeletesInFlight.remove(ref)
             }
         }
     }
@@ -451,8 +471,15 @@ class NewSurveyViewModel(
     override fun onCleared() {
         val abandoned = unsavedPhotoRefs.toList()
         unsavedPhotoRefs.clear()
+        photoDeletesInFlight.clear()
+        if (abandoned.isEmpty()) return
         // viewModelScope is already cancelled here; the cleanup must still run.
-        viewModelScope.launch(NonCancellable) { abandoned.forEach { deleteSurveyPhoto(it) } }
+        viewModelScope.launch(NonCancellable) {
+            abandoned.forEach { ref ->
+                // Best-effort: one failing cleanup must not skip the rest.
+                runCatching { deleteSurveyPhoto(ref) }
+            }
+        }
     }
 
     /** Picked bytes could not be read (oversized/unreadable stream). */
@@ -535,7 +562,7 @@ class NewSurveyViewModel(
         saveInFlight = true
         viewModelScope.launch {
             // Claimed before saving so closing the form mid-save cannot delete it.
-            val claimed = unsavedPhotoRefs.remove(survey.photoRef)
+            val claimed = survey.photoRef?.let { unsavedPhotoRefs.remove(it) } == true
             var saved = false
             try {
                 _state.update { it.copy(isSaving = true) }

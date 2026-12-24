@@ -2,6 +2,7 @@ package com.template.core.location
 
 import com.template.domain.location.model.LocationFix
 import java.util.concurrent.Executor
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
@@ -57,6 +58,20 @@ class LocationRaceTest {
         }
         assertEquals(46.0, result!!.latitude, 0.0)
         assertEquals(5_000L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun expiredHeadStartSignalUsesFallbackWithoutExtraDelay() = runTest {
+        val expired = CompletableDeferred<Unit>().apply { complete(Unit) }
+        val result = raceFirstFix(
+            listOf("gps", "network"),
+            preferred = "gps",
+            headStartSignal = expired,
+        ) { provider ->
+            if (provider == "gps") awaitCancellation() else fix(46.0)
+        }
+        assertEquals(46.0, result!!.latitude, 0.0)
+        assertEquals(0L, testScheduler.currentTime)
     }
 
     @Test
