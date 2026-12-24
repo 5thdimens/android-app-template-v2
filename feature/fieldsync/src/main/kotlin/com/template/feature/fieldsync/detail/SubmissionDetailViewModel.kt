@@ -40,6 +40,8 @@ data class SubmissionDetailUiState(
     val loadFailed: Boolean = false,
     val isDeleting: Boolean = false,
     val deleted: Boolean = false,
+    /** Latches once clear-all finished (incl. photo cleanup) so the host can pop safely. */
+    val cleared: Boolean = false,
     /** Alerts-sheet data: signed-in email + queued submission count. */
     val sessionEmail: String = "",
     val pendingCount: Int = 0,
@@ -230,7 +232,7 @@ class SubmissionDetailViewModel(
         }
     }
 
-    /** Drops every survey incl. this one; the host pops back to the list. */
+    /** Drops every survey incl. this one; [SubmissionDetailUiState.cleared] pops the host. */
     fun onClearAllSurveys() {
         if (clearInFlight) return
         clearInFlight = true
@@ -239,7 +241,10 @@ class SubmissionDetailViewModel(
                 if (!notifier.confirmClearSurveys(surveyCount)) return@launch
                 val photoRefs = allPhotoRefs
                 when (clearAllSurveys()) {
-                    is Result.Success -> photoRefs.forEach { deleteSurveyPhoto(it) }
+                    is Result.Success -> {
+                        photoRefs.forEach { deleteSurveyPhoto(it) }
+                        _state.update { it.copy(cleared = true) }
+                    }
                     is Result.Failure -> showGenericError()
                 }
             } finally {

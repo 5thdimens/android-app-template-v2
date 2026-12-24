@@ -463,6 +463,45 @@ class CoreWiringViewModelTest {
     }
 
     @Test
+    fun detailClearAll_requiresConfirmation_thenLatchesAfterPhotoCleanup() = runTest {
+        val repo = FakeSurveyRepo().apply {
+            surveys.value = listOf(survey().copy(photoRef = "/survey/old.jpg"))
+        }
+        val files = NoopFileStore()
+        val center = DefaultNotificationCenter()
+        val vm = SubmissionDetailViewModel(
+            surveyId = "sv-104",
+            observeSurveyById = ObserveSurveyByIdUseCase(repo),
+            deleteSurvey = DeleteSurveyUseCase(repo),
+            observeSurveys = ObserveSurveysUseCase(repo),
+            observeSessionEmail = ObserveSessionEmailUseCase(FakeSession()),
+            syncAllPending = SyncAllPendingUseCase(repo),
+            clearAllSurveys = ClearAllSurveysUseCase(repo),
+            signOut = SignOutUseCase(FakeSession()),
+            deleteSurveyPhoto = DeleteSurveyPhotoUseCase(files),
+            notifier = center,
+            clipboard = FakeClipboard(),
+            observeNetwork = ObserveNetworkUseCase(FakeNetwork(online())),
+        )
+
+        vm.onClearAllSurveys()
+        center.dismissCurrentDialog()
+        assertEquals(0, repo.clearCalls)
+        assertTrue(center.dialogs.value.isEmpty())
+        assertFalse(vm.state.value.cleared)
+
+        vm.onClearAllSurveys()
+        val dialog = center.dialogs.value.single()
+        center.completeDialog(
+            dialog.id,
+            dialog.actions.first { it.role == DialogActionRole.DESTRUCTIVE }.id,
+        )
+        assertEquals(1, repo.clearCalls)
+        assertEquals(listOf("/survey/old.jpg"), files.deleted)
+        assertTrue("cleared latch must fire only after clear + cleanup", vm.state.value.cleared)
+    }
+
+    @Test
     fun clearAll_needsConfirmation() = runTest {
         val repo = FakeSurveyRepo().apply { surveys.value = listOf(survey()) }
         val center = DefaultNotificationCenter()
