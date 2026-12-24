@@ -33,6 +33,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
@@ -415,12 +416,20 @@ class AndroidLocationPort(
         // provider is enabled: racing knowingly-disabled providers could
         // only end in a timeout, and the port contract reports provider-off.
         if (providers.isEmpty()) return Result.Failure(providerOffError())
-        // Race the providers: first valid fix wins, losers are cancelled
+        // Race the providers: first valid fix wins (HIGH_ACCURACY first gives
+        // GPS a head start and holds a rougher fix meanwhile), losers are cancelled
         // (legacy listeners removed, API 30+ signals cancelled) so a silent
         // provider cannot keep the coroutineScope suspended until the outer
         // timeout. The outer withTimeoutOrNull in current() bounds the whole
         // race.
-        val fix = raceFirstFix(providers) { provider -> fetchFromProvider(manager, provider) }
+        val preferred = LocationManager.GPS_PROVIDER
+            .takeIf { request.priority == LocationPriority.HIGH_ACCURACY }
+        val fix = raceFirstFix(
+            providers = providers,
+            preferred = preferred,
+            // Half the timeout at most, so the held fix is never lost to the deadline.
+            preferredWaitMs = minOf(GPS_HEAD_START_MS, request.timeoutMs / 2),
+        ) { provider -> fetchFromProvider(manager, provider) }
         return if (fix != null) {
             Result.Success(fix.fix)
         } else {
@@ -707,6 +716,7 @@ class AndroidLocationPort(
 
         /** Cached fixes younger than this satisfy a one-shot immediately. */
         const val FRESH_CACHE_MS = 30_000L
+        const val GPS_HEAD_START_MS = 5_000L
 
         /** Cached fixes older than this are not seeded into [updates]. */
         const val SEED_MAX_AGE_MS = 5 * 60_000L
@@ -1076,27 +1086,44 @@ internal fun Location.toPlatformFixOrNull(nowElapsedMs: Long): PlatformFix? {
  * remaining provider coroutines immediately. Without the cancellation a
  * silent provider (e.g. GPS indoors) would keep [coroutineScope] waiting
  * until the caller's outer timeout, discarding a valid fix from another
- * provider. Internal so the race contract is JVM-testable.
+ * provider. While [preferredWaitMs] runs and [preferred] has not answered,
+ * other providers' fixes are only held as a fallback.
+ * Internal so the race contract is JVM-testable.
  */
 internal suspend fun <T> raceFirstFix(
     providers: List<String>,
+    preferred: String? = null,
+    preferredWaitMs: Long = 0L,
     fetch: suspend (String) -> T?,
 ): T? = coroutineScope {
-    val pending = providers.map { provider -> async { fetch(provider) } }.toMutableList()
+    val pending = providers.map { provider -> provider to async { fetch(provider) } }.toMutableList()
+    val headStart = if (preferred in providers && preferredWaitMs > 0L) {
+        async { delay(preferredWaitMs) }
+    } else {
+        null
+    }
+    var waiting = headStart != null
+    var fallback: T? = null
     var found: T? = null
     while (pending.isNotEmpty() && found == null) {
-        val (index, fix) = select<Pair<Int, T?>> {
-            pending.forEachIndexed { i, deferred ->
-                deferred.onAwait { i to it }
+        select<Unit> {
+            pending.forEach { entry ->
+                val (provider, deferred) = entry
+                deferred.onAwait { fix ->
+                    pending.remove(entry)
+                    if (provider == preferred) waiting = false
+                    if (fix != null) {
+                        if (!waiting) found = fix else if (fallback == null) fallback = fix
+                    }
+                }
             }
+            if (waiting) headStart?.onAwait { waiting = false }
         }
-        pending.removeAt(index)
-        found = fix
-        if (found != null) {
-            pending.forEach { it.cancel() }
-        }
+        if (!waiting && found == null) found = fallback
     }
-    found
+    pending.forEach { it.second.cancel() }
+    headStart?.cancel()
+    found ?: fallback
 }
 
 /**

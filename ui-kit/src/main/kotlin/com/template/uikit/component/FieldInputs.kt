@@ -1,6 +1,9 @@
 package com.template.uikit.component
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -249,6 +252,11 @@ private fun PillAction(
  * flag suffices — the guard gates event handlers, it does not drive
  * composition (no snapshot state needed).
  */
+private fun Context.needsCameraPermission(): Boolean =
+    checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED &&
+        packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
+            .requestedPermissions?.contains(Manifest.permission.CAMERA) == true
+
 internal class LaunchInFlightGuard {
     var inFlight: Boolean = false
         private set
@@ -290,6 +298,8 @@ fun ImageField(
     chooseFileLabel: String,
     removeLabel: String,
     previewContentDescription: String? = null,
+    // The app declares CAMERA but the user refused it for "take photo".
+    onCameraPermissionDenied: (() -> Unit)? = null,
 ) {
     val attached = model != null
     // One guard shared by both launchers: a take-photo launch in flight
@@ -304,6 +314,24 @@ fun ImageField(
         // shared guard, but never mutate the value while disabled.
         launchGuard.release()
         if (currentEnabled && bitmap != null) onImagePicked(bitmap)
+    }
+    val context = LocalContext.current
+    fun launchCamera() {
+        runCatching { takePhotoLauncher.launch(null) }
+            .onFailure {
+                launchGuard.release()
+                onLaunchError?.invoke()
+            }
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted && currentEnabled) {
+            launchCamera()
+        } else {
+            launchGuard.release()
+            if (!granted) onCameraPermissionDenied?.invoke()
+        }
     }
     val choosePhotoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -385,11 +413,12 @@ fun ImageField(
                 enabled = enabled,
                 onClick = {
                     if (launchGuard.tryAcquire()) {
-                        runCatching { takePhotoLauncher.launch(null) }
-                            .onFailure {
-                                launchGuard.release()
-                                onLaunchError?.invoke()
-                            }
+                        // The capture intent throws for an app that declares but lacks CAMERA.
+                        if (context.needsCameraPermission()) {
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        } else {
+                            launchCamera()
+                        }
                     }
                 },
                 modifier = Modifier.weight(1f),

@@ -3,6 +3,7 @@ package com.template.core.location
 import com.template.domain.location.model.LocationFix
 import java.util.concurrent.Executor
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -36,6 +37,26 @@ class LocationRaceTest {
         }
         assertEquals(45.5, result!!.latitude, 0.0)
         assertTrue("losing provider must be cancelled before the race returns", slowCancelled)
+    }
+
+    @Test
+    fun preferredProviderWinsWithinItsHeadStart() = runTest {
+        val result = raceFirstFix(listOf("gps", "network"), preferred = "gps", preferredWaitMs = 5_000L) { provider ->
+            if (provider == "gps") delay(3_000L)
+            fix(if (provider == "gps") 45.0 else 46.0)
+        }
+        assertEquals(45.0, result!!.latitude, 0.0)
+    }
+
+    @Test
+    fun silentPreferredProviderFallsBackAfterTheHeadStart() = runTest {
+        val result = withTimeout(6_000L) {
+            raceFirstFix(listOf("gps", "network"), preferred = "gps", preferredWaitMs = 5_000L) { provider ->
+                if (provider == "gps") awaitCancellation() else fix(46.0)
+            }
+        }
+        assertEquals(46.0, result!!.latitude, 0.0)
+        assertEquals(5_000L, testScheduler.currentTime)
     }
 
     @Test

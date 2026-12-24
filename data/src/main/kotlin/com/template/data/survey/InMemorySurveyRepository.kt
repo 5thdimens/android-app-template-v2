@@ -66,8 +66,8 @@ class InMemorySurveyRepository : SurveyRepositoryPort {
     override suspend fun syncAllPending(): AppResult<Unit> {
         surveys.update { current ->
             current.map { survey ->
-                if (survey.syncStatus == SyncStatus.SYNCED) survey
-                else survey.copy(syncStatus = SyncStatus.SYNCED)
+                if (survey.syncStatus == SyncStatus.PENDING) survey.copy(syncStatus = SyncStatus.SYNCED)
+                else survey
             }
         }
         return Result.Success(Unit)

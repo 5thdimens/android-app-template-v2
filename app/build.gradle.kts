@@ -83,6 +83,19 @@ fun certificatePins(): String =
         ?: project.findProperty("apiCertPins")?.toString()
         ?: ""
 
+/** True when a `host=sha256/...` entry covers the API host (OkHttp wildcard rules). */
+fun pinCovers(entry: String, apiHost: String): Boolean {
+    if (!entry.contains("=sha256/")) return false
+    val pattern = entry.substringBefore('=').lowercase()
+    val host = apiHost.lowercase()
+    return when {
+        pattern.startsWith("**.") -> host == pattern.drop(3) || host.endsWith(pattern.drop(2))
+        pattern.startsWith("*.") ->
+            host.endsWith(pattern.drop(1)) && !host.removeSuffix(pattern.drop(1)).contains('.')
+        else -> host == pattern
+    }
+}
+
 /** Quotes an arbitrary value as a Java string literal for BuildConfig. */
 fun buildConfigString(value: String): String = buildString {
     append('"')
@@ -209,7 +222,8 @@ tasks.register("verifyReleaseSigning") {
             "Release API URL is invalid: $urlProblem. " +
                 "Set TEMPLATE_API_BASE_URL (or -PapiBaseUrl=...) for release builds."
         }
-        if (certificatePins().isBlank()) {
+        val pins = certificatePins().split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        if (pins.isEmpty()) {
             // Gated (CI tag) releases must pin; local signed smoke builds
             // warn loudly instead of failing (template convenience, pass 63).
             check(System.getenv("TEMPLATE_REQUIRE_RELEASE_SIGNING") != "true") {
@@ -220,6 +234,11 @@ tasks.register("verifyReleaseSigning") {
                 "verifyReleaseSigning: WARNING no certificate pins configured " +
                     "(TEMPLATE_CERT_PINS); HTTPS relies on system trust anchors only.",
             )
+        } else {
+            val apiHost = URI(apiBaseUrl()).host
+            check(pins.any { pinCovers(it, apiHost) }) {
+                "No certificate pin covers the API host; the release would ship unpinned."
+            }
         }
     }
 }

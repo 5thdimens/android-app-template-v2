@@ -515,13 +515,9 @@ class AndroidCameraController(
                 return captured
             }
 
-            // The CameraX callback was another suspension. Do not promote or
-            // publish into a newer attachment if it changed during the write.
+            // The photo exists now: keep it even if the preview was re-attached
+            // (rotation). Only the state publication below is identity-checked.
             currentCoroutineContext().ensureActive()
-            if (!isCaptureIdentityCurrent(session)) {
-                removeTempQuietly(ref)
-                return staleCaptureFailure()
-            }
             val promoted = try {
                 withFileOpTimeout("promoteTempFile") {
                     fileStore.promoteTempFile(ref, MIME_JPEG).also { result ->

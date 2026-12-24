@@ -82,6 +82,20 @@ class MediaDatabaseCorruptionTest {
     }
 
     @Test
+    fun rowLoss_isStillKnownToTheNextInstance() {
+        dbFile.writeBytes(ByteArray(512) { 0x5A })
+        MediaDatabase.create(context).close()
+        dbFile.delete()
+
+        val next = MediaDatabase.create(context)
+        try {
+            assertTrue(next.recreatedAfterCorruption)
+        } finally {
+            next.close()
+        }
+    }
+
+    @Test
     fun validHeader_logsNoCorruptionError() {
         // A real SQLite file header (created by Room itself on first
         // open — Room is lazy, so force a query) must not trip the

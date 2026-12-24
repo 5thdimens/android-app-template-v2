@@ -1,5 +1,6 @@
 package com.template.core.remote.files
 
+import com.template.core.foundation.error.AppError
 import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
 import com.template.domain.media.model.StoredBlob
@@ -277,6 +278,42 @@ class FileTransferTest {
 
         assertTrue("close Error must not discard a stored temp blob, was $result", result is Result.Success)
         assertEquals("private://tmp/blob_5.bin", (result as Result.Success).value.ref)
+    }
+
+    @Test
+    fun saveToTemp_droppedConnectionIsARetryableNetworkError() = runBlocking {
+        val store = object : FileStorePort by FakeFileStore() {
+            // Mirrors AppFileStore: a read failure comes back as a file error.
+            override suspend fun saveStreamToTemp(input: InputStream, maxBytes: Long): AppResult<StoredBlob> =
+                try {
+                    input.readBytes()
+                    throw AssertionError("read should have failed")
+                } catch (e: IOException) {
+                    Result.Failure(
+                        AppError.System(
+                            code = "ERR_FILE_IO_FAILED",
+                            message = "IOException",
+                            subsystem = AppError.Subsystem.FILES,
+                            cause = e,
+                        ),
+                    )
+                }
+        }
+        val body = object : okhttp3.ResponseBody() {
+            override fun contentType() = "application/octet-stream".toMediaType()
+            override fun contentLength(): Long = 5L
+            override fun source(): BufferedSource = object : Source {
+                override fun read(sink: Buffer, byteCount: Long): Long = throw IOException("connection reset")
+                override fun timeout(): Timeout = Timeout.NONE
+                override fun close() = Unit
+            }.buffer()
+        }
+
+        val result = Response.success<okhttp3.ResponseBody>(body).saveToTemp(store, maxBytes = 1024)
+
+        val error = (result as Result.Failure).error
+        assertTrue("expected a network error, was $error", error is AppError.Network)
+        assertTrue((error as AppError.Network).isRetryable)
     }
 
     @Test

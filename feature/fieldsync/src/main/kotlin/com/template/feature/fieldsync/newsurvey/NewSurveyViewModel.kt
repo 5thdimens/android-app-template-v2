@@ -29,6 +29,7 @@ import com.template.feature.fieldsync.common.formatCoordinates
 import com.template.feature.fieldsync.common.surveyErrorKeyToUiText
 import com.template.feature.fieldsync.common.toSurveyUiText
 import com.template.feature.fieldsync.common.formatDecimal
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -183,6 +184,8 @@ class NewSurveyViewModel(
     private var existingPopulated = false
     private var existing: Survey? = null
     private var locationRefreshInFlight = false
+    /** Photos imported by this form that no saved survey refers to yet. */
+    private val unsavedPhotoRefs = mutableSetOf<String>()
 
     init {
         if (surveyId.isNotBlank()) {
@@ -403,7 +406,7 @@ class NewSurveyViewModel(
      * Imports already-read photo bytes into private storage. The picker
      * Uri is never retained: the screen resolves it to bytes first, the
      * file store validates/caps, and only the private ref is kept. A
-     * replaced photo's previous file is deleted after a successful import.
+     * saved survey's photo is only deleted once a later save drops it.
      */
     fun onPhotoBytesPicked(bytes: ByteArray) {
         if (bytes.isEmpty() || _state.value.isPhotoImporting) return
@@ -413,6 +416,7 @@ class NewSurveyViewModel(
                 is Result.Success -> {
                     val stored = result.value
                     val previousRef = _state.value.photoRef
+                    unsavedPhotoRefs += stored.ref
                     _state.update {
                         it.copy(
                             isPhotoImporting = false,
@@ -420,7 +424,7 @@ class NewSurveyViewModel(
                             photoModel = java.io.File(stored.ref),
                         )
                     }
-                    if (previousRef != null && previousRef != stored.ref) {
+                    if (previousRef != stored.ref && unsavedPhotoRefs.remove(previousRef)) {
                         deleteSurveyPhoto(previousRef)
                     }
                 }
@@ -432,10 +436,11 @@ class NewSurveyViewModel(
         }
     }
 
-    /** Removes the attached photo (state cleared immediately, file deleted). */
+    /** Detaches the photo; a file no saved survey uses is deleted right away. */
     fun onPhotoRemoved() {
         val ref = _state.value.photoRef ?: return
         _state.update { it.copy(photoRef = null, photoModel = null) }
+        if (!unsavedPhotoRefs.remove(ref)) return
         viewModelScope.launch {
             if (deleteSurveyPhoto(ref) is Result.Failure) {
                 showError("survey_error_photo_failed")
@@ -443,9 +448,20 @@ class NewSurveyViewModel(
         }
     }
 
+    override fun onCleared() {
+        val abandoned = unsavedPhotoRefs.toList()
+        unsavedPhotoRefs.clear()
+        // viewModelScope is already cancelled here; the cleanup must still run.
+        viewModelScope.launch(NonCancellable) { abandoned.forEach { deleteSurveyPhoto(it) } }
+    }
+
     /** Picked bytes could not be read (oversized/unreadable stream). */
     fun onPhotoPickFailed() {
         showError("survey_error_photo_failed")
+    }
+
+    fun onCameraPermissionDenied() {
+        showError("survey_error_camera_permission")
     }
 
     /** Picker/camera could not start (no activity): surface it, don't swallow. */
@@ -518,10 +534,17 @@ class NewSurveyViewModel(
         val survey = buildSurvey(current, canopy, soil, queueSync)
         saveInFlight = true
         viewModelScope.launch {
+            // Claimed before saving so closing the form mid-save cannot delete it.
+            val claimed = unsavedPhotoRefs.remove(survey.photoRef)
+            var saved = false
             try {
                 _state.update { it.copy(isSaving = true) }
                 when (val result = saveSurvey(survey)) {
                     is Result.Success -> {
+                        saved = true
+                        existing?.photoRef
+                            ?.takeIf { it != survey.photoRef }
+                            ?.let { deleteSurveyPhoto(it) }
                         // Toast first: it renders on the list screen after
                         // the savedSurveyId effect navigates there.
                         notifier.toast(
@@ -541,6 +564,7 @@ class NewSurveyViewModel(
                     }
                 }
             } finally {
+                if (claimed && !saved) survey.photoRef?.let { unsavedPhotoRefs += it }
                 saveInFlight = false
             }
         }
@@ -558,38 +582,38 @@ class NewSurveyViewModel(
             .toInstant(ZoneOffset.UTC)
         val vegetation = form.vegetationType!!
         val (latitude, longitude) = NewSurveyUiState.parseGps(form.gpsText) ?: (null to null)
+        val previous = existing
+        if (previous != null) {
+            return editedSurvey(previous, form, canopy, soil, collectedAt, latitude to longitude, queueSync)
+        }
         return Survey(
-            id = existing?.id ?: ("sv-" + UUID.randomUUID().toString().take(8)),
+            id = "sv-" + UUID.randomUUID().toString().take(8),
             locationName = form.locationName.trim(),
-            category = when (vegetation) {
-                VegetationType.RIPARIAN_WOODLAND -> SurveyCategory.HYDROLOGY
-                VegetationType.URBAN_MATRIX_CANOPY -> SurveyCategory.URBAN_MATRIX
-                else -> SurveyCategory.FLORA
-            },
-            sector = existing?.sector ?: Survey.DEFAULT_SECTOR,
+            category = categoryFor(vegetation),
+            sector = Survey.DEFAULT_SECTOR,
             collectedAt = collectedAt,
             syncStatus = if (queueSync) SyncStatus.PENDING else SyncStatus.DRAFT,
             pendingCount = 1,
             metricSummary = "${form.soilMoisture.trim()} VWC",
             latitude = latitude,
             longitude = longitude,
-            elevationM = existing?.elevationM ?: 64.2,
+            elevationM = 64.2,
             canopyCoverPct = canopy,
             vegetationType = vegetation,
             soilMoisturePct = soil,
             exposure = form.exposure,
             standingWater = form.standingWater,
             erosionRisk = form.erosionRisk,
-            speciesId = existing?.speciesId ?: when (vegetation) {
+            speciesId = when (vegetation) {
                 VegetationType.CONIFER_EVERGREEN -> "Pseudotsuga menziesii"
                 VegetationType.RIPARIAN_WOODLAND -> "Alnus rubra"
                 VegetationType.URBAN_MATRIX_CANOPY -> "Acer macrophyllum"
                 VegetationType.DECIDUOUS_BROADLEAF -> "Quercus garryana"
             },
-            dbhCm = existing?.dbhCm ?: 42.0,
-            collector = existing?.collector ?: "Elena Vance",
+            dbhCm = 42.0,
+            collector = "Elena Vance",
             notes = form.notes.trim(),
-            observations = existing?.observations ?: listOf(
+            observations = listOf(
                 "Sub-canopy light meter reading stable at 1,450 lux",
                 "Soil moisture probe registered ${form.soilMoisture.trim()} volumetric water content",
                 if (form.standingWater) {
@@ -598,7 +622,53 @@ class NewSurveyViewModel(
                     "Field log archived under standard Grid Sector 4 protocol"
                 },
             ),
-            photoLabel = existing?.photoLabel?.takeIf { form.photoRef == existing?.photoRef },
+            photoRef = form.photoRef,
+        )
+    }
+
+    private fun categoryFor(vegetation: VegetationType): SurveyCategory = when (vegetation) {
+        VegetationType.RIPARIAN_WOODLAND -> SurveyCategory.HYDROLOGY
+        VegetationType.URBAN_MATRIX_CANOPY -> SurveyCategory.URBAN_MATRIX
+        else -> SurveyCategory.FLORA
+    }
+
+    /** Changes only what the user changed: the form shows rounded values and only some fields. */
+    private fun editedSurvey(
+        previous: Survey,
+        form: NewSurveyUiState,
+        canopy: Double,
+        soil: Double,
+        collectedAt: Instant,
+        gps: Pair<Double?, Double?>,
+        queueSync: Boolean,
+    ): Survey {
+        val vegetation = form.vegetationType!!
+        val canopyChanged = form.canopyCover != previous.canopyCoverPct?.let { formatDecimal(it) }
+        val soilChanged = form.soilMoisture != previous.soilMoisturePct?.let { formatDecimal(it) }
+        val gpsChanged = form.gpsText != gpsTextFor(previous)
+        val timeChanged =
+            collectedAt.epochSecond / 60 != previous.collectedAt.epochSecond / 60
+        return previous.copy(
+            locationName = form.locationName.trim(),
+            category = if (vegetation == previous.vegetationType) previous.category else categoryFor(vegetation),
+            collectedAt = if (timeChanged) collectedAt else previous.collectedAt,
+            syncStatus = if (queueSync) SyncStatus.PENDING else SyncStatus.DRAFT,
+            pendingCount = previous.pendingCount.coerceAtLeast(1),
+            metricSummary = if (soilChanged && previous.metricSummary.endsWith("VWC")) {
+                "${form.soilMoisture.trim()} VWC"
+            } else {
+                previous.metricSummary
+            },
+            latitude = if (gpsChanged) gps.first else previous.latitude,
+            longitude = if (gpsChanged) gps.second else previous.longitude,
+            canopyCoverPct = if (canopyChanged) canopy else previous.canopyCoverPct,
+            vegetationType = vegetation,
+            soilMoisturePct = if (soilChanged) soil else previous.soilMoisturePct,
+            exposure = form.exposure,
+            standingWater = form.standingWater,
+            erosionRisk = form.erosionRisk,
+            notes = if (form.notes == previous.notes) previous.notes else form.notes.trim(),
+            photoLabel = previous.photoLabel?.takeIf { form.photoRef == previous.photoRef },
             photoRef = form.photoRef,
         )
     }

@@ -4,6 +4,8 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.template.core.foundation.error.AppError
+import com.template.core.notifications.NotificationCenter
+import com.template.core.notifications.NotificationSeverity
 import com.template.core.notifications.UiText
 import com.template.feature.fieldsync.R
 import com.template.feature.fieldsync.SurveysRoute
@@ -57,6 +59,7 @@ fun surveyErrorKeyToRes(key: String?): Int = when (key) {
     "survey_error_gps" -> R.string.fs_error_gps
     "survey_error_photo_failed" -> R.string.fs_error_photo_failed
     "survey_error_photo_launch" -> R.string.fs_error_photo_launch
+    "survey_error_camera_permission" -> R.string.fs_error_camera_permission
     "location_error_permission_denied" -> R.string.fs_error_location_permission_denied
     "location_error_provider_off" -> R.string.fs_error_location_provider_off
     "location_error_no_fix" -> R.string.fs_error_location_no_fix
@@ -83,6 +86,15 @@ fun AppError.toSurveyUiText(): UiText {
 
 /** User-facing key → notification copy, for failures raised as bare keys. */
 fun surveyErrorKeyToUiText(key: String?): UiText = UiText.Res(surveyErrorKeyToRes(key))
+
+internal suspend fun NotificationCenter.confirmClearSurveys(count: Int): Boolean = confirmDialog(
+    title = UiText.Res(R.string.fs_clear_confirm_title),
+    message = UiText.Res(R.string.fs_clear_confirm_message, count),
+    confirmLabel = UiText.Res(R.string.fs_delete),
+    dismissLabel = UiText.Res(R.string.fs_cancel),
+    destructive = true,
+    severity = NotificationSeverity.ERROR,
+)
 
 /** List-row timestamp: "Dec 9, 14:22" (UTC, per Breeze voice rules). */
 private val LIST_TS: DateTimeFormatter =

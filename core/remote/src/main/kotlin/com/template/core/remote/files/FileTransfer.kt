@@ -51,6 +51,25 @@ class CountingInputStream(
     }
 }
 
+/** Remembers a failed read, so a dropped connection is not reported as a disk error. */
+private class ReadFailureRecorder(input: InputStream) : FilterInputStream(input) {
+
+    var failure: IOException? = null
+        private set
+
+    override fun read(): Int = recording { super.read() }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        recording { super.read(buffer, offset, length) }
+
+    private inline fun recording(read: () -> Int): Int = try {
+        read()
+    } catch (e: IOException) {
+        failure = e
+        throw e
+    }
+}
+
 /**
  * One-shot [RequestBody] over a stream (upload source). Takes ownership of
  * [input]: it is closed when the body has been written. One-shot means
@@ -160,8 +179,10 @@ suspend fun Response<ResponseBody>.saveToTemp(
             NetworkErrorMapper.fromThrowable(IOException("Empty response body"), endpoint),
         )
     val total = body.contentLength().takeIf { it > 0 }
+    var network: ReadFailureRecorder? = null
     val counting = try {
-        CountingInputStream(body.byteStream()) { received ->
+        val source = ReadFailureRecorder(body.byteStream()).also { network = it }
+        CountingInputStream(source) { received ->
             onProgress(received, total)
         }
     } catch (t: Exception) {
@@ -176,7 +197,13 @@ suspend fun Response<ResponseBody>.saveToTemp(
     var primaryResult: AppResult<StoredBlob>? = null
     return try {
         counting.use { stream ->
-            val result = fileStore.saveStreamToTemp(stream, maxBytes)
+            val saved = fileStore.saveStreamToTemp(stream, maxBytes)
+            val readFailure = network?.failure
+            val result = if (saved is Result.Failure && readFailure != null) {
+                Result.Failure(NetworkErrorMapper.fromThrowable(readFailure, endpoint))
+            } else {
+                saved
+            }
             primaryResult = result
             result
         }

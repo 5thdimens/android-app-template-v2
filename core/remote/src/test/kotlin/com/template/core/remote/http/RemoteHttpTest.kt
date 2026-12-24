@@ -143,6 +143,35 @@ class RemoteHttpTest {
         server.shutdown()
     }
 
+    @Test
+    fun certificatePinsAreAppliedToTheirHost() {
+        val pin = "sha256/" + "A".repeat(43) + "="
+        val client = RetrofitFactory.createOkHttpClient(
+            config = config().copy(certificatePins = listOf("api.example.com=$pin")),
+            networkPort = FakeNetworkPort(ONLINE),
+            tokenPort = FakeTokenPort(null),
+        )
+
+        val applied = client.certificatePinner.pins.single()
+        assertEquals("api.example.com", applied.pattern)
+        assertEquals(pin, applied.toString())
+    }
+
+    @Test
+    fun refreshClientDoesNotFollowRedirects() {
+        server.enqueue(MockResponse().setResponseCode(307).addHeader("Location", "/elsewhere"))
+        val client = RetrofitFactory.createOkHttpClient(
+            config = config(),
+            networkPort = FakeNetworkPort(ONLINE),
+            tokenPort = FakeTokenPort(null),
+        ).withoutAuthenticator()
+
+        client.newCall(Request.Builder().url(server.url("/auth/refresh")).build()).execute().use {
+            assertEquals(307, it.code)
+        }
+        assertEquals(1, server.requestCount)
+    }
+
     private fun config(logRequests: Boolean = false) = RemoteConfig(
         baseUrl = server.url("/").toString(),
         logRequests = logRequests,

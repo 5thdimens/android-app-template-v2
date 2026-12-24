@@ -72,6 +72,18 @@ class InMemorySurveyRepositoryTest {
         assertTrue(repo.deleteSurvey("sv-104") is Result.Success)
     }
 
+    @Test fun syncLeavesDraftsUnsent() = runBlocking {
+        val repo = InMemorySurveyRepository()
+        repo.saveSurvey(survey("queued", "2026-12-10T08:00:00Z"))
+        repo.saveSurvey(survey("draft", "2026-12-09T08:00:00Z").copy(syncStatus = SyncStatus.DRAFT))
+
+        repo.syncAllPending()
+
+        val statuses = (repo.observeSurveys().first() as Result.Success).value.associate { it.id to it.syncStatus }
+        assertEquals(SyncStatus.SYNCED, statuses["queued"])
+        assertEquals(SyncStatus.DRAFT, statuses["draft"])
+    }
+
     @Test fun sessionAcceptsWellFormedAndRejectsMalformed() = runBlocking {
         val session = InMemorySession()
         assertFalse(session.observeSignedIn().first())
