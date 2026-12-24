@@ -224,6 +224,35 @@ class SessionTokenDataSourceTest {
         assertNull(store.readRefreshToken())
     }
 
+    @Test
+    fun casEditRetry_whenSecondAttemptMismatches_returnsFalse() = runBlocking {
+        val fake = FakePreferencesDataStore()
+        assertTrue(SessionTokenDataSource(fake).saveTokens("access-1", "refresh-1"))
+        val retryingStore = object : DataStore<Preferences> by fake {
+            override suspend fun updateData(
+                transform: suspend (Preferences) -> Preferences,
+            ): Preferences {
+                // Attempt 1 matches "refresh-1" and sets applied=true.
+                transform(fake.current)
+                // Simulate concurrent rotation before retry attempt 2.
+                fake.updateData { prefs ->
+                    prefs.toMutablePreferences().apply {
+                        this[REFRESH_TOKEN_KEY] = "refresh-other"
+                    }
+                }
+                // Attempt 2 sees mismatch and must reset applied=false.
+                return fake.updateData(transform)
+            }
+        }
+        val store = SessionTokenDataSource(retryingStore)
+
+        val saved = store.saveTokensIfRefreshToken("refresh-1", "access-2", "refresh-2")
+
+        assertFalse("mismatched retry attempt must return false", saved)
+        assertEquals("access-1", store.readAccessToken())
+        assertEquals("refresh-other", store.readRefreshToken())
+    }
+
     /** Commits through the real fake, then holds the caller before it can return. */
     private class CommitThenHangDataStore(
         private val delegate: DataStore<Preferences>,
@@ -241,5 +270,6 @@ class SessionTokenDataSourceTest {
 
     private companion object {
         val ACCESS_TOKEN_KEY = stringPreferencesKey("access_token")
+        val REFRESH_TOKEN_KEY = stringPreferencesKey("refresh_token")
     }
 }

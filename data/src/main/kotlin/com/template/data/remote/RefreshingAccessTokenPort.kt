@@ -22,7 +22,12 @@ import java.net.HttpURLConnection
  *
  * A 401 from the refresh endpoint means the refresh token itself is
  * rejected: stored tokens are cleared (signed-out state) and null is
- * returned so the original 401 surfaces. Other failures (5xx, transport)
+ * returned so the original 401 surfaces. Both the 401 clear and the 200
+ * save are conditional on the stored refresh token still being the one
+ * presented at the start of the round-trip ([SessionTokenStore.clearTokensIfRefreshToken]
+ * / [SessionTokenStore.saveTokensIfRefreshToken]), so a concurrent sign-in
+ * or sign-out can never be clobbered by a late response (a mismatch returns
+ * null without writing or replaying). Other failures (5xx, transport)
  * keep the stored tokens untouched and also return null. A persistence
  * failure returns null rather than handing out a token that was not
  * stored locally. Token values are never logged.
@@ -70,9 +75,12 @@ class RefreshingAccessTokenPort(
                 if (response.code() == HttpURLConnection.HTTP_UNAUTHORIZED) {
                     // Refresh token rejected: drop the local session so later
                     // requests go out anonymously instead of replaying a dead
-                    // credential. A future sign-in writes fresh tokens.
+                    // credential — ONLY if the stored refresh token is still
+                    // [presentedRefresh]. A concurrent sign-in may have stored
+                    // a NEW session while our request was in flight; never
+                    // wipe that newer session on an old token's 401.
                     try {
-                        store.clearTokens()
+                        store.clearTokensIfRefreshToken(presentedRefresh)
                     } catch (t: CancellationException) {
                         throw t
                     } catch (t: Exception) {
@@ -90,7 +98,12 @@ class RefreshingAccessTokenPort(
         val generated = response.body()?.accessToken?.takeIf { it.isNotBlank() } ?: return null
         val rotatedRefresh = response.body()?.refreshToken?.takeIf { it.isNotBlank() }
         val persisted = try {
-            store.saveTokens(
+            // Compare-and-set against the refresh token this round-trip used:
+            // if the user signed out or signed in as someone else during the
+            // network call, do NOT overwrite (or resurrect) their tokens and
+            // do NOT hand [generated] to the authenticator for a replay.
+            store.saveTokensIfRefreshToken(
+                expected = presentedRefresh,
                 accessToken = generated,
                 refreshToken = rotatedRefresh ?: presentedRefresh,
             )

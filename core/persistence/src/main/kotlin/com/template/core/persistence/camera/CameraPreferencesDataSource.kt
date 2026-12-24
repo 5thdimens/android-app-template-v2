@@ -123,9 +123,13 @@ class CameraPreferencesDataSource(
             }
         }
     }.map { prefs ->
+        // Safe-cast decode via asMap: a wrong-typed value under the key's name
+        // is valid to Preferences (key equality ignores value type) and would
+        // throw ClassCastException outside the guarded upstream read flow.
+        val values = prefs.asMap()
         CameraConfig(
-            lensFacing = prefs[LENS_KEY].toLensFacing(),
-            flashMode = prefs[FLASH_KEY].toFlashMode(),
+            lensFacing = (values[LENS_KEY] as? String).toLensFacing(),
+            flashMode = (values[FLASH_KEY] as? String).toFlashMode(),
         )
     }
 
@@ -147,7 +151,7 @@ class CameraPreferencesDataSource(
                 )
             },
         ) {
-            editBounded { prefs ->
+            editBounded(setOf(LENS_KEY, FLASH_KEY)) { prefs ->
                 prefs[LENS_KEY] = config.lensFacing.name
                 prefs[FLASH_KEY] = config.flashMode.name
             }
@@ -166,7 +170,10 @@ class CameraPreferencesDataSource(
      * marked uncertain because the write may have committed before its
      * acknowledgement was lost.
      */
-    private suspend fun editBounded(transform: suspend (MutablePreferences) -> Unit) {
+    private suspend fun editBounded(
+        targetKeys: Set<Preferences.Key<*>>,
+        transform: suspend (MutablePreferences) -> Unit,
+    ) {
         val before = withTimeoutOrNull(WRITE_TIMEOUT_MS) { dataStore.data.first() }
             ?: throw PrefsWriteFailureException(WRITE_TIMEOUT_MS, writeUncertain = false)
         val expected = before.toMutablePreferences().apply { transform(this) }.toPreferences()
@@ -188,14 +195,11 @@ class CameraPreferencesDataSource(
         // makes the UI contradict itself (error shown, value applied).
         // Verify key-wise — only the keys this transform touched — briefly.
         val expectedMap = expected.asMap()
-        val beforeMap = before.asMap()
-        val touchedKeys = (expectedMap.keys + beforeMap.keys)
-            .filter { expectedMap[it] != beforeMap[it] }
         val landed = try {
             withTimeoutOrNull(VERIFY_TIMEOUT_MS) {
                 dataStore.data.first { prefs ->
                     val current = prefs.asMap()
-                    touchedKeys.all { current[it] == expectedMap[it] }
+                    targetKeys.all { current[it] == expectedMap[it] }
                 }
             }
         } catch (t: CancellationException) {

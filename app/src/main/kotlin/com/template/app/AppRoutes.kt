@@ -10,3 +10,11 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data object DiagnosticsRoute : NavKey
+
+/**
+ * Debug-only probe screen for the platform core ports (location, clipboard,
+ * notifications, network). Registered only when BuildConfig.DEBUG, like
+ * [DiagnosticsRoute].
+ */
+@Serializable
+data object CoreLabRoute : NavKey

@@ -263,7 +263,7 @@ class RemoteHttpTest {
     }
 
     @Test
-    fun authenticator_refusesOneShotBodies() {
+    fun authenticator_doesNotReplayOneShotBodies_butRefreshesToken() {
         val tokens = FakeTokenPort(token = "old", refreshedToken = "new")
         val request = Request.Builder()
             .url(server.url("/files"))
@@ -288,11 +288,12 @@ class RemoteHttpTest {
         val replay = TokenAuthenticator(tokens, config().trustedOrigin).authenticate(null, response)
 
         assertNull(replay)
-        assertEquals(0, tokens.refreshCalls.get())
+        assertEquals(1, tokens.refreshCalls.get())
+        assertEquals("new", tokens.token)
     }
 
     @Test
-    fun authenticator_refusesMultipartWrappedOneShotBody() {
+    fun authenticator_doesNotReplayMultipartWrappedOneShotBody_butRefreshesToken() {
         // OkHttp's MultipartBody does not propagate isOneShot from its parts
         // (verified against okhttp-4.12.0) — the authenticator must look
         // inside the multipart body itself.
@@ -329,11 +330,12 @@ class RemoteHttpTest {
         val replay = TokenAuthenticator(tokens, config().trustedOrigin).authenticate(null, response)
 
         assertNull(replay)
-        assertEquals(0, tokens.refreshCalls.get())
+        assertEquals(1, tokens.refreshCalls.get())
+        assertEquals("new", tokens.token)
     }
 
     @Test
-    fun multipartOneShotUpload_401SurfacesWithoutReplayOrRefresh() = runBlocking {
+    fun multipartOneShotUpload_401SurfacesWithoutReplay_butRetryWithFreshStreamSucceeds() = runBlocking {
         // End-to-end through Retrofit: the @Multipart call wraps the one-shot
         // part in a real MultipartBody, which is what the authenticator sees.
         server.enqueue(MockResponse().setResponseCode(401).setBody("nope"))
@@ -361,7 +363,30 @@ class RemoteHttpTest {
         val error = (result as Result.Failure).error as AppError.Network
         assertEquals("ERR_HTTP_401", error.code)
         assertEquals("one-shot upload must never be replayed", 1, server.requestCount)
-        assertEquals(0, tokens.refreshCalls.get())
+        assertEquals("401 on one-shot still refreshes the stored token for retry", 1, tokens.refreshCalls.get())
+
+        // Documented recovery path: caller retries with a fresh stream — must
+        // carry the refreshed token and succeed, NOT 401 again on "old".
+        server.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
+        val retryResponse = uploadApi.upload(
+            MultipartBody.Part.createFormData(
+                "file",
+                "report.bin",
+                countingRequestBody(
+                    input = ByteArrayInputStream("hello".toByteArray()),
+                    mediaType = "text/plain",
+                    contentLength = 5,
+                ),
+            ),
+        )
+        assertTrue("fresh-stream retry must succeed after refresh", retryResponse.isSuccessful)
+        assertEquals(1, tokens.refreshCalls.get())
+        assertEquals("2 requests total: original 401 + retry (never an auth replay)", 2, server.requestCount)
+        val first = server.takeRequest()
+        val second = server.takeRequest()
+        assertEquals("Bearer old", first.getHeader("Authorization"))
+        assertEquals("Bearer new", second.getHeader("Authorization"))
+        assertTrue("retry must send a full fresh body", second.body.readUtf8().contains("hello"))
     }
 
     @Test
@@ -856,5 +881,68 @@ class RemoteHttpTest {
         assertFalse(response.isSuccessful)
         val buffered = response.errorBody()!!.string()
         assertEquals(ERROR_BODY_CAP_BYTES.toInt(), buffered.length)
+    }
+
+    @Test
+    fun authInterceptor_throwingAccessToken_degradesToAnonymous() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
+        val throwing = object : AccessTokenPort {
+            override suspend fun accessToken(): String? = throw RuntimeException("store boom")
+            override suspend fun refreshAccessToken(): String? = null
+        }
+        val textApi = RetrofitFactory.create(
+            config = config(),
+            networkPort = FakeNetworkPort(
+                NetworkState(isConnected = true, hasInternet = true, isMetered = false, transport = NetworkTransport.WIFI),
+            ),
+            tokenPort = throwing,
+        ).api<TextApi>()
+        val response = textApi.text()
+        assertTrue(response.isSuccessful)
+        assertNull(server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test
+    fun tokenAuthenticator_throwingRefresh_coalescesConcurrent401sAndSurfaces401() = runBlocking {
+        val refreshAttempts = AtomicInteger(0)
+        val throwing = object : AccessTokenPort {
+            override suspend fun accessToken(): String? = "oldtok"
+            override suspend fun refreshAccessToken(): String? {
+                refreshAttempts.incrementAndGet()
+                throw RuntimeException("refresh boom")
+            }
+        }
+        val authenticator = TokenAuthenticator(
+            tokenPort = throwing,
+            trustedOrigin = config().trustedOrigin,
+        )
+        fun unauthorizedResponse(): okhttp3.Response {
+            val request = Request.Builder()
+                .url(server.url("/text"))
+                .header("Authorization", "Bearer oldtok")
+                .tag(BearerStamp::class.java, BearerStamp)
+                .build()
+            return okhttp3.Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(401)
+                .message("Unauthorized")
+                .build()
+        }
+
+        val first = authenticator.authenticate(null, unauthorizedResponse())
+        val second = authenticator.authenticate(null, unauthorizedResponse())
+
+        assertNull(first)
+        assertNull(second)
+        assertEquals("throwing refresh should be coalesced for the burst", 1, refreshAttempts.get())
+    }
+
+    @Test
+    fun emptyErrorBody_isLeftUnwrappedWithZeroContentLength() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(404).setBody(""))
+        val response = api().text()
+        assertFalse(response.isSuccessful)
+        assertEquals(0L, response.errorBody()!!.contentLength())
     }
 }

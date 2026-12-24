@@ -4,6 +4,9 @@ import java.util.Properties
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    // :app declares @Serializable Navigation3 keys (AppRoutes.kt); without the
+    // plugin no serializer is generated and saving the back stack crashes.
+    alias(libs.plugins.kotlin.serialization)
 }
 
 // :app is the Composition Root (blueprint §1): the ONLY module that sees

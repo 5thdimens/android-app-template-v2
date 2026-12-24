@@ -2,6 +2,8 @@ package com.template.core.files
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.system.ErrnoException
+import android.system.OsConstants
 import androidx.exifinterface.media.ExifInterface
 import com.template.core.foundation.dispatch.DispatcherProvider
 import com.template.core.foundation.error.AppError
@@ -27,6 +29,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
@@ -186,8 +189,8 @@ class AppFileStore(
                 }
             }
 
-            // Blocking validation does not observe cancellation between
-            // steps: re-check before promoting and again after.
+            // Re-check cancellation between validation steps and promotion
+            // (JPEG structural validation itself checks per segment/chunk).
             currentCoroutineContext().ensureActive()
             val info = readImageInfo(temp) ?: throw NotAnImageException()
             currentCoroutineContext().ensureActive()
@@ -232,7 +235,7 @@ class AppFileStore(
                 // (and thereby destroy) an unrelated private file.
                 val temp = privateFile(tempRef, tmpDir)
                     ?: throw IllegalArgumentException("Temp ref outside private temp storage")
-                if (!temp.exists()) throw IllegalStateException("Temp capture missing")
+                if (!temp.isFile) throw IllegalStateException("Temp capture missing")
                 // Same ceiling as imports (port contract): a capture from a
                 // very-high-MP device must not bypass the single-image cap,
                 // and an empty temp file is never a valid image.
@@ -396,7 +399,7 @@ class AppFileStore(
             }
             val temp = privateFile(tempRef, tmpDir)
                 ?: throw IllegalArgumentException("Temp ref outside private temp storage")
-            if (!temp.exists()) throw IllegalStateException("Temp blob missing")
+            if (!temp.isFile) throw IllegalStateException("Temp blob missing")
             if (temp.length() <= 0L) throw IllegalStateException("Empty temp blob")
             if (temp.length() > maxBytes) {
                 throw GenericTooLargeException(maxBytes)
@@ -412,8 +415,12 @@ class AppFileStore(
             // not accepted merely because the pre-move check passed. The
             // handoff already owns [promoted] and removes it on this Failure.
             val sizeBeforeHash = promoted.length()
+            if (sizeBeforeHash <= 0L) throw IllegalStateException("Empty temp blob")
             if (sizeBeforeHash > maxBytes) throw GenericTooLargeException(maxBytes)
-            val sha256 = sha256Hex(promoted, maxBytes)
+            val (sha256, hashedBytes) = sha256Hex(promoted, maxBytes)
+            if (hashedBytes != sizeBeforeHash) {
+                throw IllegalStateException("Blob changed during promotion")
+            }
             val promotedSize = promoted.length()
             if (promotedSize > maxBytes) throw GenericTooLargeException(maxBytes)
             if (promotedSize != sizeBeforeHash) {
@@ -582,11 +589,18 @@ class AppFileStore(
                     ?: throw IllegalStateException("Cannot list temp directory")
                 for (file in files) {
                     if (file.lastModified() >= olderThan.toEpochMilli()) continue
-                    if (file.isFile && !file.delete()) {
+                    val path = file.toPath()
+                    if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) continue
+                    try {
+                        Files.deleteIfExists(path)
+                    } catch (t: NoSuchFileException) {
+                        // Removed concurrently — already gone.
+                    } catch (t: Exception) {
+                        if (t is CancellationException) throw t
                         // Genuine stale file we could not remove: Failure so
                         // the repository sweep retries on a later collection.
                         logger?.warn(TAG, "Stale temp delete returned false: ${file.name}")
-                        throw IllegalStateException("Stale temp delete failed: ${file.name}")
+                        throw IllegalStateException("Stale temp delete failed: ${file.name}", t)
                     }
                 }
                 Unit
@@ -799,7 +813,7 @@ class AppFileStore(
      * [maxBytes] is supplied, reading stops with the same typed cap failure
      * as soon as the stream exceeds that inclusive boundary.
      */
-    private fun sha256Hex(file: File, maxBytes: Long? = null): String {
+    private fun sha256Hex(file: File, maxBytes: Long? = null): Pair<String, Long> {
         val digest = MessageDigest.getInstance("SHA-256")
         var total = 0L
         FileInputStream(file).use { input ->
@@ -816,7 +830,7 @@ class AppFileStore(
                 }
             }
         }
-        return digest.digest().toHex()
+        return digest.digest().toHex() to total
     }
 
     private fun ByteArray.toHex(): String =
@@ -970,7 +984,7 @@ class AppFileStore(
      * comes back. Crafted huge-header files (e.g. 50000x50000 in a tiny PNG)
      * are rejected by a pixel cap before any decode is attempted.
      */
-    private fun readImageInfo(file: File): ImageInfo? {
+    private suspend fun readImageInfo(file: File): ImageInfo? {
         if (file.length() <= 0L) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
@@ -996,6 +1010,7 @@ class AppFileStore(
         val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOptions) ?: return null
         decoded.recycle()
+        currentCoroutineContext().ensureActive()
 
         val mime = bounds.outMimeType ?: "image/jpeg"
         var width = bounds.outWidth
@@ -1049,57 +1064,59 @@ class AppFileStore(
      * Progressive (multi-scan) JPEGs are handled: each scan hands the walk
      * back at its terminating marker until EOI is reached.
      */
-    private fun hasCompleteJpegScan(file: File): Boolean = try {
-        RandomAccessFile(file, "r").use { raf ->
-            val length = raf.length()
-            if (length < 4L) return@use false
-            raf.seek(0)
-            // SOI (FF D8) — no image without it.
-            if (raf.readUnsignedByte() != 0xFF || raf.readUnsignedByte() != 0xD8) return@use false
+    private suspend fun hasCompleteJpegScan(file: File): Boolean = RandomAccessFile(file, "r").use { raf ->
+        val length = raf.length()
+        if (length < 4L) return@use false
+        // Page-cached reader: header/marker byte reads come from a 64 KiB page
+        // instead of per-byte lseek+read syscalls on unbuffered RandomAccessFile.
+        // I/O exceptions intentionally propagate to filesError (real read/fd
+        // failures are I/O errors, not malformed image bytes), and cancellation
+        // is checked periodically and rethrown via ensureActive().
+        val reader = BufferedJpegReader(raf, length)
+        if (reader.readByte() != 0xFF || reader.readByte() != 0xD8) return@use false
 
-            var pos = 2L // offset of the next marker's 0xFF prefix
-            val chunk = ByteArray(JPEG_SCAN_CHUNK_BYTES)
-            while (pos < length) {
-                // Marker header: 0xFF prefix, tolerated 0xFF fill bytes, then the code.
-                raf.seek(pos)
-                if (raf.readUnsignedByte() != 0xFF) return@use false
-                var codeOffset = pos + 1
-                var code = raf.readUnsignedByte()
-                while (code == 0xFF) {
-                    codeOffset++
-                    if (codeOffset >= length) return@use false
-                    code = raf.readUnsignedByte()
+        var pos = 2L // offset of the next marker's 0xFF prefix
+        val chunk = ByteArray(JPEG_SCAN_CHUNK_BYTES)
+        var segments = 0
+        while (pos < length) {
+            if (segments++ and 0x3F == 0) currentCoroutineContext().ensureActive()
+            // Marker header: 0xFF prefix, tolerated 0xFF fill bytes, then the code.
+            reader.position = pos
+            if (reader.readByte() != 0xFF) return@use false
+            var codeOffset = pos + 1
+            var code = reader.readByte()
+            while (code == 0xFF) {
+                codeOffset++
+                if (codeOffset >= length) return@use false
+                code = reader.readByte()
+            }
+            when (code) {
+                -1 -> return@use false // EOF before marker code
+                0xD9 -> return@use true // EOI — the main image is complete
+                0xD8, 0x01, in 0xD0..0xD7 -> pos = codeOffset + 1 // standalone markers, no length
+                0x00 -> return@use false // stuffed byte outside scan data: malformed
+                0xDA -> {
+                    // SOS: length-bearing header, then entropy-coded data.
+                    if (codeOffset + 2 >= length) return@use false
+                    reader.position = codeOffset + 1
+                    val headerLength = reader.readUnsignedShort()
+                    if (headerLength < 2) return@use false
+                    pos = scanEntropyData(reader, codeOffset + 1 + headerLength, length, chunk)
+                        ?: return@use false // EOF: the scan never terminated (truncated)
                 }
-                when (code) {
-                    0xD9 -> return@use true // EOI — the main image is complete
-                    0xD8, 0x01, in 0xD0..0xD7 -> pos = codeOffset + 1 // standalone markers, no length
-                    0x00 -> return@use false // stuffed byte outside scan data: malformed
-                    0xDA -> {
-                        // SOS: length-bearing header, then entropy-coded data.
-                        if (codeOffset + 2 >= length) return@use false
-                        raf.seek(codeOffset + 1)
-                        val headerLength = raf.readUnsignedShort()
-                        if (headerLength < 2) return@use false
-                        pos = scanEntropyData(raf, codeOffset + 1 + headerLength, length, chunk)
-                            ?: return@use false // EOF: the scan never terminated (truncated)
-                    }
-                    else -> {
-                        // Length-bearing segment (APPn, COM, DQT, DHT, SOF…):
-                        // skip the payload — an EXIF thumbnail's own EOI lives
-                        // inside APP1 and must never read as the main EOI.
-                        if (codeOffset + 2 >= length) return@use false
-                        raf.seek(codeOffset + 1)
-                        val segmentLength = raf.readUnsignedShort()
-                        if (segmentLength < 2) return@use false
-                        pos = codeOffset + 1 + segmentLength
-                    }
+                else -> {
+                    // Length-bearing segment (APPn, COM, DQT, DHT, SOF…):
+                    // skip the payload — an EXIF thumbnail's own EOI lives
+                    // inside APP1 and must never read as the main EOI.
+                    if (codeOffset + 2 >= length) return@use false
+                    reader.position = codeOffset + 1
+                    val segmentLength = reader.readUnsignedShort()
+                    if (segmentLength < 2) return@use false
+                    pos = codeOffset + 1 + segmentLength
                 }
             }
-            false // EOF before EOI
         }
-    } catch (t: Exception) {
-        // Unreadable/malformed structure: treat as incomplete (caller rejects).
-        false
+        false // EOF before EOI
     }
 
     /**
@@ -1110,8 +1127,8 @@ class AppFileStore(
      * and scan data resumes after them, so only any other code terminates
      * the scan.
      */
-    private fun scanEntropyData(
-        raf: RandomAccessFile,
+    private suspend fun scanEntropyData(
+        reader: BufferedJpegReader,
         from: Long,
         length: Long,
         chunk: ByteArray,
@@ -1119,8 +1136,8 @@ class AppFileStore(
         var pos = from
         var prevFF = false
         while (pos < length) {
-            raf.seek(pos)
-            val read = raf.read(chunk, 0, minOf(chunk.size.toLong(), length - pos).toInt())
+            currentCoroutineContext().ensureActive()
+            val read = reader.readInto(pos, chunk)
             if (read <= 0) return null
             for (i in 0 until read) {
                 val b = chunk[i].toInt() and 0xFF
@@ -1138,6 +1155,59 @@ class AppFileStore(
             pos += read
         }
         return null
+    }
+
+    /**
+     * Logical cursor over a [RandomAccessFile] backed by one 64 KiB page
+     * buffer. Moving [position] to another offset inside the already-cached
+     * page costs zero syscalls (entropy scan returns a marker offset inside
+     * its current chunk); only crossing pages performs seek+bulk-read.
+     */
+    private class BufferedJpegReader(
+        private val raf: RandomAccessFile,
+        private val length: Long,
+    ) {
+        private val page = ByteArray(JPEG_SCAN_CHUNK_BYTES)
+        private var pageStart: Long = -1L
+        private var pageSize: Int = 0
+        var position: Long = 0L
+
+        fun readByte(): Int {
+            if (!ensurePage(position)) return -1
+            val value = page[(position - pageStart).toInt()].toInt() and 0xFF
+            position++
+            return value
+        }
+
+        fun readUnsignedShort(): Int {
+            val hi = readByte()
+            if (hi < 0) return -1
+            val lo = readByte()
+            if (lo < 0) return -1
+            return (hi shl 8) or lo
+        }
+
+        fun readInto(targetPos: Long, out: ByteArray): Int {
+            position = targetPos
+            if (!ensurePage(targetPos)) return -1
+            val offset = (targetPos - pageStart).toInt()
+            val count = minOf(out.size, pageSize - offset)
+            if (count <= 0) return -1
+            System.arraycopy(page, offset, out, 0, count)
+            position = targetPos + count
+            return count
+        }
+
+        private fun ensurePage(targetPos: Long): Boolean {
+            if (targetPos < 0L || targetPos >= length) return false
+            if (targetPos >= pageStart && targetPos < pageStart + pageSize) return true
+            raf.seek(targetPos)
+            val count = raf.read(page, 0, minOf(page.size.toLong(), length - targetPos).toInt())
+            if (count <= 0) return false
+            pageStart = targetPos
+            pageSize = count
+            return true
+        }
     }
 
     private class TooLargeException(maxBytes: Long) :
@@ -1158,6 +1228,14 @@ class AppFileStore(
 
     private fun filesError(t: Throwable): AppError {
         if (t is CancellationException) throw t
+        if (t.isNoSpaceLeft()) {
+            return AppError.System(
+                code = FileStorePort.ERR_STORAGE_FULL,
+                message = "No space left on device",
+                subsystem = AppError.Subsystem.FILES,
+                cause = t,
+            )
+        }
         return when (t) {
             // Fixed messages only (class name for the generic branch):
             // AppError.message is documented PII-free — raw throwable
@@ -1228,3 +1306,19 @@ class AppFileStore(
 
     }
 }
+
+/**
+ * True when [this] or one of its causes is an ENOSPC write failure. Java's
+ * FileOutputStream reports it as an IOException with the platform message
+ * ("No space left on device"); the Android ErrnoException form is checked too.
+ * The cause walk is bounded so a cyclic chain cannot loop.
+ */
+internal fun Throwable.isNoSpaceLeft(): Boolean =
+    generateSequence(this) { it.cause }.take(MAX_CAUSE_DEPTH).any { t ->
+        (t is ErrnoException && t.errno == OsConstants.ENOSPC) ||
+            (t is IOException && t.message?.contains(NO_SPACE_MESSAGE, ignoreCase = true) == true)
+    }
+
+private const val MAX_CAUSE_DEPTH = 8
+private const val NO_SPACE_MESSAGE = "No space left on device"
+

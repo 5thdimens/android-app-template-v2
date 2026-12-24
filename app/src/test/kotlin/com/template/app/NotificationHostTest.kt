@@ -335,6 +335,103 @@ class NotificationHostTest {
     }
 
     @Test
+    fun dialog_backPressDoesNotFireDismissButtonOnClick_andReturnsNull() {
+        val center = DefaultNotificationCenter()
+        var dismissButtonClicks = 0
+        var onDismissCalls = 0
+        val returned = java.util.concurrent.atomic.AtomicReference<String?>("unset")
+        val finished = java.util.concurrent.CountDownLatch(1)
+        val worker = kotlin.concurrent.thread(isDaemon = true) {
+            returned.set(
+                kotlinx.coroutines.runBlocking {
+                    center.showDialog(
+                        title = UiText.Raw("Back test"),
+                        message = UiText.Raw("Confirm or dismiss."),
+                        actions = listOf(
+                            PendingDialogAction(
+                                id = "cancel",
+                                label = UiText.Raw("Cancel"),
+                                role = DialogActionRole.DISMISS,
+                                onClick = { dismissButtonClicks++ },
+                            ),
+                            PendingDialogAction(id = "ok", label = UiText.Raw("OK"), role = DialogActionRole.CONFIRM),
+                        ),
+                        onDismiss = { onDismissCalls++ },
+                    )
+                },
+            )
+            finished.countDown()
+        }
+        try {
+            setHost(center)
+            awaitText("Back test")
+
+            val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog() ?: error("no dialog shown")
+            val decor = checkNotNull(dialog.window?.decorView)
+            composeRule.runOnUiThread {
+                decor.dispatchKeyEvent(
+                    android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_BACK),
+                )
+                decor.dispatchKeyEvent(
+                    android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_BACK),
+                )
+            }
+
+            composeRule.waitUntil(timeoutMillis = 5_000) { finished.count == 0L }
+            assertEquals("showDialog KDoc: null on back-press dismissal", null, returned.get())
+            assertEquals("DISMISS onClick must not fire on Back", 0, dismissButtonClicks)
+            composeRule.waitUntil(timeoutMillis = 5_000) { onDismissCalls == 1 }
+            assertEquals(1, onDismissCalls)
+        } finally {
+            worker.join(5_000)
+            center.clear()
+        }
+    }
+
+    @Test
+    fun dialog_explicitDismissButton_firesItsOnClickAndReturnsItsId() {
+        val center = DefaultNotificationCenter()
+        var dismissButtonClicks = 0
+        var onDismissCalls = 0
+        val returned = java.util.concurrent.atomic.AtomicReference<String?>("unset")
+        val finished = java.util.concurrent.CountDownLatch(1)
+        kotlin.concurrent.thread(isDaemon = true) {
+            returned.set(
+                kotlinx.coroutines.runBlocking {
+                    center.showDialog(
+                        title = UiText.Raw("Button test"),
+                        message = UiText.Raw("Pick Cancel button."),
+                        actions = listOf(
+                            PendingDialogAction(
+                                id = "cancel-btn",
+                                label = UiText.Raw("Later"),
+                                role = DialogActionRole.DISMISS,
+                                onClick = { dismissButtonClicks++ },
+                            ),
+                            PendingDialogAction(id = "ok", label = UiText.Raw("OK"), role = DialogActionRole.CONFIRM),
+                        ),
+                        onDismiss = { onDismissCalls++ },
+                    )
+                },
+            )
+            finished.countDown()
+        }
+        try {
+            setHost(center)
+            awaitText("Button test")
+            composeRule.onNodeWithText("Later").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000) { finished.count == 0L }
+
+            assertEquals("cancel-btn", returned.get())
+            assertEquals(1, dismissButtonClicks)
+            composeRule.waitUntil(timeoutMillis = 5_000) { onDismissCalls == 1 }
+            assertEquals(1, onDismissCalls)
+        } finally {
+            center.clear()
+        }
+    }
+
+    @Test
     fun dialog_neutralOnlyActions_renderEachButtonOnce() {
         val center = DefaultNotificationCenter()
         var laterCalls = 0

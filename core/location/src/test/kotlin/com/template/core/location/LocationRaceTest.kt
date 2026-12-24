@@ -216,4 +216,25 @@ class LocationRaceTest {
         executor.runAll()
         assertEquals(listOf("unregister"), events)
     }
+
+    @Test
+    fun legacyCompletion_rejectingExecutor_resumesAndDoesNotThrow() {
+        val rejecting = Executor { throw java.util.concurrent.RejectedExecutionException("shutdown") }
+        val events = mutableListOf<String>()
+        val completion = LegacyOneShotCompletion(
+            executor = rejecting,
+            unregister = { events += "unregister" },
+            isActive = { true },
+        )
+        completion.complete { events += "resume" }
+        assertEquals(listOf("resume"), events)
+
+        val cancelCompletion = LegacyOneShotCompletion(
+            executor = rejecting,
+            unregister = { events += "unregister" },
+            isActive = { true },
+        )
+        cancelCompletion.cancelCleanup()
+        assertEquals(listOf("resume"), events)
+    }
 }

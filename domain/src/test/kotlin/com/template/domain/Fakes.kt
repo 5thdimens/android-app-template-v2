@@ -118,6 +118,7 @@ class FakeCameraPort : CameraPort {
         StoredFile(ref = "private://media/1.jpg", mimeType = "image/jpeg", sizeBytes = 10),
     )
     var captureCalls = 0
+    var updateCalls = 0
     var lastConfig: CameraConfig? = null
 
     /** When set, [updateConfig] returns this failure without binding. */
@@ -130,6 +131,7 @@ class FakeCameraPort : CameraPort {
     var updateThrowable: Throwable? = null
 
     override suspend fun updateConfig(config: CameraConfig): AppResult<Unit> {
+        updateCalls++
         lastConfig = config
         updateThrowable?.let { throw it }
         updateFailure?.let { return it }

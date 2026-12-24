@@ -99,7 +99,13 @@ class AndroidNetworkPort(
                     // emission still takes a generation so it cannot
                     // overtake an in-flight snapshot from an earlier event.
                     val generation = gate.nextGeneration()
-                    gate.emitIfCurrent(generation) { trySend(mapCapabilities(capabilities)) }
+                    val state = try {
+                        mapCapabilities(capabilities)
+                    } catch (t: Exception) {
+                        logger?.warn(TAG, "Network capabilities mapping failed (${t.typeDisplayName()})")
+                        NetworkState.OFFLINE
+                    }
+                    gate.emitIfCurrent(generation) { trySend(state) }
                 }
             }
 

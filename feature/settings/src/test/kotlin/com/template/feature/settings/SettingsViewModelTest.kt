@@ -7,7 +7,6 @@ import com.template.domain.settings.model.ThemeMode
 import com.template.domain.settings.model.UserPreferences
 import com.template.domain.settings.port.UserPreferencesPort
 import com.template.domain.settings.usecase.ObserveUserPreferencesUseCase
-import com.template.domain.settings.usecase.SetOnboardingCompletedUseCase
 import com.template.domain.settings.usecase.SetThemeIdUseCase
 import com.template.domain.settings.usecase.SetThemeModeUseCase
 import kotlinx.coroutines.CompletableDeferred
@@ -89,7 +88,6 @@ class SettingsViewModelTest {
     private fun viewModel(port: FakePort) = SettingsViewModel(
         observeUserPreferences = ObserveUserPreferencesUseCase(port),
         setThemeMode = SetThemeModeUseCase(port),
-        setOnboardingCompleted = SetOnboardingCompletedUseCase(port),
         setThemeId = SetThemeIdUseCase(port),
     )
 
@@ -130,7 +128,6 @@ class SettingsViewModelTest {
         val vm = SettingsViewModel(
             observeUserPreferences = ObserveUserPreferencesUseCase(port),
             setThemeMode = SetThemeModeUseCase(port),
-            setOnboardingCompleted = SetOnboardingCompletedUseCase(port),
             setThemeId = SetThemeIdUseCase(port),
         )
         advanceUntilIdle()
@@ -173,7 +170,6 @@ class SettingsViewModelTest {
         val vm = SettingsViewModel(
             observeUserPreferences = ObserveUserPreferencesUseCase(port),
             setThemeMode = SetThemeModeUseCase(port),
-            setOnboardingCompleted = SetOnboardingCompletedUseCase(port),
             setThemeId = SetThemeIdUseCase(port),
         )
         advanceUntilIdle()
@@ -221,7 +217,6 @@ class SettingsViewModelTest {
         val vm = SettingsViewModel(
             observeUserPreferences = ObserveUserPreferencesUseCase(port),
             setThemeMode = SetThemeModeUseCase(port),
-            setOnboardingCompleted = SetOnboardingCompletedUseCase(port),
             setThemeId = SetThemeIdUseCase(port),
         )
         advanceUntilIdle()
@@ -296,32 +291,6 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun onboardingSaveFailure_failedWriteIsNotApplied() = runTest(dispatcher) {
-        val port = FakePort(
-            initial = UserPreferences(onboardingCompleted = true),
-            onboardingResult = Result.Failure(
-                com.template.core.foundation.error.AppError.System(
-                    code = "ERR_X",
-                    message = "x",
-                    subsystem = com.template.core.foundation.error.AppError.Subsystem.PERSISTENCE,
-                ),
-            ),
-        )
-        val vm = viewModel(port)
-        advanceUntilIdle()
-        assertTrue(vm.state.value.onboardingCompleted)
-
-        vm.onRestartOnboarding() // requests false; the write fails
-        advanceUntilIdle()
-
-        assertEquals(false, port.recordedOnboarding) // write attempted
-        assertTrue(port.flow.value.onboardingCompleted) // port did not apply it
-        // VM state keeps the persisted value — no optimistic application.
-        assertTrue(vm.state.value.onboardingCompleted)
-        assertTrue(vm.state.value.saveErrorPending)
-    }
-
-    @Test
     fun saveErrorPending_consumeAllowsLaterErrors() = runTest(dispatcher) {
         val port = FakePort(themeResult = Result.Failure(
             com.template.core.foundation.error.AppError.System(
@@ -366,16 +335,5 @@ class SettingsViewModelTest {
         advanceUntilIdle()
         assertEquals(ThemeMode.DARK, vm.state.value.themeMode)
         assertTrue(vm.state.value.onboardingCompleted)
-    }
-
-    @Test
-    fun restartOnboarding_clearsFlag() = runTest(dispatcher) {
-        val port = FakePort(UserPreferences(onboardingCompleted = true))
-        val vm = viewModel(port)
-        advanceUntilIdle()
-        vm.onRestartOnboarding()
-        advanceUntilIdle()
-        assertEquals(false, port.recordedOnboarding)
-        assertFalse(vm.state.value.onboardingCompleted)
     }
 }

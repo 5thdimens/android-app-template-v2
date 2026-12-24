@@ -57,6 +57,9 @@ internal class FakePreferencesDataStore : DataStore<Preferences> {
     /** When true, [updateData] commits + notifies, then throws (lost ack). */
     var commitThenThrowWrites: Boolean = false
 
+    /** When true, [updateData] commits + notifies, then throws an [Error]. */
+    var commitThenThrowErrorWrites: Boolean = false
+
     var dataCollections: Int = 0
     var updateCalls: Int = 0
 
@@ -85,6 +88,7 @@ internal class FakePreferencesDataStore : DataStore<Preferences> {
         current = transform(current)
         updates.emit(current) // notify ACTIVE collectors (hot store semantics)
         if (commitThenThrowWrites) throw IOException("lost ack after commit")
+        if (commitThenThrowErrorWrites) throw AssertionError("lost ack Error after commit")
         return current
     }
 }

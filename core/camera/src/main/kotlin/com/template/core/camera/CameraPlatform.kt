@@ -2,7 +2,11 @@ package com.template.core.camera
 
 import android.content.Context
 import android.view.Surface
+import android.os.Handler
+import android.os.Looper
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
@@ -12,11 +16,13 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.Observer
 import com.template.domain.camera.model.CameraConfig
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -58,6 +64,21 @@ internal interface CameraBinding {
      * [executor] (never inline), matching CameraX's takePicture contract.
      */
     fun takePicture(target: File, executor: Executor, callback: Callback)
+
+    /**
+     * Registers a listener for asynchronous camera errors reported AFTER
+     * `bind` returns (CameraX `CameraInfo.getCameraState()` `LiveData` `StateError`s
+     * such as camera-in-use or camera-disabled open failures, or mid-preview
+     * camera service disconnect). `bindToLifecycle` itself returns before the
+     * camera is opened, so synchronous exceptions never surface these.
+     * Callbacks are delivered on the main thread.
+     *
+     * Returns a non-suspending, idempotent removal handle. Default no-op
+     * keeps test fakes that do not model camera state simple.
+     */
+    fun addStateErrorListener(
+        listener: (code: Int, cause: Throwable?) -> Unit,
+    ): () -> Unit = {}
 
     interface Callback {
         fun onSuccess()
@@ -135,8 +156,13 @@ private class CameraXProvider(
             .build()
 
         provider.unbindAll()
-        provider.bindToLifecycle(owner, selector(config), preview, capture)
-        return CameraXBinding(capture)
+        val camera = provider.bindToLifecycle(owner, selector(config), preview, capture)
+        // LifecycleCameraRepository silently no-ops on a DESTROYED owner;
+        // never hand back an unbound ImageCapture as a valid binding.
+        if (!provider.isBound(capture)) {
+            throw IllegalStateException("Camera use case not bound after bindToLifecycle")
+        }
+        return CameraXBinding(capture, camera.cameraInfo)
     }
 
     private fun selector(config: CameraConfig): CameraSelector =
@@ -147,6 +173,7 @@ private class CameraXProvider(
 
 private class CameraXBinding(
     private val imageCapture: ImageCapture,
+    private val cameraInfo: CameraInfo,
 ) : CameraBinding {
     override var targetRotation: Int
         get() = imageCapture.targetRotation
@@ -173,6 +200,42 @@ private class CameraXBinding(
                 }
             },
         )
+    }
+
+    override fun addStateErrorListener(
+        listener: (code: Int, cause: Throwable?) -> Unit,
+    ): () -> Unit {
+        // Public (non-restricted) LiveData surface: addCameraStateListener is
+        // @RestrictTo(LIBRARY_GROUP)/@VisibleForTesting, whereas getCameraState()
+        // is public API backed by the same CameraStateAdapter MutableLiveData.
+        // LiveData dispatches on main; observeForever/removeObserver must run
+        // on main, so off-main calls are posted FIFO to a main Handler.
+        val liveData = cameraInfo.cameraState
+        val mainHandler = Handler(Looper.getMainLooper())
+        val observer = Observer<CameraState> { state ->
+            val error = state?.error
+            if (error != null) listener(error.code, error.cause)
+        }
+        val started = AtomicBoolean(false)
+        val closed = AtomicBoolean(false)
+        val onMain = { block: () -> Unit ->
+            if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
+        }
+        onMain {
+            if (closed.get()) return@onMain
+            started.set(true)
+            liveData.observeForever(observer)
+        }
+        return {
+            if (closed.compareAndSet(false, true)) {
+                onMain {
+                    if (started.getAndSet(false)) {
+                        runCatching { liveData.removeObserver(observer) }
+                    }
+                }
+                Unit
+            }
+        }
     }
 }
 

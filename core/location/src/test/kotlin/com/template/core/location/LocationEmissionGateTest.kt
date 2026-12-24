@@ -29,31 +29,31 @@ class LocationEmissionGateTest {
         val gate = LocationEmissionGate()
         val emitted = mutableListOf<LocationFix>()
         val seed = fix(1_000L)
-        assertTrue(gate.tryAcceptSeed(seed, nowMillis = 2_000L, maxAgeMs = 10_000L) { emitted += it })
+        assertTrue(gate.tryAcceptSeed(seed, seedElapsedMs = 1_000L, nowElapsedMs = 2_000L, maxAgeMs = 10_000L) { emitted += it })
         assertEquals(listOf(seed), emitted)
     }
 
     @Test
     fun seed_rejected_whenStale() {
         val gate = LocationEmissionGate()
-        assertFalse(gate.tryAcceptSeed(fix(1_000L), nowMillis = 100_000L, maxAgeMs = 10_000L) { })
+        assertFalse(gate.tryAcceptSeed(fix(1_000L), seedElapsedMs = 1_000L, nowElapsedMs = 100_000L, maxAgeMs = 10_000L) { })
     }
 
     @Test
     fun seed_rejected_whenFutureDated() {
         // Negative age: a future-dated cached fix must not pose as fresh.
         val gate = LocationEmissionGate()
-        assertFalse(gate.tryAcceptSeed(fix(10_000L), nowMillis = 2_000L, maxAgeMs = 10_000L) { })
+        assertFalse(gate.tryAcceptSeed(fix(10_000L), seedElapsedMs = 10_000L, nowElapsedMs = 2_000L, maxAgeMs = 10_000L) { })
     }
 
     @Test
     fun seed_rejected_afterLiveFix_evenWhenSeedIsNewer() {
         val gate = LocationEmissionGate()
         val emitted = mutableListOf<LocationFix>()
-        assertTrue(gate.tryAcceptLive(fix(2_000L), nowMillis = 2_000L) { emitted += it })
+        assertTrue(gate.tryAcceptLive(fix(2_000L), elapsedMs = 2_000L, nowElapsedMs = 2_000L) { emitted += it })
         // A seed captured later than the live fix must still not emit: the
         // live fix already won the stream.
-        assertFalse(gate.tryAcceptSeed(fix(3_000L), nowMillis = 3_000L, maxAgeMs = 10_000L) { emitted += it })
+        assertFalse(gate.tryAcceptSeed(fix(3_000L), seedElapsedMs = 3_000L, nowElapsedMs = 3_000L, maxAgeMs = 10_000L) { emitted += it })
         assertEquals(1, emitted.size)
     }
 
@@ -61,8 +61,8 @@ class LocationEmissionGateTest {
     fun liveFix_olderThanHighWaterMark_isDropped() {
         val gate = LocationEmissionGate()
         val emitted = mutableListOf<LocationFix>()
-        assertTrue(gate.tryAcceptLive(fix(5_000L), nowMillis = 5_000L) { emitted += it })
-        assertFalse(gate.tryAcceptLive(fix(4_000L), nowMillis = 6_000L) { emitted += it })
+        assertTrue(gate.tryAcceptLive(fix(5_000L), elapsedMs = 5_000L, nowElapsedMs = 5_000L) { emitted += it })
+        assertFalse(gate.tryAcceptLive(fix(4_000L), elapsedMs = 4_000L, nowElapsedMs = 6_000L) { emitted += it })
         assertEquals(1, emitted.size)
     }
 
@@ -71,11 +71,11 @@ class LocationEmissionGateTest {
         val gate = LocationEmissionGate()
         // Slightly future-skewed fix (within the caller's tolerance): the
         // mark clamps to now instead of the fix's future timestamp...
-        assertTrue(gate.tryAcceptLive(fix(5_500L), nowMillis = 5_000L) { })
+        assertTrue(gate.tryAcceptLive(fix(5_500L), elapsedMs = 5_500L, nowElapsedMs = 5_000L) { })
         // ...so a truthful fix stamped after `now` but before the skewed
         // timestamp is still accepted (it would be dropped had the mark
         // been set to 5_500).
-        assertTrue(gate.tryAcceptLive(fix(5_200L), nowMillis = 5_100L) { })
+        assertTrue(gate.tryAcceptLive(fix(5_200L), elapsedMs = 5_200L, nowElapsedMs = 5_100L) { })
     }
 
     @Test
@@ -90,7 +90,7 @@ class LocationEmissionGateTest {
         val releaseSeedEmit = CountDownLatch(1)
 
         val seedThread = thread {
-            gate.tryAcceptSeed(fix(1_000L), nowMillis = 1_000L, maxAgeMs = 10_000L) {
+            gate.tryAcceptSeed(fix(1_000L), seedElapsedMs = 1_000L, nowElapsedMs = 1_000L, maxAgeMs = 10_000L) {
                 emissions += "seed"
                 seedEmitEntered.countDown()
                 releaseSeedEmit.await(5, TimeUnit.SECONDS)
@@ -102,7 +102,7 @@ class LocationEmissionGateTest {
         val liveDone = CountDownLatch(1)
         val liveThread = thread {
             liveStarted.countDown()
-            gate.tryAcceptLive(fix(2_000L), nowMillis = 2_000L) { emissions += "live" }
+            gate.tryAcceptLive(fix(2_000L), elapsedMs = 2_000L, nowElapsedMs = 2_000L) { emissions += "live" }
             liveDone.countDown()
         }
         assertTrue("live thread never started", liveStarted.await(5, TimeUnit.SECONDS))
@@ -126,8 +126,24 @@ class LocationEmissionGateTest {
         // the high-water mark).
         val gate = LocationEmissionGate()
         val emissions = Collections.synchronizedList(mutableListOf<String>())
-        assertTrue(gate.tryAcceptLive(fix(2_000L), nowMillis = 2_000L) { emissions += "live" })
-        assertFalse(gate.tryAcceptSeed(fix(1_000L), nowMillis = 2_000L, maxAgeMs = 10_000L) { emissions += "seed" })
+        assertTrue(gate.tryAcceptLive(fix(2_000L), elapsedMs = 2_000L, nowElapsedMs = 2_000L) { emissions += "live" })
+        assertFalse(gate.tryAcceptSeed(fix(1_000L), seedElapsedMs = 1_000L, nowElapsedMs = 2_000L, maxAgeMs = 10_000L) { emissions += "seed" })
         assertEquals(listOf("live"), emissions)
+    }
+
+    @Test
+    fun backwardWallClockStep_withMonotonicProgression_stillEmitsLiveFixes() {
+        val gate = LocationEmissionGate()
+        val emitted = mutableListOf<LocationFix>()
+        // Epoch `capturedAtMillis` steps BACK 10 minutes (NTP/manual wall-clock
+        // correction) while monotonic elapsedMs advances normally: must emit.
+        val epoch0 = 1_700_000_000_000L
+        assertTrue(
+            gate.tryAcceptLive(fix(epoch0), elapsedMs = 10_000L, nowElapsedMs = 10_000L) { emitted += it },
+        )
+        assertTrue(
+            gate.tryAcceptLive(fix(epoch0 - 600_000L), elapsedMs = 14_000L, nowElapsedMs = 14_000L) { emitted += it },
+        )
+        assertEquals(2, emitted.size)
     }
 }

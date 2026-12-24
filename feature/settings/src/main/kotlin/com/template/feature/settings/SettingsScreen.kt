@@ -44,6 +44,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenDiagnostics: (() -> Unit)? = null,
+    onReplayOnboarding: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val spacing = Theme.spacing
@@ -141,7 +142,7 @@ fun SettingsScreen(
                             )
                             Button(
                                 text = stringResource(R.string.settings_onboarding_restart),
-                                onClick = viewModel::onRestartOnboarding,
+                                onClick = onReplayOnboarding,
                                 variant = ButtonVariant.OUTLINED,
                                 modifier = Modifier
                                     .padding(top = spacing.md)

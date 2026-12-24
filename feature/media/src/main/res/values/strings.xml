@@ -46,6 +46,11 @@
     <string name="media_error_camera_busy">Camera is busy. Try again in a moment.</string>
     <string name="media_error_camera_timeout">Capture timed out. Try again.</string>
     <string name="media_error_camera_unavailable">That camera isn\'t available on this device.</string>
+    <string name="media_error_camera_in_use">Camera is in use by another app. Close it and try again.</string>
+    <string name="media_error_storage_full">Not enough storage space. Free some space and try again.</string>
+    <string name="camera_no_usable_camera">This device doesn\'t have a usable camera.</string>
+    <string name="camera_in_use">Camera is in use by another app. Close it and try again.</string>
+    <string name="camera_bind_failed">Camera couldn\'t start. Try again.</string>
     <string name="media_error_location_permission_denied">Location permission is turned off. Enable it in system Settings to use your position.</string>
     <string name="media_error_location_provider_off">Location services are turned off. Turn them on in system Settings.</string>
     <string name="media_error_location_no_fix">No location fix is available yet. Try again outdoors.</string>

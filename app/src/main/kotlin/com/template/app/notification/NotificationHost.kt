@@ -170,11 +170,14 @@ fun NotificationHost(
         // Configurable actions: primary (CONFIRM/DESTRUCTIVE role) fills
         // the confirm slot, DISMISS fills the dismiss slot, every other
         // action renders as an extra button with its own callback. Each
-        // tap completes the pending item with that action's id; a
-        // back-press/scrim dismiss resolves to the dismiss action's id
-        // when one exists, else null (unless the dialog is non-dismissible).
-        // A dialog whose only action is DISMISS renders a single button in
-        // the confirm slot rather than duplicating the dismiss action.
+        // button tap completes the pending item with that action's id and
+        // fires that action's onClick once. Back-press / scrim dismissal
+        // resolves to `null` and fires only the dialog's onDismiss callback
+        // (matching NotificationCenter.showDialog / PendingDialog KDocs:
+        // DISMISS button onClick fires only on tap). Back/scrim are gated
+        // by DialogProperties (dismissible). A dialog whose only action is
+        // DISMISS renders a single button in the confirm slot rather than
+        // duplicating the dismiss action.
         val confirmAction = dialog.confirmAction
             ?: dialog.actions.firstOrNull { it.role != DialogActionRole.DISMISS }
             ?: dialog.actions.first()
@@ -185,9 +188,10 @@ fun NotificationHost(
             message = dialog.message.resolve(context),
             confirmLabel = confirmAction.label.resolve(context),
             onConfirm = { center.completeDialog(dialog.id, actionId = confirmAction.id) },
-            // Back/scrim are gated by DialogProperties below (dismissible),
-            // while the explicit dismiss BUTTON always resolves the dialog.
             onDismiss = {
+                center.completeDialog(dialog.id, actionId = null)
+            },
+            onDismissButtonClick = {
                 center.completeDialog(dialog.id, actionId = dismissAction?.id)
             },
             dismissOnBackPress = dialog.dismissible,

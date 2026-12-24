@@ -247,5 +247,8 @@ interface FileStorePort {
          * treating it as an uncertainty if it appears in a live listing.
          */
         const val ERR_REF_OUTSIDE_STORAGE = "ERR_FILE_REF_OUTSIDE_STORAGE"
+
+        /** The device has no free space left for the write (ENOSPC). */
+        const val ERR_STORAGE_FULL = "ERR_FILE_STORAGE_FULL"
     }
 }

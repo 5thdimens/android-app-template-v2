@@ -40,6 +40,7 @@ import com.template.domain.camera.model.FlashMode
 import com.template.domain.permission.model.AppPermission
 import com.template.domain.permission.model.PermissionState
 import com.template.feature.media.R
+import com.template.feature.media.common.cameraFailureMessageRes
 import com.template.uikit.component.Button
 import com.template.uikit.component.ButtonVariant
 import com.template.uikit.component.ErrorBanner
@@ -202,12 +203,13 @@ fun CameraScreen(
                         )
                     }
 
-                    if (state.camera is CameraState.Failed) {
+                    val failedCode = (state.camera as? CameraState.Failed)?.error?.code
+                    if (failedCode != null) {
                         // Error-toned scrim: raw text over the live preview
                         // has no contrast guarantee. Retry re-applies the
                         // current config (bind retry after clearBinding).
                         ErrorBanner(
-                            message = stringResource(R.string.camera_unavailable),
+                            message = stringResource(cameraFailureMessageRes(failedCode)),
                             retryLabel = stringResource(R.string.camera_try_again),
                             onRetry = viewModel::onRetryBindClicked,
                             modifier = Modifier

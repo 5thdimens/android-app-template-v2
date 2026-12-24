@@ -8,9 +8,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.template.core.foundation.dispatch.DispatcherProvider
 import com.template.core.foundation.result.Result
-import com.template.core.foundation.time.Clock
 import com.template.domain.location.model.LocationRequest
-import java.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -73,7 +71,6 @@ class AndroidLocationPortDeadlineTest {
         val port = AndroidLocationPort(
             context = context,
             dispatchers = dispatchers,
-            clock = Clock { Instant.ofEpochMilli(nowMs) },
             preflightInterceptor = {
                 preflightEntered.complete(Unit)
                 releasePreflight.await()

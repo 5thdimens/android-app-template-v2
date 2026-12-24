@@ -11,6 +11,7 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.os.Looper
 import android.os.CancellationSignal
 import android.provider.Settings
@@ -21,7 +22,6 @@ import com.template.core.foundation.error.typeDisplayName
 import com.template.core.foundation.log.Logger
 import com.template.core.foundation.result.AppResult
 import com.template.core.foundation.result.Result
-import com.template.core.foundation.time.Clock
 import com.template.domain.location.model.LocationFix
 import com.template.domain.location.model.LocationPriority
 import com.template.domain.location.model.LocationRequest
@@ -32,6 +32,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
@@ -83,8 +85,9 @@ import kotlin.coroutines.resume
 class AndroidLocationPort(
     context: Context,
     private val dispatchers: DispatcherProvider = DispatcherProvider.Default,
-    private val clock: Clock = Clock.SYSTEM,
     private val logger: Logger? = null,
+    /** Monotonic boot-clock ms for ordering and age math (never wall clock). */
+    private val monotonicNowMs: () -> Long = { SystemClock.elapsedRealtime() },
 ) : LocationPort {
 
     private var preflightInterceptor: (suspend () -> Unit)? = null
@@ -93,9 +96,8 @@ class AndroidLocationPort(
     internal constructor(
         context: Context,
         dispatchers: DispatcherProvider,
-        clock: Clock,
         preflightInterceptor: suspend () -> Unit,
-    ) : this(context, dispatchers, clock) {
+    ) : this(context, dispatchers) {
         this.preflightInterceptor = preflightInterceptor
     }
 
@@ -124,8 +126,14 @@ class AndroidLocationPort(
                 preflightFailure ?: fetchFirstFix(manager, request)
             }
             // Null means the deadline fired before preflight or the provider race
-            // settled; both otherwise return their typed result above.
-            result ?: Result.Failure(timeoutError())
+            // settled; both otherwise return their typed result above. Parent
+            // cancellation always wins over timeout classification.
+            if (result != null) {
+                result
+            } else {
+                currentCoroutineContext().ensureActive()
+                Result.Failure(noFixError(request, manager))
+            }
         } catch (t: CancellationException) {
             throw t
         } catch (t: Exception) {
@@ -232,23 +240,21 @@ class AndroidLocationPort(
 
         listener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
-                val fix = location.toDomainFixOrNull()
-                if (fix == null) {
+                val nowElapsed = monotonicNowMs()
+                val pf = location.toPlatformFixOrNull(nowElapsed)
+                if (pf == null) {
                     logger?.warn(TAG, "Skipped malformed location update")
                     return
                 }
-                val now = clock.now().toEpochMilli()
-                if (!isPlausibleFixTime(fix.capturedAtMillis, now)) {
+                if (!isPlausibleFixTime(pf.elapsedMs, nowElapsed)) {
                     logger?.warn(TAG, "Skipped future-dated location update")
                     return
                 }
                 // The gate atomically drops out-of-order deliveries (multi-
                 // provider races inside the platform can surface an older fix
-                // after a newer one), advances the high-water mark (clamped
-                // to now, so a slightly future-skewed fix cannot silence
-                // subsequent truthful fixes) and emits — so a racing seed can
-                // never be emitted after this fix or regress the mark.
-                gate.tryAcceptLive(fix, now) { accepted -> trySend(Result.Success(accepted)) }
+                // after a newer one) using MONOTONIC elapsed-realtime stamps,
+                // never satellite-UTC Location.getTime() or mutable wall clock.
+                gate.tryAcceptLive(pf.fix, pf.elapsedMs, nowElapsed) { accepted -> trySend(Result.Success(accepted)) }
             }
 
             override fun onProviderDisabled(provider: String) {
@@ -334,7 +340,7 @@ class AndroidLocationPort(
             // an ancient cached position must not pose as a live fix). The
             // gate makes the check/mark/send atomic against live fixes.
             if (seed != null) {
-                gate.tryAcceptSeed(seed, clock.now().toEpochMilli(), SEED_MAX_AGE_MS) { accepted ->
+                gate.tryAcceptSeed(seed.fix, seed.elapsedMs, monotonicNowMs(), SEED_MAX_AGE_MS) { accepted ->
                     trySend(Result.Success(accepted))
                 }
             }
@@ -356,7 +362,7 @@ class AndroidLocationPort(
     override suspend fun lastKnown(): AppResult<LocationFix> {
         val fix = lastKnownFix()
         return if (fix != null) {
-            Result.Success(fix)
+            Result.Success(fix.fix)
         } else {
             Result.Failure(
                 AppError.Business(
@@ -397,9 +403,9 @@ class AndroidLocationPort(
         // fixes (bad provider clocks) are never "fresh".
         if (request.priority != LocationPriority.HIGH_ACCURACY) {
             lastKnownFix()?.let { cached ->
-                val ageMs = clock.now().toEpochMilli() - cached.capturedAtMillis
+                val ageMs = monotonicNowMs() - cached.elapsedMs
                 if (ageMs in 0..FRESH_CACHE_MS) {
-                    return Result.Success(cached)
+                    return Result.Success(cached.fix)
                 }
             }
         }
@@ -416,15 +422,31 @@ class AndroidLocationPort(
         // race.
         val fix = raceFirstFix(providers) { provider -> fetchFromProvider(manager, provider) }
         return if (fix != null) {
-            Result.Success(fix)
+            Result.Success(fix.fix)
         } else {
-            // Permission can be revoked between preflight and the provider
-            // call; report the typed permission failure rather than a
-            // misleading timeout when no provider delivered a fix.
-            val permissionStillGranted = withContext(dispatchers.io) { hasAnyLocationPermission() }
-            Result.Failure(
-                if (permissionStillGranted) timeoutError() else permissionDeniedError(null),
-            )
+            Result.Failure(noFixError(request, manager))
+        }
+    }
+
+    /**
+     * Classifies a null one-shot result after permission and provider state
+     * have already been checked once: permission revoked mid-fetch reports
+     * permission-denied; master switch or all candidate providers toggled off
+     * mid-fetch reports provider-off (never a misleading instant "timeout");
+     * otherwise timeout. Binder/permission reads run on IO.
+     */
+    private suspend fun noFixError(request: LocationRequest, manager: LocationManager): AppError {
+        val (permissionGranted, providersEnabled) = withContext(dispatchers.io) {
+            val permissionOk = hasAnyLocationPermission()
+            val providersOk = permissionOk &&
+                providerEnabled(manager) &&
+                providersFor(request.priority, manager).isNotEmpty()
+            permissionOk to providersOk
+        }
+        return when {
+            !permissionGranted -> permissionDeniedError(null)
+            !providersEnabled -> providerOffError()
+            else -> timeoutError()
         }
     }
 
@@ -432,26 +454,30 @@ class AndroidLocationPort(
     private suspend fun fetchFromProvider(
         manager: LocationManager,
         provider: String,
-    ): LocationFix? = try {
+    ): PlatformFix? = try {
         // The request itself is a binder call; keep it off the main thread
         // while the platform still delivers its callback on mainExecutor.
         withContext(dispatchers.io) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                suspendCancellableCoroutine<LocationFix?> { cont ->
+                suspendCancellableCoroutine<PlatformFix?> { cont ->
                     val signal = CancellationSignal()
                     cont.invokeOnCancellation { signal.cancel() }
                     try {
                         manager.getCurrentLocation(provider, signal, mainExecutor) { location ->
-                            val fix = location?.toDomainFixOrNull()
-                            if (fix != null && !isPlausibleFixTime(fix.capturedAtMillis, clock.now().toEpochMilli())) {
-                                // Future-dated fix (bad provider clock): fail
+                            val nowElapsed = monotonicNowMs()
+                            val pf = location?.toPlatformFixOrNull(nowElapsed)
+                            if (location != null && pf == null) {
+                                logger?.warn(TAG, "Skipped malformed location fix")
+                                if (cont.isActive) cont.resume(null)
+                            } else if (pf != null && !isPlausibleFixTime(pf.elapsedMs, nowElapsed)) {
+                                // Future-dated monotonic stamp (mock/junk): fail
                                 // this provider so the race can be won by
                                 // another — a single-shot API cannot
                                 // re-deliver a better fix.
                                 logger?.warn(TAG, "Skipped future-dated location fix")
                                 if (cont.isActive) cont.resume(null)
                             } else if (cont.isActive) {
-                                cont.resume(fix)
+                                cont.resume(pf)
                             }
                         }
                     } catch (t: Exception) {
@@ -473,7 +499,7 @@ class AndroidLocationPort(
     private suspend fun fetchLegacy(
         manager: LocationManager,
         provider: String,
-    ): LocationFix? = suspendCancellableCoroutine<LocationFix?> { cont ->
+    ): PlatformFix? = suspendCancellableCoroutine<PlatformFix?> { cont ->
         // Callbacks arrive on the main looper (requestSingleUpdate below),
         // but removeUpdates is binder IPC and must not run on main.
         // Completion — unregister, THEN resume (the completeLegacyOneShot
@@ -491,20 +517,21 @@ class AndroidLocationPort(
 
         listener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
-                val fix = location.toDomainFixOrNull()
-                if (fix == null) {
+                val nowElapsed = monotonicNowMs()
+                val pf = location.toPlatformFixOrNull(nowElapsed)
+                if (pf == null) {
                     // Malformed fix: keep waiting for a valid one (the
                     // outer timeout bounds the wait).
                     logger?.warn(TAG, "Skipped malformed location fix")
                     return
                 }
-                if (!isPlausibleFixTime(fix.capturedAtMillis, clock.now().toEpochMilli())) {
-                    // Future-dated fix (bad provider clock): keep waiting
+                if (!isPlausibleFixTime(pf.elapsedMs, nowElapsed)) {
+                    // Future-dated monotonic stamp (mock junk): keep waiting
                     // for a truthful one (the outer timeout bounds the wait).
                     logger?.warn(TAG, "Skipped future-dated location fix")
                     return
                 }
-                completion.complete { cont.resume(fix) }
+                completion.complete { cont.resume(pf) }
             }
 
             override fun onProviderDisabled(provider: String) {
@@ -613,10 +640,10 @@ class AndroidLocationPort(
         eligibleProvidersFor(priority).filter { provider -> isProviderEnabledNow(manager, provider) }
 
     @SuppressLint("MissingPermission")
-    private suspend fun lastKnownFix(): LocationFix? = withContext(dispatchers.io) {
+    private suspend fun lastKnownFix(): PlatformFix? = withContext(dispatchers.io) {
         val manager = locationManager ?: return@withContext null
         if (!hasAnyLocationPermission()) return@withContext null
-        val nowMs = clock.now().toEpochMilli()
+        val nowElapsed = monotonicNowMs()
         val candidates = listOf(
             LocationManager.GPS_PROVIDER,
             LocationManager.NETWORK_PROVIDER,
@@ -625,23 +652,26 @@ class AndroidLocationPort(
         val raw = candidates.mapNotNull { provider ->
             try {
                 @Suppress("DEPRECATION")
-                manager.getLastKnownLocation(provider)?.takeIf { fix ->
-                    // Future-dated cached fixes (bad provider clocks) are
-                    // never a valid "last known" answer.
-                    isPlausibleFixTime(fix.time, nowMs)
+                manager.getLastKnownLocation(provider)?.let { loc ->
+                    loc.toPlatformFixOrNull(nowElapsed)?.takeIf { pf ->
+                        // Monotonic timestamp cannot be in the future: bad
+                        // mock timestamps are never a valid "last known" answer.
+                        isPlausibleFixTime(pf.elapsedMs, nowElapsed)
+                    }
                 }
             } catch (t: Exception) {
                 // SecurityException races / missing provider: skip silently.
                 null
             }
         }
-        // Sanitize each candidate BEFORE comparing timestamps: a malformed
-        // newest fix (NaN/out-of-range coordinates) must not mask an older
-        // valid fix from another provider.
+        // Select newest by MONOTONIC elapsed time (cross-provider `Location.getTime()`
+        // clocks differ: GPS satellite UTC vs network device clock). Each
+        // candidate was already sanitized before selection so a malformed
+        // newest fix cannot mask an older valid fix.
         selectNewestSanitized(
             items = raw,
-            sanitize = { it.toDomainFixOrNull() },
-            timestamp = { it.capturedAtMillis },
+            sanitize = { it },
+            timestamp = { it.elapsedMs },
         )
     }
 
@@ -868,8 +898,12 @@ internal class ProviderRegistrationController(
  * Serializes the update stream's emission gate (extracted for JVM tests):
  * the seed-vs-live decision, the high-water-mark update, and the emission
  * itself are atomic under one lock, so an older seed can never be emitted
- * after a live fix and the mark can never regress. Callbacks only
- * `trySend` (non-blocking), so running [emit] under the lock is safe.
+ * after a live fix and the mark can never regress. All timestamps passed
+ * here are MONOTONIC elapsed-realtime milliseconds (boot clock), never
+ * `Location.getTime()` satellite/provider epoch wall-clock timestamps:
+ * wall-clock steps or provider clock domains can never stall or reorder
+ * the stream. Callbacks only `trySend` (non-blocking), so running [emit]
+ * under the lock is safe.
  */
 internal class LocationEmissionGate {
     private val lock = Any()
@@ -878,36 +912,41 @@ internal class LocationEmissionGate {
 
     /**
      * Live-fix path: drops out-of-order deliveries (older than the
-     * high-water mark); clamps the mark to [nowMillis] so a slightly
+     * high-water mark); clamps the mark to [nowElapsedMs] so a slightly
      * future-skewed fix (within tolerance — checked by the caller) cannot
      * silence subsequent truthful fixes. Returns true when [emit] ran.
      */
-    fun tryAcceptLive(fix: LocationFix, nowMillis: Long, emit: (LocationFix) -> Unit): Boolean =
-        synchronized(lock) {
-            if (lastSentAt > 0L && fix.capturedAtMillis < lastSentAt) return@synchronized false
-            liveReceived = true
-            lastSentAt = minOf(fix.capturedAtMillis, nowMillis)
-            emit(fix)
-            true
-        }
+    fun tryAcceptLive(
+        fix: LocationFix,
+        elapsedMs: Long,
+        nowElapsedMs: Long,
+        emit: (LocationFix) -> Unit,
+    ): Boolean = synchronized(lock) {
+        if (lastSentAt > 0L && elapsedMs < lastSentAt) return@synchronized false
+        liveReceived = true
+        lastSentAt = minOf(elapsedMs, nowElapsedMs).coerceAtLeast(lastSentAt)
+        emit(fix)
+        true
+    }
 
     /**
      * Seed path: emits the cached fix only when no live fix beat it, it is
-     * fresh (age in `0..[maxAgeMs]` — a future-dated seed has negative age
-     * and is rejected), and it does not predate the mark. Returns true when
-     * [emit] ran.
+     * fresh (monotonic age in `0..[maxAgeMs]` — a future monotonic stamp has
+     * negative age and is rejected), and it does not predate the mark.
+     * Returns true when [emit] ran.
      */
     fun tryAcceptSeed(
         seed: LocationFix,
-        nowMillis: Long,
+        seedElapsedMs: Long,
+        nowElapsedMs: Long,
         maxAgeMs: Long,
         emit: (LocationFix) -> Unit,
     ): Boolean = synchronized(lock) {
         if (liveReceived) return@synchronized false
-        val ageMs = nowMillis - seed.capturedAtMillis
+        val ageMs = nowElapsedMs - seedElapsedMs
         if (ageMs !in 0..maxAgeMs) return@synchronized false
-        if (seed.capturedAtMillis < lastSentAt) return@synchronized false
-        lastSentAt = seed.capturedAtMillis
+        if (seedElapsedMs < lastSentAt) return@synchronized false
+        lastSentAt = seedElapsedMs
         emit(seed)
         true
     }
@@ -956,20 +995,29 @@ internal class LegacyOneShotCompletion(
     /** Dispatches unregister-then-[resume] exactly once; later calls no-op. */
     fun complete(resume: () -> Unit) {
         if (!completed.compareAndSet(false, true)) return
-        executor.execute {
-            completeLegacyOneShot(unregister, isActive, resume)
+        try {
+            executor.execute {
+                completeLegacyOneShot(unregister, isActive, resume)
+            }
+        } catch (_: Exception) {
+            // Executor rejected dispatch: still resume so the caller never hangs.
+            if (isActive()) resume()
         }
     }
 
     /** Cancellation path: dispatches the unregister exactly once (no resume). */
     fun cancelCleanup() {
         if (!completed.compareAndSet(false, true)) return
-        executor.execute {
-            try {
-                unregister()
-            } catch (t: Exception) {
-                // Best-effort cancellation cleanup.
+        try {
+            executor.execute {
+                try {
+                    unregister()
+                } catch (t: Exception) {
+                    // Best-effort cancellation cleanup.
+                }
             }
+        } catch (_: Exception) {
+            // Best-effort cancellation cleanup when executor rejects.
         }
     }
 }
@@ -1001,20 +1049,43 @@ internal fun isPlausibleFixTime(
 internal const val FUTURE_FIX_TOLERANCE_MS = 5_000L
 
 /**
+ * A sanitized domain [LocationFix] paired with its monotonic boot-clock
+ * timestamp (`Location.getElapsedRealtimeNanos()` in ms) for ordering and
+ * age checks inside `:core:location` (never domain-visible).
+ */
+internal data class PlatformFix(
+    val fix: LocationFix,
+    val elapsedMs: Long,
+)
+
+/**
+ * Sanitizes to a domain fix and attaches the monotonic boot-clock timestamp.
+ * `Location.getElapsedRealtimeNanos()` shares `SystemClock.elapsedRealtime()`'s
+ * clock for every provider (API 17+); synthetic/mock Locations whose
+ * `elapsedRealtimeNanos` was never set (0) fall back to [nowElapsedMs] so
+ * mock fixtures keep working. Returns null for malformed coordinates/time.
+ */
+internal fun Location.toPlatformFixOrNull(nowElapsedMs: Long): PlatformFix? {
+    val domain = toDomainFixOrNull() ?: return null
+    val elapsed = if (elapsedRealtimeNanos > 0L) elapsedRealtimeNanos / 1_000_000L else nowElapsedMs
+    return PlatformFix(domain, elapsed)
+}
+
+/**
  * Races [providers] and returns the first non-null fix, cancelling the
  * remaining provider coroutines immediately. Without the cancellation a
  * silent provider (e.g. GPS indoors) would keep [coroutineScope] waiting
  * until the caller's outer timeout, discarding a valid fix from another
  * provider. Internal so the race contract is JVM-testable.
  */
-internal suspend fun raceFirstFix(
+internal suspend fun <T> raceFirstFix(
     providers: List<String>,
-    fetch: suspend (String) -> LocationFix?,
-): LocationFix? = coroutineScope {
+    fetch: suspend (String) -> T?,
+): T? = coroutineScope {
     val pending = providers.map { provider -> async { fetch(provider) } }.toMutableList()
-    var found: LocationFix? = null
+    var found: T? = null
     while (pending.isNotEmpty() && found == null) {
-        val (index, fix) = select<Pair<Int, LocationFix?>> {
+        val (index, fix) = select<Pair<Int, T?>> {
             pending.forEachIndexed { i, deferred ->
                 deferred.onAwait { i to it }
             }

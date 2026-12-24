@@ -140,8 +140,14 @@ internal class AuthInterceptor(
         }
         // Bounded (see ConnectivityInterceptor): a wedged token port goes
         // out anonymously instead of pinning the dispatcher thread.
-        val token = runBlocking(Dispatchers.IO) {
-            withTimeoutOrNull(timeoutMs) { tokenPort.accessToken() }
+        val token = try {
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(timeoutMs) { tokenPort.accessToken() }
+            }
+        } catch (t: kotlinx.coroutines.CancellationException) {
+            throw t
+        } catch (_: Exception) {
+            null
         }
         if (token.isNullOrBlank()) {
             return chain.proceed(request)
@@ -168,8 +174,9 @@ internal class AuthInterceptor(
  * never refreshed or replayed towards it), when the request carries
  * explicit credentials that are not a well-formed Bearer header (non-Bearer
  * scheme or blank Bearer value — explicit credentials always win), when
- * there is no token, when refresh fails, when the body is one-shot, or when
- * the replay would carry the same token that was just rejected.
+ * there is no token, when refresh fails, or when the replay would carry the
+ * same token that was just rejected. One-shot bodies also return null (never
+ * replayed), but refresh still runs so a fresh-stream retry uses the new token.
  *
  * Contract for [AccessTokenPort.refreshAccessToken] implementations: do NOT
  * perform the refresh through this same client/authenticator (the mutex is
@@ -206,14 +213,16 @@ internal class TokenAuthenticator(
             prior = prior.priorResponse
         }
 
-        // One-shot bodies (streaming file uploads) cannot be replayed: the
-        // source stream is exhausted/closed. Surface the 401 instead of
-        // sending a truncated retry; callers retry uploads with a fresh
-        // stream (see countingRequestBody). Repeatable bodies (JSON, GET)
-        // are unaffected and still refresh-and-replay. The check looks
-        // inside MultipartBody parts — OkHttp does not propagate one-shot
-        // from parts (see isOneShotDeep).
-        if (response.request.body.isOneShotDeep()) return null
+        // One-shot bodies (streaming file uploads) cannot be REPLAYED: the
+        // source stream is exhausted/closed. They still run the refresh below
+        // so the rejected token is replaced in the token store: callers retry
+        // uploads with a fresh stream (see countingRequestBody) and that retry
+        // reads the fresh stored token. Without refreshing here, every retry
+        // with a fresh stream would 401 on the same stale token forever.
+        // Repeatable bodies (JSON, GET) refresh-and-replay as before. The
+        // check looks inside MultipartBody parts — OkHttp does not propagate
+        // one-shot from parts (see isOneShotDeep).
+        val oneShot = response.request.body.isOneShotDeep()
 
         // Explicit credentials always win: only a well-formed
         // "Bearer <token>" header is ours to refresh. A non-Bearer scheme
@@ -241,7 +250,13 @@ internal class TokenAuthenticator(
         return runBlocking(Dispatchers.IO) {
             withTimeoutOrNull(refreshTimeoutMs) {
             refreshMutex.withLock {
-                val current = tokenPort.accessToken()
+                val current = try {
+                    tokenPort.accessToken()
+                } catch (t: kotlinx.coroutines.CancellationException) {
+                    throw t
+                } catch (_: Exception) {
+                    null
+                }
                 val nowNanos = System.nanoTime()
                 val coalesceFailure =
                     failedForToken == presented &&
@@ -260,7 +275,13 @@ internal class TokenAuthenticator(
                         null
                     }
                     else -> {
-                        val refreshed = tokenPort.refreshAccessToken()
+                        val refreshed = try {
+                            tokenPort.refreshAccessToken()
+                        } catch (t: kotlinx.coroutines.CancellationException) {
+                            throw t
+                        } catch (_: Exception) {
+                            null
+                        }
                         if (refreshed.isNullOrBlank() || refreshed == presented) {
                             lastRefreshFailedAtNanos = System.nanoTime()
                             failedForToken = presented
@@ -272,7 +293,10 @@ internal class TokenAuthenticator(
                         }
                     }
                 }
-                if (usable.isNullOrBlank() || usable == presented) {
+                // One-shot upload: never build a replay Request (surface the
+                // original 401 so the caller retries with a fresh stream), but
+                // the store now holds `usable` if refresh succeeded.
+                if (oneShot || usable.isNullOrBlank() || usable == presented) {
                     return@withLock null as Request?
                 }
                 response.request.newBuilder()
@@ -319,7 +343,7 @@ internal class ErrorBodyCapInterceptor(
         if (response.code in 200..299) return response
         val body = response.body ?: return response
         val declared = body.contentLength()
-        if (declared in 1..maxBytes) return response
+        if (declared in 0..maxBytes) return response
         val capped = object : ResponseBody() {
             override fun contentType() = body.contentType()
             // Unknown: the cap truncates, so any claimed length would lie

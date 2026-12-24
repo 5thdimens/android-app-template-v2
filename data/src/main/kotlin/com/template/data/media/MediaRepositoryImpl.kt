@@ -838,8 +838,8 @@ class MediaRepositoryImpl(
 
     private fun mediaErrorFrom(t: Throwable): AppError {
         if (t is CancellationException) throw t
-        return if (t is NoSuchElementException) {
-            AppError.Business(
+        return when {
+            t is NoSuchElementException -> AppError.Business(
                 code = "ERR_MEDIA_NOT_FOUND",
                 // Fixed string (the internal NoSuchElementException message
                 // carries the id; it stays in `cause` for diagnostics).
@@ -847,10 +847,23 @@ class MediaRepositoryImpl(
                 userFacingKey = "media_error_not_found",
                 cause = t,
             )
-        } else {
-            mediaError("ERR_MEDIA_DB_FAILED", t)
+            t.isStorageFull() -> mediaError(FileStorePort.ERR_STORAGE_FULL, t)
+            else -> mediaError("ERR_MEDIA_DB_FAILED", t)
         }
     }
+
+    /**
+     * True for SQLiteFullException or ENOSPC in a bounded cause chain (walk
+     * capped at 8 so a cyclic cause chain terminates). Messages are never
+     * propagated raw by callers — `mediaError` records class name only.
+     */
+    private fun Throwable.isStorageFull(): Boolean =
+        generateSequence(this) { it.cause }.take(8).any { cause ->
+            cause is android.database.sqlite.SQLiteFullException ||
+                (cause is android.system.ErrnoException && cause.errno == android.system.OsConstants.ENOSPC) ||
+                (cause is java.io.IOException &&
+                    cause.message?.contains("No space left on device", ignoreCase = true) == true)
+        }
 
     private companion object {
         const val TAG = "MediaRepository"

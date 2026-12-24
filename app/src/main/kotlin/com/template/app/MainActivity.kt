@@ -31,6 +31,8 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
+import com.template.app.corelab.CoreLabScreen
+import com.template.app.corelab.CoreLabViewModel
 import com.template.app.diagnostics.DiagnosticsScreen
 import com.template.app.diagnostics.DiagnosticsViewModel
 import com.template.app.notification.NotificationHost
@@ -59,8 +61,11 @@ import com.template.feature.media.MediaHomeRoute
 import com.template.feature.media.camera.CameraScreen
 import com.template.feature.media.detail.MediaDetailScreen
 import com.template.feature.media.home.MediaHomeScreen
+import com.template.feature.settings.OnboardingRoute
 import com.template.feature.settings.SettingsRoute
 import com.template.feature.settings.SettingsScreen
+import com.template.feature.settings.onboarding.OnboardingScreen
+import com.template.feature.settings.onboarding.OnboardingViewModel
 import com.template.app.theme.AppThemeDefinitions
 import com.template.uikit.component.NetworkStatusBanner
 import com.template.uikit.component.NetworkStatusKind
@@ -103,6 +108,17 @@ class MainActivity : ComponentActivity(), KoinComponent {
         const val EXTRA_START_AT_MEDIA = "com.template.app.START_AT_MEDIA"
 
         /**
+         * Generalized debug-only start target (string extra, see the
+         * `START_AT_*` values). Ignored in release builds.
+         */
+        const val EXTRA_START_AT = "com.template.app.START_AT"
+        const val START_AT_MEDIA = "media"
+        const val START_AT_SETTINGS = "settings"
+        const val START_AT_ONBOARDING = "onboarding"
+        const val START_AT_DIAGNOSTICS = "diagnostics"
+        const val START_AT_CORE_LAB = "core_lab"
+
+        /**
          * Bound for the synchronous first-frame preferences read in
          * [onCreate]: long enough for a warm DataStore read on slow
          * storage, short enough to stay well clear of ANR territory on a
@@ -128,11 +144,25 @@ class MainActivity : ComponentActivity(), KoinComponent {
         // (bounded): collecting with a defaults initialValue flashed the
         // SYSTEM theme + wrong bar-icon contrast on every cold start for
         // forced LIGHT/DARK users until DataStore's first emission landed.
-        val initialPreferences = runBlocking(Dispatchers.IO) {
-            withTimeoutOrNull(INITIAL_PREFS_TIMEOUT_MS) {
-                userPreferences.preferences.first()
+        val persistedPreferences = try {
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(INITIAL_PREFS_TIMEOUT_MS) {
+                    userPreferences.preferences.first()
+                }
             }
-        } ?: UserPreferences()
+        } catch (t: Exception) {
+            // Defensive last line of defense: a store exception must never
+            // abort onCreate before the first frame. Fall back to defaults and
+            // treat onboardingCompleted as unknown (never force onboarding).
+            null
+        }
+        val startRoute = resolveStartRoute(
+            debugBuild = BuildConfig.DEBUG,
+            debugTarget = intent?.getStringExtra(EXTRA_START_AT),
+            legacyMediaExtra = intent?.getBooleanExtra(EXTRA_START_AT_MEDIA, false) == true,
+            onboardingCompleted = persistedPreferences?.onboardingCompleted,
+        )
+        val initialPreferences = persistedPreferences ?: UserPreferences()
         setContent {
             // Persisted theme preference (Settings) drives the shell theme;
             // SYSTEM follows the platform setting exactly as before.
@@ -215,11 +245,7 @@ class MainActivity : ComponentActivity(), KoinComponent {
                         )
                     }
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                val startAtMedia = BuildConfig.DEBUG &&
-                    intent?.getBooleanExtra(EXTRA_START_AT_MEDIA, false) == true
-                val backStack = rememberNavBackStack(
-                    if (startAtMedia) MediaHomeRoute else SignInRoute,
-                )
+                val backStack = rememberNavBackStack(startRoute)
 
                 fun push(route: NavKey) {
                     if (backStack.lastOrNull() != route) {
@@ -228,9 +254,13 @@ class MainActivity : ComponentActivity(), KoinComponent {
                 }
 
                 fun popIfTop(matches: (NavKey?) -> Boolean) {
-                    if (matches(backStack.lastOrNull())) {
+                    if (backStack.size > 1 && matches(backStack.lastOrNull())) {
                         backStack.removeLastOrNull()
                     }
+                }
+
+                fun onScreenBack(matches: (NavKey?) -> Boolean) {
+                    popOrFinishRoot(backStack, matches) { this@MainActivity.finish() }
                 }
 
                 fun selectTab(index: Int) {
@@ -249,6 +279,17 @@ class MainActivity : ComponentActivity(), KoinComponent {
                     backStack.add(SignInRoute)
                 }
 
+                // First run continues to FieldSync sign-in; a replay from
+                // Settings returns to the screen that opened it.
+                fun finishOnboarding() {
+                    if (backStack.size > 1) {
+                        popIfTop { it is OnboardingRoute }
+                    } else {
+                        backStack.clear()
+                        backStack.add(SignInRoute)
+                    }
+                }
+
                 NavDisplay(
                     backStack = backStack,
                     entryDecorators = listOf(
@@ -259,8 +300,10 @@ class MainActivity : ComponentActivity(), KoinComponent {
                         .fillMaxSize()
                         .imePadding(),
                     onBack = {
-                        // Never pop the root entry: an empty Nav3 back stack
-                        // renders nothing instead of exiting the app.
+                        // Never pop the root entry here: NavDisplay throws
+                        // IllegalArgumentException on an empty back stack
+                        // (system Back at root finishes the Activity via the
+                        // framework because Nav3's handler is disabled at root).
                         if (backStack.size > 1) backStack.removeLastOrNull()
                     },
                     entryProvider = entryProvider {
@@ -293,23 +336,32 @@ class MainActivity : ComponentActivity(), KoinComponent {
                         entry<SettingsRoute> {
                             SettingsScreen(
                                 viewModel = koinViewModel(),
-                                onBack = {
-                                    popIfTop { it is SettingsRoute }
-                                },
+                                onBack = { onScreenBack { it is SettingsRoute } },
                                 onOpenDiagnostics = if (BuildConfig.DEBUG) {
                                     { push(DiagnosticsRoute) }
                                 } else {
                                     null
                                 },
+                                onReplayOnboarding = { push(OnboardingRoute) },
+                            )
+                        }
+                        entry<OnboardingRoute> {
+                            OnboardingScreen(
+                                viewModel = koinViewModel<OnboardingViewModel>(),
+                                onFinished = { finishOnboarding() },
                             )
                         }
                         if (BuildConfig.DEBUG) {
                             entry<DiagnosticsRoute> {
                                 DiagnosticsScreen(
                                     viewModel = koinViewModel<DiagnosticsViewModel>(),
-                                    onBack = {
-                                        popIfTop { it is DiagnosticsRoute }
-                                    },
+                                    onBack = { onScreenBack { it is DiagnosticsRoute } },
+                                )
+                            }
+                            entry<CoreLabRoute> {
+                                CoreLabScreen(
+                                    viewModel = koinViewModel<CoreLabViewModel>(),
+                                    onBack = { onScreenBack { it is CoreLabRoute } },
                                 )
                             }
                         }
@@ -319,9 +371,7 @@ class MainActivity : ComponentActivity(), KoinComponent {
                                     parameters = { parametersOf(route.surveyId) },
                                 ),
                                 isEdit = route.surveyId.isNotBlank(),
-                                onBack = {
-                                    popIfTop { it is NewSurveyRoute }
-                                },
+                                onBack = { onScreenBack { it is NewSurveyRoute } },
                                 onSaved = { popToSurveys() },
                                 onSelectTab = { index -> selectTab(index) },
                             )
@@ -331,9 +381,7 @@ class MainActivity : ComponentActivity(), KoinComponent {
                                 viewModel = koinViewModel(
                                     parameters = { parametersOf(route.surveyId) },
                                 ),
-                                onBack = {
-                                    popIfTop { it is SubmissionDetailRoute }
-                                },
+                                onBack = { onScreenBack { it is SubmissionDetailRoute } },
                                 onEdit = { id -> push(NewSurveyRoute(id)) },
                                 // Stitch wiring: detail search returns to the
                                 // Surveys root.
@@ -374,9 +422,7 @@ class MainActivity : ComponentActivity(), KoinComponent {
                                         }
                                     }
                                 },
-                                onBack = {
-                                    popIfTop { it is CameraRoute }
-                                },
+                                onBack = { onScreenBack { it is CameraRoute } },
                             )
                         }
                         entry<MediaDetailRoute> { route ->
@@ -384,9 +430,7 @@ class MainActivity : ComponentActivity(), KoinComponent {
                                 viewModel = koinViewModel(
                                     parameters = { parametersOf(route.mediaId) },
                                 ),
-                                onBack = {
-                                    popIfTop { it is MediaDetailRoute }
-                                },
+                                onBack = { onScreenBack { it is MediaDetailRoute } },
                             )
                         }
                     },

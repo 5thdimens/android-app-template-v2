@@ -217,6 +217,58 @@ class UserPreferencesDataSourceResilienceTest {
     }
 
     @Test
+    fun setThemeMode_commitThenThrowAndVerificationFailure_preservesEditFailure() = runTest {
+        val delegate = FakePreferencesDataStore()
+        val editBoom = IOException("primary edit failure")
+        val verifyBoom = IOException("secondary verify failure")
+        var reads = 0
+        val store = object : androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences> by delegate {
+            override val data = kotlinx.coroutines.flow.flow {
+                reads++
+                if (reads >= 2) throw verifyBoom
+                emit(delegate.current)
+            }
+
+            override suspend fun updateData(
+                transform: suspend (androidx.datastore.preferences.core.Preferences) -> androidx.datastore.preferences.core.Preferences,
+            ): androidx.datastore.preferences.core.Preferences {
+                throw editBoom
+            }
+        }
+
+        val result = UserPreferencesDataSource(store).setThemeMode(ThemeMode.DARK)
+
+        assertTrue(result is Result.Failure)
+        val cause = (result as Result.Failure).error.cause
+        assertTrue(cause is IOException)
+        assertEquals(editBoom.message, cause?.message)
+    }
+
+    @Test
+    fun setThemeMode_idempotentTimedOutWriteRacingConcurrentChange_fails() = runTest {
+        val delegate = FakePreferencesDataStore()
+        val dataSource = UserPreferencesDataSource(delegate)
+        assertTrue(dataSource.setThemeMode(ThemeMode.DARK) is Result.Success)
+        val racingStore = object : androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences> by delegate {
+            override suspend fun updateData(
+                transform: suspend (androidx.datastore.preferences.core.Preferences) -> androidx.datastore.preferences.core.Preferences,
+            ): androidx.datastore.preferences.core.Preferences {
+                delegate.updateData { prefs ->
+                    prefs.toMutablePreferences().apply {
+                        this[androidx.datastore.preferences.core.stringPreferencesKey("theme_mode")] =
+                            ThemeMode.LIGHT.name
+                    }
+                }
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+
+        val result = UserPreferencesDataSource(racingStore).setThemeMode(ThemeMode.DARK)
+
+        assertTrue("idempotent write must not vacuously verify against LIGHT: $result", result is Result.Failure)
+    }
+
+    @Test
     fun preferences_activeCollectorSeesWritesWithoutRecollection() = runTest {
         // The fake store must be HOT like a real DataStore: updateData
         // notifies the ACTIVE collector on the SAME collection (no failure,

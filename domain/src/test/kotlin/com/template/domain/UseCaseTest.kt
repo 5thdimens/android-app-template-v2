@@ -17,6 +17,7 @@ import com.template.domain.media.usecase.ObserveMediaLibraryUseCase
 import com.template.domain.permission.model.PermissionState
 import com.template.domain.permission.usecase.EnsureCameraPermissionUseCase
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -653,6 +654,121 @@ class UseCaseTest {
         assertThrows(IllegalArgumentException::class.java) {
             StoredFile(ref = "x", mimeType = "image/jpeg", sizeBytes = 1, heightPx = -3)
         }
+    }
+
+    @Test
+    fun `capture prune spurious cancellation exception does not discard registered photo`() = runTest {
+        val repo = FakeMediaRepositoryPort().apply {
+            pruneThrowable = CancellationException("port-internal timeout")
+        }
+        val useCase = CapturePhotoUseCase(
+            FakeCameraPort(),
+            repo,
+            FakeCameraPreferencesPort(),
+            FakeFileStorePort(),
+        )
+
+        val result = useCase(CameraConfig())
+
+        assertTrue("registered capture must survive spurious prune CE, was $result", result is Result.Success)
+        assertEquals(1, repo.items.size)
+    }
+
+    @Test
+    fun `import prune spurious cancellation exception does not discard imported photo`() = runTest {
+        val repo = FakeMediaRepositoryPort().apply {
+            pruneThrowable = CancellationException("port-internal timeout")
+        }
+        val useCase = ImportPickedImageUseCase(repo)
+
+        val result = useCase(openStream = { ByteArrayInputStream(byteArrayOf(1, 2, 3)) }, mimeType = "image/jpeg")
+
+        assertTrue("registered import must survive spurious prune CE, was $result", result is Result.Success)
+        assertEquals(1, repo.items.size)
+    }
+
+    @Test
+    fun `prune cancellation exception still propagates when caller job is really cancelled`() = runTest {
+        val baseRepo = FakeMediaRepositoryPort()
+        val cancellingRepo = object : com.template.domain.media.port.MediaRepositoryPort by baseRepo {
+            override suspend fun pruneLibrary(
+                maxBytes: Long,
+                maxCount: Int,
+                sacredId: String?,
+            ): com.template.core.foundation.result.AppResult<Unit> {
+                kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+                throw CancellationException("caller cancelled")
+            }
+        }
+        val captureUseCase = CapturePhotoUseCase(
+            FakeCameraPort(),
+            cancellingRepo,
+            FakeCameraPreferencesPort(),
+            FakeFileStorePort(),
+        )
+        val importUseCase = ImportPickedImageUseCase(cancellingRepo)
+
+        val captureJob = this.async {
+            captureUseCase(CameraConfig())
+        }
+        try {
+            captureJob.await()
+            org.junit.Assert.fail("capture must propagate real cancellation")
+        } catch (_: CancellationException) {
+            assertTrue(captureJob.isCancelled)
+        }
+
+        val importJob = this.async {
+            importUseCase({ ByteArrayInputStream(byteArrayOf(1)) }, "image/jpeg")
+        }
+        try {
+            importJob.await()
+            org.junit.Assert.fail("import must propagate real cancellation")
+        } catch (_: CancellationException) {
+            assertTrue(importJob.isCancelled)
+        }
+    }
+
+    @Test
+    fun `re-applying identical persisted camera config on apply failure does not bind twice`() = runTest {
+        val camera = FakeCameraPort().apply {
+            updateFailure = Result.Failure(
+                AppError.System(
+                    code = "ERR_CAMERA_BIND_FAILED",
+                    message = "bind failed",
+                    subsystem = AppError.Subsystem.CAMERA,
+                ),
+            )
+        }
+        val prefs = FakeCameraPreferencesPort()
+        val useCase = UpdateCameraConfigUseCase(camera, prefs)
+
+        val result = useCase(CameraConfig())
+
+        assertTrue(result is Result.Failure)
+        assertEquals("identical retry must not trigger a second rollback bind", 1, camera.updateCalls)
+    }
+
+    @Test
+    fun `changed camera config failing apply still rolls back prefs and live camera`() = runTest {
+        val camera = FakeCameraPort().apply {
+            updateFailure = Result.Failure(
+                AppError.System(
+                    code = "ERR_CAMERA_BIND_FAILED",
+                    message = "bind failed",
+                    subsystem = AppError.Subsystem.CAMERA,
+                ),
+            )
+        }
+        val prefs = FakeCameraPreferencesPort()
+        val useCase = UpdateCameraConfigUseCase(camera, prefs)
+        val changed = CameraConfig(lensFacing = com.template.domain.camera.model.LensFacing.FRONT)
+
+        val result = useCase(changed)
+
+        assertTrue(result is Result.Failure)
+        assertEquals("apply + rollback apply", 2, camera.updateCalls)
+        assertEquals(CameraConfig(), prefs.config.first())
     }
 }
 

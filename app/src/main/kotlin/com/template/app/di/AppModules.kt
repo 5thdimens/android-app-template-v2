@@ -23,6 +23,7 @@ import com.template.core.telemetry.InMemoryLogSink
 import com.template.core.telemetry.RotatingFileSink
 import com.template.core.telemetry.TelemetryLogger
 import com.template.app.BuildConfig
+import com.template.app.corelab.CoreLabViewModel
 import com.template.app.diagnostics.DiagnosticsViewModel
 import com.template.core.remote.RemoteConfig
 import com.template.core.remote.http.RetrofitFactory
@@ -87,6 +88,7 @@ import com.template.feature.fieldsync.guidelines.GuidelinesViewModel
 import com.template.feature.fieldsync.newsurvey.NewSurveyViewModel
 import com.template.feature.fieldsync.surveys.SurveysViewModel
 import com.template.feature.settings.SettingsViewModel
+import com.template.feature.settings.onboarding.OnboardingViewModel
 import com.template.feature.media.camera.CameraViewModel
 import com.template.feature.media.detail.MediaDetailViewModel
 import com.template.feature.media.home.MediaHomeViewModel
@@ -139,7 +141,9 @@ fun appModule(
     // ConnectivityManager/LocationManager behind domain ports; ViewModels
     // inject the ports/use cases, never a Context.
     single<NetworkPort> { AndroidNetworkPort(appContext, get(), get()) }
-    single<LocationPort> { AndroidLocationPort(appContext, get(), get(), get()) }
+    single<LocationPort> {
+        AndroidLocationPort(context = appContext, dispatchers = get(), logger = get())
+    }
 
     // Remote HTTP (:core:remote + :data/remote): one OkHttpClient/Retrofit
     // pair per process. Base URL comes from BuildConfig (env/Gradle property
@@ -331,7 +335,8 @@ fun appModule(
     viewModel { (mediaId: String) -> MediaDetailViewModel(mediaId, get(), get(), get()) }
 
     // Feature ViewModels (:feature:settings)
-    viewModel { SettingsViewModel(get(), get(), get(), get()) }
+    viewModel { SettingsViewModel(get(), get(), get()) }
+    viewModel { OnboardingViewModel(setOnboardingCompleted = get(), notifier = get()) }
 
     // Debug-only diagnostics screen (registered as a route only in debug builds)
     viewModel {
@@ -341,6 +346,19 @@ fun appModule(
             remoteFiles = get(),
             fileStore = get(),
             memorySink = get(),
+            clipboard = get(),
+            notifier = get(),
+        )
+    }
+
+    // Debug-only Core Lab probe screen (registered as a route only in debug builds)
+    viewModel {
+        CoreLabViewModel(
+            observeNetwork = get(),
+            getCurrentLocation = get(),
+            observeLocationUpdates = get(),
+            checkPermission = get(),
+            recordPermissionOutcome = get(),
             clipboard = get(),
             notifier = get(),
         )

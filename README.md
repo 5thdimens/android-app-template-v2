@@ -195,8 +195,9 @@ generated token locally, and only then returns it — so the replay and
 every later request apply the stored token. Replace the `auth/refresh`
 path/DTOs with the real backend contract; a sign-in flow writes the
 initial tokens through the same store. A 401 triggers one single-flight
-refresh and one replay (one-shot streaming uploads surface
-the 401 instead — retry them with a fresh stream); optional debug logging
+refresh and one replay (one-shot streaming uploads are never replayed —
+their 401 still refreshes the stored token, so retrying with a fresh stream
+succeeds); optional debug logging
 prints one redacted line per call (method/path/status/time only — never
 headers or bodies). All failures map to `AppError.Network`
 (`httpStatus`, path-only `endpoint`, `isRetryable` for 408/429/5xx and
@@ -259,9 +260,24 @@ would otherwise render a previous test's snackbar over Capture).
 `LocationE2ETest` needs a fresh install (location not yet granted) and an
 emulator GPS feed, for example a host loop running
 `adb emu geo fix -122.6784 45.5152` while the test runs.
+`CoreLabE2ETest` follows the same GPS feed and needs location not yet granted
+(`pm clear`, or revoke both `ACCESS_FINE_LOCATION` and `ACCESS_COARSE_LOCATION`)
+so the permission request path runs. Core Lab now requests FINE+COARSE together
+like Android 12+ requires. `OnboardingE2ETest` sets its own
+onboarding flag per test. On a fresh install the app opens onboarding before
+FieldSync sign-in.
 `CameraJourneyE2ETest` also needs a fresh install to exercise the real
 system camera-permission dialog, and expects the rear-only emulator camera
 for the unavailable-lens recovery check.
+`CameraPermissionDenyE2ETest` likewise needs camera not yet granted (fresh
+install / `pm clear`). Camera grants last for the instrumentation process,
+so a camera suite that ran earlier in the same process leaves this class
+skipped (`assumeFalse`); run it in its own `pm clear`ed invocation when
+validating the denial path. `CameraPermissionBackE2ETest` has the same
+fresh-install precondition (own `pm clear`ed invocation) and verifies that
+pressing Back on the system camera dialog stays askable and can still grant.
+`RootToolbarBackE2ETest` starts at `START_AT_CORE_LAB` and checks that toolbar
+Back at root finishes the activity instead of crashing `NavDisplay`.
 `DiagnosticsE2ETest#remoteUploadAndDownload_roundTripThroughProductionPorts`
 is skipped for the default placeholder backend; to exercise it, build with
 `-PapiBaseUrl=https://localhost:8443/api/`, run a local HTTPS mock with a

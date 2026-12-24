@@ -109,6 +109,11 @@ private fun DialogVariant.heroColor(): Color = when (this) {
  * spans the row when there is no dismiss label).
  * [extraActions] are additional configurable buttons (each with its own
  * callback), rendered as text buttons above the primary row.
+ * [onDismiss] handles back-press / scrim tap (and is the default for the
+ * explicit dismiss button when [onDismissButtonClick] is null); pass
+ * [onDismissButtonClick] when Back/scrim dismissal must stay distinct from
+ * tapping the dismiss button (e.g. suspending dialog queues whose Back
+ * resolves null without firing button callbacks).
  * Render conditionally (`if (show) ConfirmDialog(...)`) as with the
  * Material original so exit animations run on dismissal.
  */
@@ -133,6 +138,9 @@ fun ConfirmDialog(
     // (in-flight work); the explicit buttons keep working either way.
     dismissOnBackPress: Boolean = true,
     dismissOnClickOutside: Boolean = true,
+    // Optional explicit dismiss-button handler; Back/scrim always call
+    // [onDismiss]. Defaults to [onDismiss] when omitted.
+    onDismissButtonClick: (() -> Unit)? = null,
 ) {
     // Stitch Alert Dialogs specimen: centred surface card (24dp radius,
     // line-2 hairline, shadow) with a 128dp hero band for glyph variants
@@ -241,7 +249,7 @@ fun ConfirmDialog(
                     if (dismissLabel != null) {
                         Button(
                             text = dismissLabel,
-                            onClick = onDismiss,
+                            onClick = onDismissButtonClick ?: onDismiss,
                             variant = ButtonVariant.SURFACE,
                             enabled = dismissEnabled,
                             modifier = Modifier.weight(1f),

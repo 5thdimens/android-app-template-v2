@@ -104,7 +104,11 @@ class UpdateCameraConfigUseCase(
         }
         if (applied is Result.Success) return applied
 
-        rollbackTo(previous)
+        // Pure re-apply of the ALREADY persisted config (e.g. Retry after a
+        // bind failure): persisted prefs were never diverged from [previous],
+        // and re-applying the same config would only fire a second full bind.
+        // One tap = at most one bind attempt; the caller sees [applied].
+        if (previous != config) rollbackTo(previous)
         return applied
     }
 

@@ -13,6 +13,7 @@ import com.template.core.foundation.dispatch.DispatcherProvider
 import com.template.domain.permission.model.AppPermission
 import com.template.domain.permission.model.PermissionState
 import com.template.domain.permission.port.PermissionPort
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -44,7 +45,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * private preferences (`MODE_PRIVATE`, internal storage only); a GRANT
  * clears the flag, so a later revoke in Settings maps back to
  * [PermissionState.NotDetermined] (askable again) instead of permanent
- * denial. [close] unregisters the lifecycle callbacks (test instances).
+ * denial. A `granted=false` result with neither rationale nor a prior
+ * recorded ask is treated as a cancelled/interrupted first prompt and does
+ * NOT set "requested" (Back on the system dialog must not fabricate a
+ * permanent denial). [close] unregisters the lifecycle callbacks (test instances).
  */
 class AndroidPermissionPort(
     context: Context,
@@ -152,10 +156,44 @@ class AndroidPermissionPort(
     override suspend fun recordRequestOutcome(permission: AppPermission, granted: Boolean) {
         refreshMutex.withLock {
             checkOpen()
+            // Resolve the fresh rationale verdict on Main BEFORE committing
+            // the flag. On Android 11+/12+ a real non-permanent denial sets
+            // shouldShowRequestPermissionRationale = true BEFORE delivering
+            // the result, whereas pressing Back / interruption dismisses the
+            // dialog with granted=false and rationale STILL false on a first
+            // ask. Persisting requested=true for that cancel would fabricate
+            // (rationale=false, requested=true) -> Denied(canAskAgain=false),
+            // stranding an askable user on the permanent-denial Settings UI
+            // across process restarts. Only a confirmed denial (rationale
+            // true now) or an already-recorded prior ask sets the flag.
+            // Known trade-off: an API 26-28 first-ask "Don't ask again"
+            // checkbox (rationale=false, no prior ask) degrades to askable
+            // NotDetermined instead of permanent (fail open to re-ask, never
+            // to a false permanent denial).
+            val rationaleNow: Boolean? = withContext(dispatchers.main) {
+                checkOpen()
+                val activity = resumedActivity
+                if (activity != null) {
+                    val observed = try {
+                        ActivityCompat.shouldShowRequestPermissionRationale(activity, permission.androidName)
+                    } catch (t: Exception) {
+                        if (t is CancellationException) throw t
+                        null
+                    }
+                    if (observed != null) {
+                        synchronized(rationaleLock) { lastKnownRationale[permission] = observed }
+                    }
+                    observed ?: synchronized(rationaleLock) { lastKnownRationale[permission] }
+                } else {
+                    synchronized(rationaleLock) { lastKnownRationale[permission] }
+                }
+            }
+            checkOpen()
             // Record BEFORE re-checking, inside the same lock: a concurrent
             // resume check can only run before or after the whole recording,
             // never observe the half-recorded state.
             val recorded = withContext(dispatchers.io) {
+                val key = requestedKey(permission)
                 // commit=true (already on IO): the flag must survive process
                 // death immediately — an async apply() flush lost to a kill
                 // would misread a permanent denial as NotDetermined.
@@ -164,9 +202,13 @@ class AndroidPermissionPort(
                         // Grant clears "requested": if the user later revokes
                         // in Settings, rationale=false + requested=false maps
                         // to NotDetermined (ask again) instead of permanent.
-                        remove(requestedKey(permission))
+                        remove(key)
+                    } else if (prefs.getBoolean(key, false) || rationaleNow == true) {
+                        putBoolean(key, true)
                     } else {
-                        putBoolean(requestedKey(permission), true)
+                        // First-ask cancel / interrupt (or interrupted request
+                        // delivering int[0]): leave never-requested.
+                        remove(key)
                     }
                 }
             }
@@ -312,7 +354,7 @@ class AndroidPermissionPort(
      * asynchronous seed check; no callback runs under publicationLock.
      */
     private fun publishState(permission: AppPermission, state: PermissionState) {
-        val flow = flowFor(permission)
+        val flow = flowFor(permission, seedIfCreated = false)
         synchronized(publicationLock) {
             checkOpen()
             flow.value = state
@@ -328,11 +370,18 @@ class AndroidPermissionPort(
         // a fabricated `false`).
         val activity = resumedActivity
         if (activity != null) {
-            val observed = ActivityCompat.shouldShowRequestPermissionRationale(
-                activity,
-                permission.androidName,
-            )
-            synchronized(rationaleLock) { lastKnownRationale[permission] = observed }
+            val observed = try {
+                ActivityCompat.shouldShowRequestPermissionRationale(
+                    activity,
+                    permission.androidName,
+                )
+            } catch (t: Exception) {
+                if (t is CancellationException) throw t
+                null
+            }
+            if (observed != null) {
+                synchronized(rationaleLock) { lastKnownRationale[permission] = observed }
+            }
         }
         val rationale = synchronized(rationaleLock) { lastKnownRationale[permission] }
 
@@ -371,7 +420,10 @@ class AndroidPermissionPort(
     // ViewModel at startup and on every resume — immediately replaces the
     // seed with the authoritative main-thread query result. The feature
     // gates its UI on a resolved flag so the seed never flashes purpose UI.
-    private fun flowFor(permission: AppPermission): MutableStateFlow<PermissionState> {
+    private fun flowFor(
+        permission: AppPermission,
+        seedIfCreated: Boolean = true,
+    ): MutableStateFlow<PermissionState> {
         val created: Boolean
         val flow = synchronized(statesLock) {
             val existing = states[permission]
@@ -384,7 +436,7 @@ class AndroidPermissionPort(
                     .also { states[permission] = it }
             }
         }
-        if (created && !closed.get()) {
+        if (created && seedIfCreated && !closed.get()) {
             // Seed asynchronously with the authoritative state so an
             // observe() collector that never calls check() first does not
             // sit on the NotDetermined seed forever. Route through check()

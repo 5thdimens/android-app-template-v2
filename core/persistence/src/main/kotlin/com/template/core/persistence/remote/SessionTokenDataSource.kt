@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 
 // Self-healing like the other prefs stores: a corrupted file is replaced
 // with empty preferences (signed-out) and the store keeps working.
@@ -81,22 +82,67 @@ class SessionTokenDataSource(
         return cachedRefreshToken?.takeIf { it.isNotBlank() }
     }
 
-    override suspend fun saveTokens(accessToken: String, refreshToken: String?): Boolean {
-        if (accessToken.isBlank()) return false
+    override suspend fun saveTokens(accessToken: String, refreshToken: String?): Boolean =
+        writeTokens(accessToken, refreshToken, expectedRefreshToken = null, clear = false)
+
+    override suspend fun clearTokens() {
+        writeTokens(accessToken = null, refreshToken = null, expectedRefreshToken = null, clear = true)
+    }
+
+    override suspend fun clearTokensIfRefreshToken(expected: String): Boolean {
+        if (expected.isBlank()) return false
+        return writeTokens(null, null, expectedRefreshToken = expected, clear = true)
+    }
+
+    override suspend fun saveTokensIfRefreshToken(
+        expected: String,
+        accessToken: String,
+        refreshToken: String?,
+    ): Boolean {
+        if (expected.isBlank()) return false
+        return writeTokens(accessToken, refreshToken, expectedRefreshToken = expected, clear = false)
+    }
+
+    /**
+     * Serialized write under [loadMutex]. When [expectedRefreshToken] is
+     * non-null, the edit is applied ONLY if the refresh token persisted at
+     * edit time still equals it (compare-and-set inside DataStore's atomic
+     * transform, so a concurrent sign-in/logout can never be overwritten by
+     * a late refresh response). Cache fields are seeded from the snapshot
+     * the edit actually returned, using type-safe lookups, and only after a
+     * successful non-null edit result.
+     */
+    private suspend fun writeTokens(
+        accessToken: String?,
+        refreshToken: String?,
+        expectedRefreshToken: String?,
+        clear: Boolean,
+    ): Boolean {
+        if (!clear && accessToken.isNullOrBlank()) return false
         // A blank refresh token must never overwrite a stored valid one
         // (reads already treat blank as absent, so persisting "" would
         // silently destroy the session's only refresh credential).
         // Blank == "no rotation supplied": keep the stored refresh token.
         val rotatedRefreshToken = refreshToken?.takeIf { it.isNotBlank() }
-        // Serialized with loads/clears under loadMutex: a load in flight
-        // with a pre-write snapshot must never overwrite a fresher save.
+        val applied = AtomicBoolean(false)
         return loadMutex.withLock {
             val writtenPrefs = try {
                 withTimeoutOrNull(WRITE_TIMEOUT_MS) {
                     dataStore.edit { prefs ->
-                        prefs[ACCESS_TOKEN_KEY] = accessToken
-                        if (rotatedRefreshToken != null) {
-                            prefs[REFRESH_TOKEN_KEY] = rotatedRefreshToken
+                        val currentRefresh = prefs.asMap()[REFRESH_TOKEN_KEY] as? String
+                        val matches = expectedRefreshToken == null || currentRefresh == expectedRefreshToken
+                        // DataStore may re-run the transform on retry/conflict.
+                        applied.set(matches)
+                        if (matches) {
+                            if (clear) {
+                                prefs.remove(ACCESS_TOKEN_KEY)
+                                prefs.remove(REFRESH_TOKEN_KEY)
+                            } else {
+                                prefs[ACCESS_TOKEN_KEY] = checkNotNull(accessToken)
+                                if (rotatedRefreshToken != null) {
+                                    prefs[REFRESH_TOKEN_KEY] = rotatedRefreshToken
+                                }
+                            }
                         }
                     }
                 }
@@ -104,8 +150,13 @@ class SessionTokenDataSource(
                 // Cancellation does not prove that the actor did not commit.
                 invalidateCacheAfterUncertainWrite()
                 throw t
+            } catch (t: Error) {
+                // DataStore rethrows actor Errors to the edit caller; the write
+                // may or may not have committed, so never keep a warm cache.
+                invalidateCacheAfterUncertainWrite()
+                throw t
             } catch (t: Exception) {
-                logger?.warn(TAG, "Saving session tokens failed (${t.typeDisplayName()})")
+                logger?.warn(TAG, "Writing session tokens failed (${t.typeDisplayName()})")
                 null
             }
             if (writtenPrefs == null) {
@@ -119,43 +170,15 @@ class SessionTokenDataSource(
             // Seed the cache from the state the edit actually persisted:
             // a null refresh means "keep the stored refresh", which on a
             // fresh instance (cache not yet loaded) lives only on disk.
-            cachedAccessToken = writtenPrefs[ACCESS_TOKEN_KEY] ?: accessToken
-            cachedRefreshToken = writtenPrefs[REFRESH_TOKEN_KEY]
+            // Safe casts via asMap never throw on a wrong-typed entry.
+            val values = writtenPrefs.asMap()
+            val newAccess = values[ACCESS_TOKEN_KEY] as? String
+            val newRefresh = values[REFRESH_TOKEN_KEY] as? String
+            cachedAccessToken = newAccess
+            cachedRefreshToken = newRefresh
             hasUncertainWrite = false
             loaded = true
-            true
-        }
-    }
-
-    override suspend fun clearTokens() {
-        loadMutex.withLock {
-            val cleared = try {
-                withTimeoutOrNull(WRITE_TIMEOUT_MS) {
-                    dataStore.edit { prefs ->
-                        prefs.remove(ACCESS_TOKEN_KEY)
-                        prefs.remove(REFRESH_TOKEN_KEY)
-                    }
-                } != null
-            } catch (t: CancellationException) {
-                // The clear may already have committed before cancellation.
-                invalidateCacheAfterUncertainWrite()
-                throw t
-            } catch (t: Exception) {
-                logger?.warn(TAG, "Clearing session tokens failed (${t.typeDisplayName()})")
-                false
-            }
-            if (cleared) {
-                cachedAccessToken = null
-                cachedRefreshToken = null
-                hasUncertainWrite = false
-                loaded = true
-            } else {
-                // Disk may still hold the tokens (the edit failed or is
-                // committing late): do NOT present a signed-out cache the
-                // next process would contradict. Keep reloading until a
-                // later successful serialized write is authoritative.
-                invalidateCacheAfterUncertainWrite()
-            }
+            applied.get()
         }
     }
 
@@ -172,8 +195,15 @@ class SessionTokenDataSource(
                 null
             }
             if (prefs != null) {
-                cachedAccessToken = prefs.get(ACCESS_TOKEN_KEY)
-                cachedRefreshToken = prefs.get(REFRESH_TOKEN_KEY)
+                // Type-safe lookup via asMap: a wrong-typed entry under a
+                // known key name must degrade to null, never throw CCE
+                // (SessionTokenStore contract: reads never throw on storage
+                // failures / bad shapes, cancellation still propagates).
+                val values = prefs.asMap()
+                val readAccess = values[ACCESS_TOKEN_KEY] as? String
+                val readRefresh = values[REFRESH_TOKEN_KEY] as? String
+                cachedAccessToken = readAccess
+                cachedRefreshToken = readRefresh
                 // This snapshot is usable for the current read, but while an
                 // earlier write is uncertain it is not a stable cache: that
                 // write may commit immediately after this read. Stay unloaded
@@ -193,10 +223,10 @@ class SessionTokenDataSource(
     }
 
     private fun invalidateCacheAfterUncertainWrite() {
-        cachedAccessToken = null
-        cachedRefreshToken = null
         hasUncertainWrite = true
         loaded = false
+        cachedAccessToken = null
+        cachedRefreshToken = null
     }
 
     private companion object {

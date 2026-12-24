@@ -118,10 +118,17 @@ class UserPreferencesDataSource(
             }
         }
     }.map { prefs ->
+        // Type-safe lookup via asMap + safe cast: Preferences.Key equality is
+        // by NAME only and get(key) does an unchecked cast, so a wrong-typed
+        // value under a known key name (parseable proto, so the corruption
+        // handler never fires) would throw ClassCastException OUTSIDE the
+        // guarded read flow above and crash collectors (incl. MainActivity's
+        // cold-start read). Safe casts degrade just that key to its default.
+        val values = prefs.asMap()
         UserPreferences(
-            themeMode = prefs[THEME_MODE_KEY].toThemeMode(),
-            onboardingCompleted = prefs[ONBOARDING_KEY] ?: false,
-            themeId = prefs[THEME_ID_KEY].toThemeId(),
+            themeMode = (values[THEME_MODE_KEY] as? String).toThemeMode(),
+            onboardingCompleted = (values[ONBOARDING_KEY] as? Boolean) ?: false,
+            themeId = (values[THEME_ID_KEY] as? String).toThemeId(),
         )
     }
 
@@ -136,7 +143,7 @@ class UserPreferencesDataSource(
                 )
             },
         ) {
-            editBounded { prefs -> prefs[THEME_MODE_KEY] = mode.name }
+            editBounded(setOf(THEME_MODE_KEY)) { prefs -> prefs[THEME_MODE_KEY] = mode.name }
         }
 
     override suspend fun setThemeId(themeId: ThemeId): AppResult<Unit> =
@@ -150,7 +157,7 @@ class UserPreferencesDataSource(
                 )
             },
         ) {
-            editBounded { prefs -> prefs[THEME_ID_KEY] = themeId.name }
+            editBounded(setOf(THEME_ID_KEY)) { prefs -> prefs[THEME_ID_KEY] = themeId.name }
         }
 
     override suspend fun setOnboardingCompleted(completed: Boolean): AppResult<Unit> =
@@ -164,7 +171,7 @@ class UserPreferencesDataSource(
                 )
             },
         ) {
-            editBounded { prefs -> prefs[ONBOARDING_KEY] = completed }
+            editBounded(setOf(ONBOARDING_KEY)) { prefs -> prefs[ONBOARDING_KEY] = completed }
         }
 
     /**
@@ -177,7 +184,10 @@ class UserPreferencesDataSource(
      * would be rethrown by runCatchingAppErrorAsync). Caller cancellation
      * still propagates: withTimeoutOrNull only converts its OWN timeout.
      */
-    private suspend fun editBounded(transform: suspend (MutablePreferences) -> Unit) {
+    private suspend fun editBounded(
+        targetKeys: Set<Preferences.Key<*>>,
+        transform: suspend (MutablePreferences) -> Unit,
+    ) {
         val before = withTimeoutOrNull(WRITE_TIMEOUT_MS) { dataStore.data.first() }
             ?: throw PrefsWriteTimeoutException(WRITE_TIMEOUT_MS)
         val expected = before.toMutablePreferences().apply { transform(this) }.toPreferences()
@@ -201,19 +211,25 @@ class UserPreferencesDataSource(
         // makes the UI contradict itself (error shown, value applied).
         // Verify key-wise — only the keys this transform touched — briefly.
         val expectedMap = expected.asMap()
-        val beforeMap = before.asMap()
-        val touchedKeys = (expectedMap.keys + beforeMap.keys)
-            .filter { expectedMap[it] != beforeMap[it] }
-        val landed = withTimeoutOrNull(VERIFY_TIMEOUT_MS) {
-            dataStore.data.first { prefs ->
-                val current = prefs.asMap()
-                touchedKeys.all { current[it] == expectedMap[it] }
+        var verifyFailure: Throwable? = null
+        val landed = try {
+            withTimeoutOrNull(VERIFY_TIMEOUT_MS) {
+                dataStore.data.first { prefs ->
+                    val current = prefs.asMap()
+                    targetKeys.all { current[it] == expectedMap[it] }
+                }
             }
+        } catch (t: CancellationException) {
+            throw t
+        } catch (t: Exception) {
+            verifyFailure = t
+            null
         }
         if (landed == null) {
             // Unconfirmed: surface the original edit failure when there is
-            // one (typed mapping upstream), else the timeout.
+            // one (typed mapping upstream), else the verification failure or timeout.
             editFailure?.let { throw it }
+            verifyFailure?.let { throw it }
             throw PrefsWriteTimeoutException(WRITE_TIMEOUT_MS)
         }
     }

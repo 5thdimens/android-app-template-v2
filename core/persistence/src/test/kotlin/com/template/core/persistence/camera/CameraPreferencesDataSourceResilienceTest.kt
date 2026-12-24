@@ -232,6 +232,30 @@ class CameraPreferencesDataSourceResilienceTest {
     }
 
     @Test
+    fun updateConfig_idempotentTimedOutWriteRacingConcurrentChange_fails() = runTest {
+        val delegate = FakePreferencesDataStore()
+        val target = CameraConfig(LensFacing.FRONT, FlashMode.ON)
+        assertTrue(CameraPreferencesDataSource(delegate).updateConfig(target) is Result.Success)
+        val racingStore = object : DataStore<Preferences> by delegate {
+            override suspend fun updateData(
+                transform: suspend (Preferences) -> Preferences,
+            ): Preferences {
+                delegate.updateData { prefs ->
+                    prefs.toMutablePreferences().apply {
+                        this[androidx.datastore.preferences.core.stringPreferencesKey("lens_facing")] =
+                            LensFacing.BACK.name
+                    }
+                }
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+
+        val result = CameraPreferencesDataSource(racingStore).updateConfig(target)
+
+        assertTrue("idempotent write must not vacuously verify against BACK: $result", result is Result.Failure)
+    }
+
+    @Test
     fun config_activeCollectorSeesWritesWithoutRecollection() = runTest {
         // The fake store must be HOT like a real DataStore: updateData
         // notifies the ACTIVE collector on the SAME collection (no failure,

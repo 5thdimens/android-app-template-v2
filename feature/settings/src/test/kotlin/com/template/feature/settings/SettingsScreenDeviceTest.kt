@@ -18,14 +18,13 @@ import com.template.domain.settings.model.ThemeMode
 import com.template.domain.settings.model.UserPreferences
 import com.template.domain.settings.port.UserPreferencesPort
 import com.template.domain.settings.usecase.ObserveUserPreferencesUseCase
-import com.template.domain.settings.usecase.SetOnboardingCompletedUseCase
 import com.template.domain.settings.usecase.SetThemeIdUseCase
 import com.template.domain.settings.usecase.SetThemeModeUseCase
 import com.template.uikit.theme.Theme
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -80,7 +79,6 @@ class SettingsScreenDeviceTest {
         viewModel = SettingsViewModel(
             observeUserPreferences = ObserveUserPreferencesUseCase(port),
             setThemeMode = SetThemeModeUseCase(port),
-            setOnboardingCompleted = SetOnboardingCompletedUseCase(port),
             setThemeId = SetThemeIdUseCase(port),
         )
     }
@@ -88,7 +86,7 @@ class SettingsScreenDeviceTest {
     private fun setContent() {
         composeRule.setContent {
             Theme {
-                SettingsScreen(viewModel = viewModel, onBack = {})
+                SettingsScreen(viewModel = viewModel, onBack = {}, onReplayOnboarding = {})
             }
         }
         composeRule.onNodeWithTag("theme_mode_segmented").assertIsDisplayed()
@@ -123,8 +121,17 @@ class SettingsScreenDeviceTest {
     }
 
     @Test
-    fun replayOnboarding_flipsPersistedFlagAndStatusCopy() {
-        setContent()
+    fun replayOnboarding_navigatesWithoutTouchingPersistedFlag() {
+        var replays = 0
+        composeRule.setContent {
+            Theme {
+                SettingsScreen(
+                    viewModel = viewModel,
+                    onBack = {},
+                    onReplayOnboarding = { replays++ },
+                )
+            }
+        }
         composeRule.onNodeWithText(string(R.string.settings_onboarding_completed))
             .assertIsDisplayed()
 
@@ -132,18 +139,14 @@ class SettingsScreenDeviceTest {
             .performScrollTo()
             .performClick()
 
-        awaitCondition("onboardingCompleted=false in port") {
-            !port.flow.value.onboardingCompleted
-        }
-        awaitCondition("onboardingCompleted=false in VM state") {
-            !viewModel.state.value.onboardingCompleted
-        }
-        composeRule.onNodeWithText(string(R.string.settings_onboarding_pending))
+        composeRule.waitUntil(timeoutMillis = 10_000) { replays == 1 }
+        // Replay is navigation only: the flag keeps its value, so leaving the
+        // flow without finishing does not re-trigger first-run, and the
+        // status copy is unchanged.
+        assertTrue(port.flow.value.onboardingCompleted)
+        assertTrue(viewModel.state.value.onboardingCompleted)
+        composeRule.onNodeWithText(string(R.string.settings_onboarding_completed))
             .assertIsDisplayed()
-        // The successful write round-trips (VM state matches the persisted
-        // flag) and raises no one-shot save-error signal.
-        assertEquals(port.flow.value.onboardingCompleted, viewModel.state.value.onboardingCompleted)
-        assertFalse(viewModel.state.value.saveErrorPending)
     }
 
     @Test
@@ -155,6 +158,7 @@ class SettingsScreenDeviceTest {
                 SettingsScreen(
                     viewModel = viewModel,
                     onBack = {},
+                    onReplayOnboarding = {},
                     onOpenDiagnostics = if (show.value) {
                         { opened++ }
                     } else {

@@ -8,7 +8,6 @@ import com.template.domain.settings.model.ThemeId
 import com.template.domain.settings.model.ThemeMode
 import com.template.domain.settings.model.UserPreferences
 import com.template.domain.settings.usecase.ObserveUserPreferencesUseCase
-import com.template.domain.settings.usecase.SetOnboardingCompletedUseCase
 import com.template.domain.settings.usecase.SetThemeIdUseCase
 import com.template.domain.settings.usecase.SetThemeModeUseCase
 import kotlinx.coroutines.CancellationException
@@ -44,7 +43,6 @@ data class SettingsUiState(
 class SettingsViewModel(
     observeUserPreferences: ObserveUserPreferencesUseCase,
     private val setThemeMode: SetThemeModeUseCase,
-    private val setOnboardingCompleted: SetOnboardingCompletedUseCase,
     private val setThemeId: SetThemeIdUseCase,
 ) : ViewModel() {
 
@@ -117,13 +115,6 @@ class SettingsViewModel(
     fun onThemeIdChange(themeId: ThemeId) {
         viewModelScope.launch {
             runWrite { setThemeId(themeId) }
-        }
-    }
-
-    /** Resets the onboarding flag so the first-run flow can be replayed. */
-    fun onRestartOnboarding() {
-        viewModelScope.launch {
-            runWrite { setOnboardingCompleted(false) }
         }
     }
 

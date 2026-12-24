@@ -10,6 +10,8 @@ import com.template.domain.media.model.MediaItem
 import com.template.domain.media.model.isWellFormedImageMime
 import com.template.domain.media.port.MediaRepositoryPort
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import java.io.InputStream
 
 /**
@@ -73,7 +75,11 @@ class ImportPickedImageUseCase(
                     logger.warn(TAG, "Prune after import failed: ${pruned.error.code}")
                 }
             } catch (t: CancellationException) {
-                throw t
+                // Real caller cancellation wins; a spurious port CE while
+                // our job is still ACTIVE must not discard an import that
+                // already committed (KDoc: a failed prune never fails it).
+                if (!currentCoroutineContext().isActive) throw t
+                logger.warn(TAG, "Prune after import cancelled unexpectedly: ${t.typeDisplayName()}")
             } catch (t: Exception) {
                 logger.warn(TAG, "Prune after import threw: ${t.typeDisplayName()}")
             }

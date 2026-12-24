@@ -54,7 +54,7 @@ class InMemoryLogSink(
     // alone let 300 huge entries pin unbounded heap, so eviction also
     // enforces a total-size budget (scrub caps each message, but direct
     // emit() callers bypass the logger).
-    private var totalChars = 0
+    private var totalChars = 0L
 
     override fun emit(entry: LogEntry) {
         synchronized(lock) {
@@ -73,11 +73,11 @@ class InMemoryLogSink(
 
     fun clear() = synchronized(lock) {
         entries.clear()
-        totalChars = 0
+        totalChars = 0L
     }
 
-    private fun LogEntry.retainedChars(): Int =
-        tag.length + message.length + (throwableType?.length ?: 0) + 32
+    private fun LogEntry.retainedChars(): Long =
+        tag.length.toLong() + message.length.toLong() + (throwableType?.length ?: 0).toLong() + 32L
 
     companion object {
         const val DEFAULT_CAPACITY = 300
@@ -100,17 +100,17 @@ class BreadcrumbBuffer(
     private val events = ArrayDeque<Pair<Long, String>>()
 
     // Same total-size budget rationale as InMemoryLogSink.
-    private var totalChars = 0
+    private var totalChars = 0L
 
     fun add(epochMillis: Long, event: String) {
         val scrubbed = PiiScrubber.scrub(event)
         synchronized(lock) {
             events.addLast(epochMillis to scrubbed)
-            totalChars += scrubbed.length + TIMESTAMP_CHARS
+            totalChars += scrubbed.length.toLong() + TIMESTAMP_CHARS
             while (events.isNotEmpty() &&
                 (events.size > capacity || totalChars > maxChars)
             ) {
-                totalChars -= events.removeFirst().second.length + TIMESTAMP_CHARS
+                totalChars -= events.removeFirst().second.length.toLong() + TIMESTAMP_CHARS
             }
         }
     }
@@ -119,13 +119,13 @@ class BreadcrumbBuffer(
 
     fun clear() = synchronized(lock) {
         events.clear()
-        totalChars = 0
+        totalChars = 0L
     }
 
     companion object {
         const val DEFAULT_CAPACITY = 100
         const val DEFAULT_MAX_CHARS = 64 * 1024
-        private const val TIMESTAMP_CHARS = 20
+        private const val TIMESTAMP_CHARS = 20L
     }
 }
 

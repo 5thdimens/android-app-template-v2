@@ -207,7 +207,7 @@ class RemoteHttpDeviceTest {
     }
 
     @Test
-    fun authenticator_refusesOneShotBodies() {
+    fun authenticator_doesNotReplayOneShotBodies_butRefreshesToken() {
         val tokens = FakeTokenPort(token = "old", refreshedToken = "new")
         val request = Request.Builder()
             .url(server.url("/files"))
@@ -219,6 +219,7 @@ class RemoteHttpDeviceTest {
                 ),
             )
             .header("Authorization", "Bearer old")
+            .tag(BearerStamp::class.java, BearerStamp)
             .build()
         val response = okhttp3.Response.Builder()
             .request(request)
@@ -234,7 +235,8 @@ class RemoteHttpDeviceTest {
         ).authenticate(null, response)
 
         assertNull(replay)
-        assertEquals(0, tokens.refreshCalls.get())
+        assertEquals(1, tokens.refreshCalls.get())
+        assertEquals("new", tokens.token)
     }
 
     @Test

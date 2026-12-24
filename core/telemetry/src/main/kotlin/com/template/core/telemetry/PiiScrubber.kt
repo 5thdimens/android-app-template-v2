@@ -34,7 +34,7 @@ object PiiScrubber {
 
     // Standalone `Bearer <token>` values (e.g. a log line that printed only
     // the header value), including quoted forms (`Bearer "opaque-token"`).
-    private val BEARER = Regex("""(?i)\b(bearer)\s+["']?[A-Za-z0-9._~+/\-]+""")
+    private val BEARER = Regex("""(?i)\b(bearer)\s+["']?[A-Za-z0-9._~+/\-=]+""")
 
     // key=value / key: value credential pairs, including compound keys
     // (access_token=…, refresh-token: …), JSON shapes ("password":"…",
@@ -43,8 +43,17 @@ object PiiScrubber {
     // group 2 is the value being masked. The key part allows a word-char
     // prefix ending in the credential word, so `access_token` matches
     // where a leading `\btoken` could not (no boundary after `_`).
+    // Quoted alternatives must respect backslash escapes (`\"`, `\'`): stopping
+    // at an escaped quote would mask only the prefix and leak the secret tail.
+    // `(?:[^"\\]|\\.)*` is linear-time (disjoint alternatives — no ReDoS) and
+    // non-capturing so group 1 remains the only capture group we read.
     private val CREDENTIAL_PAIR = Regex(
-        """(?i)(["']?[A-Za-z0-9_-]*?(?:password|passphrase|passwd|pass|pwd|token|api[_-]?key|secret|access[_-]?key|session|cookie)(?:_id)?["']?\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)""",
+        """(?i)(["']?[A-Za-z0-9_-]*?(?:password|passphrase|passwd|pass|pwd|token|api[_-]?key|secret|access[_-]?key|session|cookie)(?:_id)?["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S+)""",
+    )
+
+    // A complete quoted literal matching CREDENTIAL_PAIR's quoted branches.
+    private val QUOTED_VALUE = Regex(
+        """"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'""",
     )
 
     // Geo-coordinate pairs ("37.7749, -122.4194"), including GeoJSON
@@ -113,13 +122,37 @@ object PiiScrubber {
     const val MAX_SCRUB_INPUT_CHARS = 4096
 
     private const val TRUNCATED_MARKER = "…[truncated]"
+    private val SEPARATORS = charArrayOf(' ', '\n', '\r', '\t')
 
     fun scrub(text: String): String {
         if (text.length <= MAX_SCRUB_INPUT_CHARS) return scrubInternal(text)
         var head = text.take(MAX_SCRUB_INPUT_CHARS)
-        val lastSeparator = head.lastIndexOfAny(charArrayOf(' ', '\n', '\r', '\t'))
+        val lastSeparator = head.lastIndexOfAny(SEPARATORS)
         head = if (lastSeparator >= 0) head.take(lastSeparator) else ""
+        // Cutting at whitespace inside a multi-word quoted credential drops
+        // the closing quote: CREDENTIAL_PAIR's quoted branch then fails and
+        // \S+ masks only the first word, leaking the rest after "***". Drop
+        // the incomplete trailing credential (from its key) so no part of the
+        // value can survive. Only credential values are inspected — ordinary
+        // prose apostrophes/quotes must not shrink the retained log.
+        head = dropIncompleteTrailingCredential(head)
         return scrubInternal(head) + TRUNCATED_MARKER
+    }
+
+    /**
+     * When [text] ends inside a quoted credential value, CREDENTIAL_PAIR's
+     * quoted branch failed and `\S+` matched from the opening quote; if the
+     * matched value is not a complete quoted literal, return the prefix
+     * before that credential's key so the truncated value cannot be
+     * partially unmasked. Unrelated quoted prose/apostrophes are untouched.
+     */
+    private fun dropIncompleteTrailingCredential(text: String): String {
+        val incomplete = CREDENTIAL_PAIR.findAll(text).firstOrNull { match ->
+            val value = match.groupValues[2]
+            val first = value.firstOrNull()
+            (first == '"' || first == '\'') && !QUOTED_VALUE.matches(value)
+        } ?: return text
+        return text.take(incomplete.range.first)
     }
 
     private fun scrubInternal(text: String): String {

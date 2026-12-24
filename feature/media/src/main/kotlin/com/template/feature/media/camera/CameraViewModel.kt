@@ -629,7 +629,15 @@ class CameraViewModel(
                     hasRequestedConfig = false
                 }
                 _state.update { it.copy(config = lastAppliedConfig) }
-                showError(result.error)
+                // Pure retry of the already-applied config: the live
+                // CameraState.Failed ErrorBanner already shows the specific
+                // bind failure and Retry action — never stack a snackbar on it
+                // (and never show a failure snackbar when a retry/rollback
+                // actually recovered Bound). ERR_CAMERA_NOT_BOUND is a
+                // lifecycle-teardown race, not an actionable user error.
+                if (config != lastAppliedConfig && result.error.code != "ERR_CAMERA_NOT_BOUND") {
+                    showError(result.error)
+                }
             }
         }
     }

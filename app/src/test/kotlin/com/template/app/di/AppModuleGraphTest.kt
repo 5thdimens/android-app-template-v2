@@ -216,6 +216,12 @@ class AppModuleGraphTest : org.koin.core.component.KoinComponent {
         assertNotNull(get(MediaDetailViewModel::class.java, null) { parametersOf("media-1") })
         assertNotNull(get<SettingsViewModel>(SettingsViewModel::class.java))
         assertNotNull(get<DiagnosticsViewModel>(DiagnosticsViewModel::class.java))
+        assertNotNull(get<com.template.feature.settings.onboarding.OnboardingViewModel>(
+            com.template.feature.settings.onboarding.OnboardingViewModel::class.java,
+        ))
+        assertNotNull(get<com.template.app.corelab.CoreLabViewModel>(
+            com.template.app.corelab.CoreLabViewModel::class.java,
+        ))
     }
 
     // Referenced to keep the concrete-type imports honest: the graph must

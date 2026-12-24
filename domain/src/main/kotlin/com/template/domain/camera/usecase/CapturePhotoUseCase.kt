@@ -14,7 +14,9 @@ import com.template.domain.media.port.FileStorePort
 import com.template.domain.media.port.MediaRepositoryPort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -139,7 +141,13 @@ class CapturePhotoUseCase(
                 logger.warn(TAG, "Prune after capture failed: ${pruned.error.code}")
             }
         } catch (t: CancellationException) {
-            throw t
+            // Real caller cancellation wins. A spurious CE thrown by the
+            // port while our job is still ACTIVE must not discard a capture
+            // that already committed (pass-63 close/CE convention): rethrowing
+            // it would cancel viewModelScope's coroutine silently and skip
+            // navigation to the saved photo.
+            if (!currentCoroutineContext().isActive) throw t
+            logger.warn(TAG, "Prune after capture cancelled unexpectedly: ${t.typeDisplayName()}")
         } catch (t: Exception) {
             logger.warn(TAG, "Prune after capture threw: ${t.typeDisplayName()}")
         }

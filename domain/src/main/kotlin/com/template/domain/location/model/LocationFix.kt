@@ -55,9 +55,13 @@ data class LocationRequest(
  *
  * Optional fields are null-poor providers legitimately omit (network fixes
  * often lack altitude/bearing/speed; `accuracyMeters` may be unknown on
- * very old/emulated fixes). [capturedAtMillis] is the fix's own elapsed-
- * realtime-derived wall-clock time (epoch millis), not reception time.
- * [provider] is an opaque platform provider name (`gps`, `network`, …) for
+ * very old/emulated fixes). [capturedAtMillis] is the provider's Unix epoch
+ * timestamp (`Location.getTime()`), not reception time — GNSS fixes use
+ * satellite UTC and other providers may use another clock, so it is for
+ * display/reporting only and must never be compared across providers or
+ * against wall clock for ordering/age (`:core:location` uses monotonic
+ * `elapsedRealtimeNanos` internally for those). [provider] is an opaque
+ * platform provider name (`gps`, `network`, …) for
  * diagnostics only — never branch business logic on it.
  *
  * Coordinates fed to this model must never be logged raw by callers

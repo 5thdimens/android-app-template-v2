@@ -1,8 +1,13 @@
 package com.template.core.camera
 
 import android.content.Context
+import android.system.ErrnoException
+import android.system.OsConstants
+import androidx.camera.core.CameraState as CameraXCameraState
+import androidx.camera.core.CameraUnavailableException
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.template.core.foundation.dispatch.DispatcherProvider
 import com.template.core.foundation.error.AppError
@@ -35,6 +40,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.Closeable
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -205,10 +211,14 @@ class AndroidCameraController(
     )
 
     /** Immutable identity of the use case actually bound by CameraX. */
-    private data class BoundCapture(
+    private class BoundCapture(
         val attachment: Attachment,
         val useCase: CameraBinding,
-    )
+    ) {
+        /** Removal handle for the CameraInfo state-error listener (attached after publish). */
+        @Volatile
+        var removeErrorListener: (() -> Unit)? = null
+    }
 
     /** The complete identity a capture must retain across every suspension. */
     private data class CaptureSession(
@@ -242,6 +252,17 @@ class AndroidCameraController(
         } ?: return attachGeneration.get()
         // If close wins immediately after publication, it clears the token
         // and cancels this scope; the launched bind then fails closed.
+        // An already-DESTROYED owner cannot bind (CameraX silently no-ops):
+        // leave state Unbound and skip launching a bind that cannot apply.
+        if (lifecycleOwner.lifecycle.currentState == Lifecycle.State.DESTROYED) {
+            arbiter.tryRunIfActive {
+                if (currentAttachment?.generation != generation) return@tryRunIfActive false
+                clearBinding()
+                _state.value = CameraState.Unbound
+                true
+            }
+            return generation
+        }
         scope.launch { bindInternal(arbiter.desiredConfig()) }
         return generation
     }
@@ -276,7 +297,7 @@ class AndroidCameraController(
                     provider.unbindAll()
                 } catch (t: CancellationException) {
                     throw t
-                } catch (t: Throwable) {
+                } catch (t: Exception) {
                     currentCoroutineContext().ensureActive()
                     logger?.warn(TAG, "unbindAll during detach failed: ${t.typeDisplayName()}")
                 }
@@ -305,9 +326,19 @@ class AndroidCameraController(
     }
 
     private fun clearBinding() {
+        var remover: (() -> Unit)? = null
         // clearBound always clears, including during close teardown, and
         // serializes the field write with bind publication.
-        arbiter.clearBound { currentBinding = null }
+        arbiter.clearBound {
+            remover = currentBinding?.removeErrorListener
+            currentBinding = null
+        }
+        // Listener removal runs outside clearBound (best-effort, never throws).
+        try {
+            remover?.invoke()
+        } catch (t: Exception) {
+            logger?.warn(TAG, "Camera state listener removal failed: ${t.typeDisplayName()}")
+        }
     }
 
     // -- CameraPort ----------------------------------------------------------
@@ -528,13 +559,12 @@ class AndroidCameraController(
             }
             return promoted
         } catch (t: Throwable) {
-            if (t is CancellationException) {
-                // This is the controller's existing ordinary-cancellation
-                // path, not owned-timeout handling: owned timeouts are wrapped
-                // and returned above, while caller cancellation propagates
-                // after the established best-effort temp/Bound cleanup. No
-                // binding clear, executor replacement or timeout error mapping
-                // is performed for a caller deadline.
+            if (t is CancellationException || t is Error) {
+                // Real cancellation and kernel Errors propagate after
+                // best-effort temp/Bound cleanup. Errors (e.g. OOM thrown
+                // out of promote's pre-handoff EXIF/Bitmap decode, where
+                // AppFileStore has NOT offered temp to its handoff) must
+                // NEVER be swallowed into Failure or leak temp files.
                 tempRef?.let { removeTempQuietly(it) }
                 promotedRef?.let { removeTempQuietly(it) }
                 arbiter.tryRunIfActive {
@@ -547,7 +577,15 @@ class AndroidCameraController(
                 }
                 throw t
             }
-            val error = cameraError("ERR_CAMERA_CAPTURE_FAILED", t)
+            // Unexpected port throw: honor CameraPort's failure-cleanup
+            // contract for temp artifacts before restoring Bound.
+            tempRef?.let { removeTempQuietly(it) }
+            promotedRef?.let { removeTempQuietly(it) }
+            val error = if (t.isNoSpaceLeft()) {
+                cameraError(FileStorePort.ERR_STORAGE_FULL, t)
+            } else {
+                cameraError("ERR_CAMERA_CAPTURE_FAILED", t)
+            }
             restoreBoundOrFailed(error, session.attachment)
             return Result.Failure(error)
         }
@@ -566,11 +604,58 @@ class AndroidCameraController(
                 return@tryRunIfActive false
             }
             val bound = arbiter.boundConfig()
-            _state.value = if (bound != null && imageCapture != null) {
-                CameraState.Bound(bound)
-            } else {
-                CameraState.Failed(error)
+            _state.value = when {
+                bound != null && imageCapture != null -> CameraState.Bound(bound)
+                // Preserve a specific bind/camera-state Failed (e.g. camera in
+                // use) rather than replacing it with a generic capture error.
+                _state.value is CameraState.Failed -> _state.value
+                else -> CameraState.Failed(error)
             }
+            true
+        }
+    }
+
+    /** Bind targeted an already-DESTROYED owner: leave Unbound and fail honestly. */
+    private fun onDestroyedOwnerBind(attachment: Attachment): AppResult<Unit> {
+        val error = cameraError(
+            "ERR_CAMERA_NOT_BOUND",
+            IllegalStateException("Lifecycle owner is DESTROYED"),
+        )
+        arbiter.tryRunIfActive {
+            if (currentAttachment !== attachment) return@tryRunIfActive false
+            clearBinding()
+            _state.value = CameraState.Unbound
+            true
+        }
+        return if (arbiter.isClosed()) closedFailure() else Result.Failure(error)
+    }
+
+    /**
+     * CameraX `CameraState` error callback (LiveData delivers on main).
+     * Only acts while [binding] and [attachment] are still current, so a dead
+     * camera's late state emission can never clobber a newer bind. Publishes
+     * [CameraState.Failed] with the mapped code and clears the dead binding so
+     * Capture cannot shoot a failed `ImageCapture` and Retry performs a fresh
+     * full bind.
+     */
+    private fun onCameraStateError(
+        binding: BoundCapture,
+        attachment: Attachment,
+        cameraErrorCode: Int,
+        cause: Throwable?,
+    ) {
+        val failureCode = cameraStateFailureCode(cameraErrorCode) ?: return
+        val error = cameraError(
+            failureCode,
+            cause ?: IllegalStateException("CameraState error $cameraErrorCode"),
+        )
+        logger?.warn(TAG, "Camera state error reported ($cameraErrorCode -> $failureCode)")
+        arbiter.tryRunIfActive {
+            if (!isAttachmentCurrent(attachment) || currentBinding !== binding) {
+                return@tryRunIfActive false
+            }
+            clearBinding()
+            _state.value = CameraState.Failed(error)
             true
         }
     }
@@ -663,7 +748,8 @@ class AndroidCameraController(
         if (arbiter.isClosed()) return
         val desired = arbiter.desiredConfig()
         val attachment = currentAttachment ?: return
-        val identityMatches = currentBinding?.attachment === attachment && imageCapture != null
+        val binding = currentBinding
+        val identityMatches = binding?.attachment === attachment
         if (desired == arbiter.boundConfig() && identityMatches) return
         scope.launch { bindInternal(desired) }
     }
@@ -714,6 +800,11 @@ class AndroidCameraController(
         }
         val view = attachment.view
         val owner = attachment.owner
+        // CameraX LifecycleCameraRepository silently no-ops on DESTROYED owners:
+        // never publish Bound or return Success for an unbound use case.
+        if (owner.lifecycle.currentState == Lifecycle.State.DESTROYED) {
+            return onDestroyedOwnerBind(attachment)
+        }
 
         val bound = arbiter.boundConfig()
         val current = currentBinding
@@ -731,26 +822,36 @@ class AndroidCameraController(
                 }
                 return Result.Success(Unit)
             }
-            if (!CameraMappings.needsFullRebind(bound, config)) {
-                // Flash-only change: no unbind/rebind, no preview restart.
-                // Identity, bound-slot, flash mutation and state publication
-                // are one close/attach-aware critical section.
-                val published = arbiter.tryPublishBoundIf(
-                    config,
-                    { currentAttachment === attachment && currentBinding === current },
-                ) {
+            if (!CameraMappings.needsFullRebind(bound, config) &&
+                currentAttachment === attachment && currentBinding === current
+            ) {
+                // Flash-only change: no unbind/rebind. The platform setter is
+                // external code: invoke it OUTSIDE the arbiter lock and commit
+                // `bound` ONLY after it succeeds, so a failed setter never
+                // leaves `bound` claiming an unapplied flash mode (or throws
+                // raw out of updateConfig / internal scope.launch).
+                return try {
                     current.useCase.setFlashMode(config)
-                    // A platform setter is external code and may re-enter
-                    // client callbacks. Do not write Bound after a re-entrant
-                    // close or attachment replacement.
-                    if (!arbiter.isClosed() && currentAttachment === attachment && currentBinding === current) {
+                    arbiter.tryPublishBoundIf(
+                        config,
+                        { currentAttachment === attachment && currentBinding === current },
+                    ) {
                         _state.value = CameraState.Bound(config)
                     }
+                    if (arbiter.isClosed()) closedFailure() else Result.Success(Unit)
+                } catch (t: CancellationException) {
+                    throw t
+                } catch (t: Error) {
+                    throw t
+                } catch (t: Exception) {
+                    arbiter.tryRunIfActive {
+                        if (currentAttachment === attachment && currentBinding === current) {
+                            _state.value = CameraState.Bound(bound)
+                        }
+                        true
+                    }
+                    Result.Failure(cameraError("ERR_CAMERA_CONFIG_APPLY_FAILED", t))
                 }
-                if (!published || arbiter.isClosed()) {
-                    return if (arbiter.isClosed()) closedFailure() else Result.Success(Unit)
-                }
-                return Result.Success(Unit)
             }
         }
 
@@ -776,7 +877,8 @@ class AndroidCameraController(
                 // may clear state after unbindAll returns.
                 try {
                     provider.unbindAll()
-                } catch (t: Throwable) {
+                } catch (t: Exception) {
+                    if (t is CancellationException) throw t
                     logger?.warn(TAG, "unbindAll after unavailable lens failed: ${t.typeDisplayName()}")
                 }
                 val handled = arbiter.tryRunIfActive {
@@ -797,15 +899,22 @@ class AndroidCameraController(
             if (currentAttachment !== attachment) {
                 return if (arbiter.isClosed()) closedFailure() else Result.Success(Unit)
             }
+            // hasCamera is external code too; lifecycle may have died during it.
+            if (owner.lifecycle.currentState == Lifecycle.State.DESTROYED) {
+                return onDestroyedOwnerBind(attachment)
+            }
             // Platform bind is non-suspending, but attach/close can still run
             // on another thread. tryPublishBoundIf repeats the identity check
             // under the arbiter lock before retaining this use case.
             val capture = provider.bind(view, owner, config)
+            val boundCapture = BoundCapture(attachment, capture)
+            var previousRemover: (() -> Unit)? = null
             val published = arbiter.tryPublishBoundIf(
                 config,
                 { currentAttachment === attachment },
             ) {
-                currentBinding = BoundCapture(attachment, capture)
+                previousRemover = currentBinding?.removeErrorListener
+                currentBinding = boundCapture
                 _state.value = CameraState.Bound(config)
             }
             if (!published) {
@@ -814,7 +923,8 @@ class AndroidCameraController(
                 // subsequent binding; close has already cleared the fields.
                 try {
                     provider.unbindAll()
-                } catch (t: Throwable) {
+                } catch (t: Exception) {
+                    if (t is CancellationException) throw t
                     logger?.warn(TAG, "unbindAll after stale/close-during-bind failed: ${t.typeDisplayName()}")
                 }
                 if (arbiter.isClosed()) {
@@ -822,6 +932,39 @@ class AndroidCameraController(
                     return closedFailure()
                 }
                 return Result.Success(Unit)
+            }
+            // Replaced an earlier binding: retire its state-error listener so
+            // rebinds never accumulate listeners on dead CameraInfo instances.
+            previousRemover?.let { runCatching { it() } }
+            // Real camera open errors are ASYNC on CameraInfo.cameraState (in
+            // CameraX 1.7 bindToLifecycle returns before open completes and
+            // CameraUnavailableException reasons 4/5/1 are never constructed).
+            // Observe them for THIS binding so a black preview never sits in
+            // Bound with Capture enabled and generic capture-failure loops.
+            val removeErrorListener = try {
+                capture.addStateErrorListener { errorCode, cause ->
+                    onCameraStateError(boundCapture, attachment, errorCode, cause)
+                }
+            } catch (t: Exception) {
+                if (t is CancellationException) throw t
+                logger?.warn(TAG, "addStateErrorListener failed: ${t.typeDisplayName()}")
+                ({})
+            }
+            val attachedListener = arbiter.tryRunIfActive {
+                if (!isAttachmentCurrent(attachment) || currentBinding !== boundCapture) {
+                    return@tryRunIfActive false
+                }
+                boundCapture.removeErrorListener = removeErrorListener
+                true
+            }
+            if (!attachedListener) {
+                runCatching { removeErrorListener() }
+                if (arbiter.isClosed()) return closedFailure()
+                if (currentAttachment !== attachment) return Result.Success(Unit)
+                // A synchronous listener (test fake) may have already failed
+                // and cleared this binding before the remover attached.
+                val failedState = _state.value as? CameraState.Failed
+                if (failedState != null) return Result.Failure(failedState.error)
             }
             Result.Success(Unit)
         } catch (t: Throwable) {
@@ -832,8 +975,12 @@ class AndroidCameraController(
             // identity so a cancelled/failed bind can never leave a dead
             // binding behind.
             if (t is CancellationException) throw t
+            if (t is Error) {
+                clearBinding()
+                throw t
+            }
             clearBinding()
-            val error = cameraError("ERR_CAMERA_BIND_FAILED", t)
+            val error = cameraError(cameraBindFailureCode(t), t)
             try {
                 currentCoroutineContext().ensureActive()
             } catch (cancelled: CancellationException) {
@@ -938,6 +1085,7 @@ class AndroidCameraController(
                                 true
                             }
                         } catch (t: Throwable) {
+                            if (t is CancellationException || t is Error) throw t
                             actionError = t
                             false
                         }
@@ -991,9 +1139,13 @@ class AndroidCameraController(
         } catch (t: CancellationException) {
             throw t
         } catch (t: Throwable) {
+            if (t is Error) throw t
             if (arbiter.isClosed()) return closedFailure()
             if (!isCaptureIdentityCurrent(session)) return staleCaptureFailure()
-            Result.Failure(cameraError("ERR_CAMERA_CAPTURE_FAILED", t))
+            // CameraX writes JPEG itself via FileOutputStream: a full data
+            // partition surfaces ENOSPC in its cause chain, not via AppFileStore.
+            val code = if (t.isNoSpaceLeft()) FileStorePort.ERR_STORAGE_FULL else "ERR_CAMERA_CAPTURE_FAILED"
+            Result.Failure(cameraError(code, t))
         }
     }
 
@@ -1050,3 +1202,61 @@ class AndroidCameraController(
         const val MIME_JPEG = "image/jpeg"
     }
 }
+
+/**
+ * Maps a bind failure to its typed code by the CameraX
+ * [CameraUnavailableException] reason: only an in-use camera (IN_USE /
+ * MAX_IN_USE) is reported as "in use by another app"; a policy-disabled
+ * camera is reported unavailable; every other reason (initialization error,
+ * do-not-disturb, disconnect, unknown) stays a retryable generic bind
+ * failure. The cause walk is bounded so a cyclic chain cannot loop.
+ * Note: in CameraX 1.7 these reasons only cover rare synchronous throws;
+ * real open-in-use/disabled failures arrive asynchronously via
+ * `CameraInfo.cameraState` and are handled by [cameraStateFailureCode] and
+ * the binding's state-error listener.
+ */
+internal fun cameraBindFailureCode(t: Throwable): String {
+    val reason = generateSequence(t) { it.cause }
+        .take(MAX_CAUSE_DEPTH)
+        .filterIsInstance<CameraUnavailableException>()
+        .map { it.reason }
+        .firstOrNull()
+    return when (reason) {
+        CameraUnavailableException.CAMERA_IN_USE,
+        CameraUnavailableException.CAMERA_MAX_IN_USE,
+        -> "ERR_CAMERA_IN_USE"
+        CameraUnavailableException.CAMERA_DISABLED -> "ERR_CAMERA_UNAVAILABLE"
+        else -> "ERR_CAMERA_BIND_FAILED"
+    }
+}
+
+private const val MAX_CAUSE_DEPTH = 8
+
+/**
+ * Maps CameraX `CameraInfo.cameraState` `StateError` codes to controller
+ * failure codes, or `null` for errors that must not tear down the binding
+ * (`ERROR_OTHER_RECOVERABLE_ERROR` is retried/recovered by CameraX itself).
+ * Codes `1`/`2` (in use / max cameras in use) -> `ERR_CAMERA_IN_USE`, code `5`
+ * (policy disabled) -> `ERR_CAMERA_UNAVAILABLE`; fatal, stream-config,
+ * do-not-disturb and camera-removed errors -> retryable `ERR_CAMERA_BIND_FAILED`.
+ */
+internal fun cameraStateFailureCode(code: Int): String? = when (code) {
+    CameraXCameraState.ERROR_CAMERA_IN_USE,
+    CameraXCameraState.ERROR_MAX_CAMERAS_IN_USE,
+    -> "ERR_CAMERA_IN_USE"
+    CameraXCameraState.ERROR_CAMERA_DISABLED -> "ERR_CAMERA_UNAVAILABLE"
+    CameraXCameraState.ERROR_OTHER_RECOVERABLE_ERROR -> null
+    else -> "ERR_CAMERA_BIND_FAILED"
+}
+
+/**
+ * True when this throwable (or a cause within 8 hops, cyclic-safe) represents
+ * ENOSPC ("No space left on device" / `ErrnoException` ENOSPC). Needed in
+ * `:core:camera` because CameraX's JPEG write bypasses `AppFileStore` and
+ * wraps `IOException` in `ImageCaptureException`.
+ */
+internal fun Throwable.isNoSpaceLeft(): Boolean =
+    generateSequence(this) { it.cause }.take(MAX_CAUSE_DEPTH).any { t ->
+        (t is ErrnoException && t.errno == OsConstants.ENOSPC) ||
+            (t is IOException && t.message?.contains("No space left on device", ignoreCase = true) == true)
+    }
